@@ -1,0 +1,16 @@
+---
+name: pc-check-progress
+description: Handle a CHECK-PROGRESS notification by asking the worker for that Linear issue to post a progress comment.
+---
+
+# CHECK-PROGRESS
+
+Arguments: `[ID]` — one argument is enough.
+
+1. If `ID` matches `^NIN-\d+$`, use it as `ISSUE_ID`. Otherwise resolve it as a project ID (URL → slug → `get_project`) and ask the user which issue is meant when several workers match. Find the registry record whose `issueIds` contains `ISSUE_ID`.
+2. If none matches, say so and do not guess.
+3. Follow up on that record's `sessionId`: ask the worker to post a progress comment on `ISSUE_ID`, covering what is done, what is in progress, blockers, and next steps.
+4. Update `updatedAt` on the record. If the worker reports it is done, set `status: "idle"`.
+5. Reply briefly; do not reproduce the progress comment in the parent session.
+
+Full protocol: `~/.project-coordinator/COORDINATOR.md`.
