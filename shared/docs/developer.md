@@ -1,0 +1,80 @@
+# Developer documentation — Project Coordinator
+
+## Layout
+
+```
+<workspace>/
+  COORDINATOR.md              protocol, single source of truth
+  agent-registry.json         visible runtime state
+  projects/<project-id>/      clone container
+  shared/
+    agents/project-coordinator.md
+    skills/pc-*/SKILL.md
+    commands/pc-*.md
+    docs/                     this documentation
+  integrations/
+    setup.sh
+    lib/common.sh
+    opencode/install.sh
+    copilot/install.sh
+    cursor/install.sh
+```
+
+## Registry schema
+
+```json
+{
+  "version": 1,
+  "workspace": "/absolute/path",
+  "updatedAt": "ISO-8601 or null",
+  "agents": [
+    {
+      "projectRef": "original user string",
+      "projectId": "P-NIN-22",
+      "issueIds": ["NIN-123"],
+      "sessionId": "ses_...",
+      "title": "[P-NIN-22] NIN-123 — NEW-PROJECT",
+      "status": "active | idle | deactivated",
+      "lastType": "NEW-PROJECT",
+      "createdAt": "ISO-8601",
+      "updatedAt": "ISO-8601"
+    }
+  ]
+}
+```
+
+## ID detection and resolution
+
+1. If `^NIN-\d+$`: issue ID. Derive the project with `get_issue` → `projectId` (UUID) → `get_project(UUID)` → canonical `P-XXX`.
+2. If URL: take path, strip trailing `/overview`, `/issues`, `/`, take segment after `/project/` → slug.
+3. If `^P-[A-Z]+-\d+$`: canonical project ID, use directly.
+4. Otherwise: treat as project slug.
+5. Call Linear MCP `get_project` with slug or ID. Full URLs are not accepted by `get_project`.
+6. A project-only ID is sufficient for `AGENT-LIST`. For issue-specific TYPEs, ask the user to choose an issue when the project has several candidates.
+7. Store both the supplied ID (or `derived:NIN-xxx`) and resolved `projectId`.
+
+## Routing rules
+
+- `CHECK-PROGRESS` / `FEEDBACK`: exact match on `issueIds`.
+- `NEW-ISSUE`: match on canonical `projectId`; ask the user when multiple workers match.
+- `NEW-PROJECT`: always a new record and a new child session.
+- Session ID is the durable handle; rename the session for human discovery.
+
+## Harness mapping
+
+| Harness | Agent | Skills | Commands |
+| --- | --- | --- | --- |
+| OpenCode | `~/.config/opencode/agents/` | `~/.config/opencode/skills/pc-*/` | `~/.config/opencode/commands/pc-*.md` |
+| Copilot | `~/.copilot/agents/*.agent.md` | `~/.copilot/skills/pc-*/` | skills act as slash commands |
+| Cursor | version-dependent | `~/.cursor/skills/pc-*/` | skills act as slash commands |
+
+Source files are always `shared/`; installers only copy. `~/.project-coordinator/` holds the global protocol copy, config and manifest.
+
+## Context hygiene
+
+Worker final reports are capped at 10 lines. Detail goes to Linear comments or repo files. The dispatcher reads only the registry records it needs and never replays a worker transcript into its own context.
+
+## Extension points
+
+- Add a TYPE: create `shared/skills/pc-<type>/SKILL.md`, a command wrapper, update `COORDINATOR.md`, and add a Linear sub-issue.
+- Add a harness: add `integrations/<harness>/install.sh` and register it in `setup.sh`.

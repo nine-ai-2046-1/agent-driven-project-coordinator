@@ -1,0 +1,60 @@
+# User documentation — Project Coordinator
+
+## Start a coordinator session
+
+In a fresh session:
+
+```
+/pc-start-coordinator
+```
+
+The session is now a dispatcher. You can still chat normally; ordinary conversation is not treated as a notification.
+
+## Send a notification
+
+Plain text:
+
+```
+NEW-PROJECT NIN-123
+```
+
+Or the equivalent command:
+
+```
+/pc-new-project NIN-123
+```
+
+Both forms use whitespace only — no ` - ` separators. A `P-XXX` project ID, URL or slug can be used instead; project-only input asks you which issue is meant for issue-specific actions.
+
+| You want to... | Send |
+| --- | --- |
+| Start work on an issue and its sub-issues | `NEW-PROJECT <project-ref> <issue-id>` |
+| Ask for a progress update | `CHECK-PROGRESS <project-ref> <issue-id>` |
+| Pass stakeholder feedback | `FEEDBACK <project-ref> <issue-id>` |
+| Add an issue to an existing project | `NEW-ISSUE <project-ref> <issue-id>` |
+| See all workers | `AGENT-LIST` or `/pc-agent-list` |
+| See workers for one project | `AGENT-LIST <project-ref>` |
+| See the worker for one issue | `AGENT-LIST <project-ref> <issue-id>` |
+
+`<id>` is either the `NIN-xxx` issue ID or the `P-XXX` project ID (a Linear link or slug also works). `AGENT-LIST` can be used with no ID at all.
+
+## Reading AGENT-LIST
+
+```text
+| Project | Issues | Session ID | Status | Updated |
+| P-NIN-22 | NIN-123 | ses_... | active | 2026-12-02T03:00Z |
+```
+
+`[Deactivated]` means the session could not be found or the registry marks it inactive.
+
+## Talking to a worker directly
+
+Each worker is a real session. Open `/sessions` in the OpenCode TUI (Ctrl+A to include all projects) and look for the title `[{projectId}] {issueId} — NEW-PROJECT`. You can also just send a follow-up to the dispatcher; it resumes the same session via the stored session ID.
+
+## Stop
+
+```
+/pc-stop-coordinator
+```
+
+Worker sessions are left running; only this dispatcher stops.
