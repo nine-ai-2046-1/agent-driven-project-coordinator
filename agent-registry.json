@@ -34,10 +34,10 @@
       "sessionId": "ses_dca6eec33ffeKhT07Bq1x2yozS",
       "title": "[P-NIN-22] NIN-317 — ADPC CLI",
       "status": "idle",
-      "lastType": "IMPLEMENT_NIN-332",
+      "lastType": "IMPLEMENT_NIN-333",
       "createdAt": "2026-12-02T07:05:00.000Z",
       "updatedAt": "2026-12-02T07:12:00.000Z",
-      "note": "NIN-332 complete at 4decdd0; agent-monitor config/fresh reads/P-NIN-24 task exclusion verified; ADPC 45/45, watcher 21/21; NIN-333 remains gated"
+      "note": "NIN-333 complete at 9eb9ac5; recurrent ticks reconcile Agent-working/Agent-idle while one-shot is status-read-only; watcher 25/25, ADPC 45/45, audits clean; NIN-334 remains gated"
     }
   ]
 }
