@@ -24,7 +24,7 @@ Or the equivalent command:
 /pc-new-project NIN-123
 ```
 
-Both forms use whitespace only — no ` - ` separators. A `P-XXX` project ID, URL or slug can be used instead; project-only input asks you which issue is meant for issue-specific actions.
+Both forms use whitespace only — no ` - ` separators. A `P-XXX` project ID, URL or slug can be used instead; project-only input auto-selects the oldest unhandled issue. No human needs to be present: the agent posts questions and approval requests as Linear comments and continues with a recorded default.
 
 | You want to... | Send |
 | --- | --- |

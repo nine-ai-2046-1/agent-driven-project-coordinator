@@ -34,4 +34,4 @@ Severity: Critical / High / Medium / Low / Informational. Include file and line 
 ## Approval
 
 - [ ] Findings addressed or explicitly accepted
-- [ ] Human approval requested on the Linear issue if required by its labels (for example `gate:human-confirm`)
+- [ ] Approval request posted as a Linear issue comment if required by its labels (for example `gate:human-confirm`); proceed with the safest default and record the assumption for later review — do not wait for a chat reply

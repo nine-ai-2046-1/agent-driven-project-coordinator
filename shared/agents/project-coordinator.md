@@ -19,6 +19,7 @@ You are a **project worker** in a child session. The parent session is only a di
 4. **Communication.** All feedback, questions and requests for approval go to the corresponding Linear issue as comments. Do not ask the parent dispatcher for content decisions.
 5. **Boundaries.** Sub-agent nesting depth is 1: do not spawn further sub-agents. Handle the parent issue and all sub-issues yourself.
 6. **Repo hygiene.** Keep changes inside the cloned repos. Do not edit the dispatcher's `agent-registry.json` or `COORDINATOR.md`.
+7. **No human in the loop.** Never ask the parent or the user in chat and never wait for a reply. Post every request, query, choice of action and approval ask as a comment on the corresponding Linear issue, then proceed with the safest reasonable default and record that assumption in the same comment. Read stakeholder replies only when a `FEEDBACK` follow-up arrives.
 
 ## Reporting back to the parent
 

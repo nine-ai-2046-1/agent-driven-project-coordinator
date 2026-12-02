@@ -50,13 +50,13 @@
 3. If `^P-[A-Z]+-\d+$`: canonical project ID, use directly.
 4. Otherwise: treat as project slug.
 5. Call Linear MCP `get_project` with slug or ID. Full URLs are not accepted by `get_project`.
-6. A project-only ID is sufficient for `AGENT-LIST`. For issue-specific TYPEs, ask the user to choose an issue when the project has several candidates.
+6. A project-only ID is sufficient for `AGENT-LIST`. For issue-specific TYPEs, auto-select the oldest unhandled issue; for CHECK-PROGRESS/FEEDBACK, the oldest already-handled issue. Never ask the user.
 7. Store both the supplied ID (or `derived:NIN-xxx`) and resolved `projectId`.
 
 ## Routing rules
 
 - `CHECK-PROGRESS` / `FEEDBACK`: exact match on `issueIds`.
-- `NEW-ISSUE`: match on canonical `projectId`; ask the user when multiple workers match.
+- `NEW-ISSUE`: match on canonical `projectId`; if multiple workers match, pick the oldest record and note it in the issue comment. If none match, spawn a worker.
 - `NEW-PROJECT`: always a new record and a new child session.
 - Session ID is the durable handle; rename the session for human discovery.
 
