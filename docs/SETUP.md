@@ -64,6 +64,26 @@ Setup assets come from the active versioned ADPC payload. Per-harness manifests 
 
 After installing a new supported agent, rerun `adpc setup`; only that newly detected harness is changed. For agent automation, parse `--json`, treat a non-zero exit as ownership/capability failure, and never substitute a fresh session for unsupported Copilot/Cursor lifecycle operations.
 
+## Watcher lifecycle
+
+Run lifecycle commands from the coordinator project directory:
+
+```bash
+adpc watcher start [--every 5m]
+adpc watcher status [--json]
+adpc watcher stop [--grace 5000] [--force]
+adpc watcher restart [--every 5m] [--force]
+adpc watchers list [--json] [--timezone UTC-8]
+```
+
+The first start creates one detached watcher for the canonical real working directory. Repeating start for the same directory is a no-op only when PID, process start token, executable, owner file, and CWD all still match. Different project directories receive different processes and project-hash log/inventory partitions.
+
+Per-project state remains under `<cwd>/.project-coordinator/`: watcher owner metadata, engine dedupe state, poll lock, and lifecycle lock. Global logs/manifests are under `${XDG_STATE_HOME:-~/.local/state}/adpc/logs/<project-hash>/` and `watchers/<project-hash>.json`. Setup, installer, and watcher lifecycle never mutate `agent-registry.json` or Linear auth.
+
+The default interval is 5m; accepted range is 1s–30d. Stored timestamps are ISO UTC. Human/JSON display defaults to UTC; `--timezone UTC-8` renders a deterministic fixed UTC-08:00 label without changing persisted data. Stop sends SIGTERM and waits 5s by default. `--force` is required to escalate to SIGKILL after grace, and ownership is re-verified immediately before force signaling.
+
+`watchers list` exposes PID, canonical CWD, project hash, interval, started/ended/heartbeat time, status, ADPC/engine identity, and log path. Stale or unverifiable records remain visible but are never signaled solely by PID.
+
 ## Troubleshooting
 
 - `doctor` returns JSON with redacted failure context and no secrets.

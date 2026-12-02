@@ -1,0 +1,139 @@
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { lstat, open, readdir, readFile, realpath, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { atomicJson, ensurePrivateDir, exists, readJson, writePrivate } from './fs.js';
+import type { AdpcPaths } from './paths.js';
+import { assertOwned, assertSafeParent, isWithin } from './paths.js';
+import { currentCwd, identityMatches, processIdentity } from './watcher-process.js';
+import { watcherPaths, type WatcherPaths } from './watcher-paths.js';
+import type { WatcherManifest, WatcherOwner } from './watcher-types.js';
+import { formatInterval, parseManifest, parseOwner } from './watcher-validate.js';
+
+export interface WatcherStartOptions { paths: AdpcPaths; cwd?: string; intervalMs: number; projectId: string; payload?: string; version: string; dryRun?: boolean }
+export interface WatcherStopOptions { paths: AdpcPaths; cwd?: string; force?: boolean; graceMs?: number }
+
+export async function startWatcher(options: WatcherStartOptions): Promise<{ changed: boolean; manifest: WatcherManifest }> {
+  const paths = watcherPaths(options.paths, options.cwd);
+  await assertProjectPaths(paths);
+  await validateProjectAuth(paths.canonicalCwd);
+  return await withLifecycleLock(paths, async () => {
+    const existing = await loadWatcher(paths);
+    if (existing) {
+      const proof = await proveOwnership(existing, paths);
+      if (proof === 'owned' && ['starting', 'running'].includes(existing.status)) return { changed: false, manifest: existing };
+      if (proof === 'foreign') { const stale = { ...existing, status: 'stale' as const, endedAt: now() }; await atomicJson(paths.manifestPath, stale); throw new Error('watcher PID ownership cannot be verified; refusing takeover'); }
+      await markDead(existing, paths);
+    }
+    if (options.dryRun) throw new Error('--dry-run is not implemented for watcher start');
+    const payload = options.payload ?? await activePayload(options.paths);
+    const enginePath = join(payload, 'integrations', 'linear-watcher', 'dist', 'cli.js');
+    const childPath = join(payload, 'dist', 'watcher-child.js');
+    await requireRegular(childPath); await requireRegular(enginePath);
+    await ensurePrivateDir(paths.logDir);
+    const log = await open(paths.logPath, 'a', 0o600);
+    const placeholder: WatcherManifest = { schemaVersion: 1, projectKey: paths.projectKey, canonicalCwd: paths.canonicalCwd, pid: 0, processStartToken: randomBytes(32).toString('hex'), executablePath: childPath, adpcVersion: options.version, intervalMs: options.intervalMs, startedAt: now(), status: 'starting', heartbeatAt: now(), endedAt: null, logPath: paths.logPath, enginePath, lastError: null };
+    const child = spawn(process.execPath, [childPath, '--owner', paths.ownerPath, '--manifest', paths.manifestPath, '--engine', enginePath, '--cwd', paths.canonicalCwd, '--state', paths.statePath, '--lock', paths.pollLockPath, '--interval', formatInterval(options.intervalMs), '--project-id', options.projectId], { cwd: paths.canonicalCwd, detached: true, shell: false, stdio: ['ignore', log.fd, log.fd] });
+    await log.close();
+    if (!child.pid) throw new Error('watcher process failed to start');
+    child.unref();
+    const identity = await waitForIdentity(child.pid);
+    const manifest = { ...placeholder, pid: child.pid, processStartToken: identity.startToken };
+    try {
+      await atomicJson(paths.ownerPath, owner(manifest));
+      await atomicJson(paths.manifestPath, manifest);
+      await waitForRunning(manifest, paths, 5_000);
+      return { changed: true, manifest: parseManifest(await readJson(paths.manifestPath)) };
+    } catch (error) {
+      if (await identityMatches(child.pid, manifest.processStartToken)) child.kill('SIGTERM');
+      await atomicJson(paths.manifestPath, { ...manifest, status: 'failed', endedAt: now(), heartbeatAt: now(), lastError: error instanceof Error ? error.message : 'failed start' });
+      throw error;
+    }
+  });
+}
+
+export async function stopWatcher(options: WatcherStopOptions): Promise<WatcherManifest> {
+  const paths = watcherPaths(options.paths, options.cwd);
+  await assertProjectPaths(paths);
+  return await withLifecycleLock(paths, async () => {
+    const manifest = await loadWatcher(paths);
+    if (!manifest) throw new Error('no watcher is recorded for this project');
+    if (await proveOwnership(manifest, paths) !== 'owned') throw new Error('watcher ownership cannot be verified; refusing to signal');
+    const stopping = { ...manifest, status: 'stopping' as const, heartbeatAt: now() };
+    await atomicJson(paths.manifestPath, stopping);
+    process.kill(manifest.pid, 'SIGTERM');
+    const grace = options.graceMs ?? 5_000;
+    if (!await waitGone(manifest, grace)) {
+      if (!options.force) {
+        await atomicJson(paths.manifestPath, { ...manifest, status: 'running', heartbeatAt: now(), lastError: 'SIGTERM grace period elapsed; process is still owned and running' });
+        throw new Error('watcher did not stop within grace period; rerun with --force only after inspection');
+      }
+      if (await proveOwnership(manifest, paths) !== 'owned') throw new Error('watcher identity changed before forced stop; refusing to signal');
+      process.kill(manifest.pid, 'SIGKILL');
+      await waitGone(manifest, 2_000);
+    }
+    const stopped = { ...stopping, status: 'stopped' as const, endedAt: now(), heartbeatAt: now() };
+    await atomicJson(paths.manifestPath, stopped);
+    return stopped;
+  });
+}
+
+export async function restartWatcher(options: WatcherStartOptions & { force?: boolean; graceMs?: number }): Promise<{ manifest: WatcherManifest }> {
+  try { await stopWatcher({ paths: options.paths, ...(options.cwd ? { cwd: options.cwd } : {}), force: options.force ?? false, ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }) }); } catch (error) { if (!String((error as Error).message).includes('no watcher is recorded')) throw error; }
+  return { manifest: (await startWatcher(options)).manifest };
+}
+
+export async function watcherStatus(paths: AdpcPaths, cwd = process.cwd()): Promise<WatcherManifest | { schemaVersion: 1; projectKey: string; canonicalCwd: string; status: 'missing' }> {
+  const project = watcherPaths(paths, cwd);
+  const manifest = await loadWatcher(project);
+  if (!manifest) return { schemaVersion: 1, projectKey: project.projectKey, canonicalCwd: project.canonicalCwd, status: 'missing' };
+  const proof = await proveOwnership(manifest, project);
+  if (['starting', 'running', 'stopping'].includes(manifest.status) && proof !== 'owned') return { ...manifest, status: 'stale', endedAt: now() };
+  return manifest;
+}
+
+export async function listWatchers(paths: AdpcPaths): Promise<WatcherManifest[]> {
+  const directory = join(paths.state, 'watchers');
+  if (!await exists(directory)) return [];
+  const results: WatcherManifest[] = [];
+  for (const entry of (await readdir(directory, { withFileTypes: true })).filter((item) => item.isFile() && item.name.endsWith('.json'))) {
+    const manifestPath = join(directory, entry.name);
+    try {
+      const manifest = parseManifest(await readJson(manifestPath));
+      const proof = await proveOwnershipForList(manifest);
+      results.push(proof === 'owned' || ['stopped', 'failed'].includes(manifest.status) ? manifest : { ...manifest, status: 'stale' });
+    } catch (error) { results.push({ schemaVersion: 1, projectKey: entry.name.slice(0, -5), canonicalCwd: '/', pid: 0, processStartToken: '0'.repeat(64), executablePath: '/', adpcVersion: 'unknown', intervalMs: 1_000, startedAt: new Date(0).toISOString(), status: 'failed', heartbeatAt: null, endedAt: null, logPath: '', enginePath: '', lastError: (error as Error).message }); }
+  }
+  return results.sort((a, b) => a.canonicalCwd.localeCompare(b.canonicalCwd));
+}
+
+export function displayTimestamp(value: string | null, timezone: 'UTC' | 'UTC-8'): string {
+  if (!value) return '-';
+  const date = new Date(value);
+  if (timezone === 'UTC') return date.toISOString();
+  return `${new Date(date.getTime() - 8 * 3_600_000).toISOString().slice(0, -1)}-08:00`;
+}
+async function loadWatcher(paths: WatcherPaths): Promise<WatcherManifest | null> { if (!await exists(paths.manifestPath)) return null; return parseManifest(await readJson(paths.manifestPath)); }
+async function validateProjectAuth(cwd: string): Promise<void> { const auth = join(cwd, '.linear', 'auth.json'); const item = await lstat(auth).catch(() => null); if (!item?.isFile() || item.isSymbolicLink()) throw new Error(`folder-local Linear auth is required at ${auth}`); }
+async function assertProjectPaths(paths: WatcherPaths): Promise<void> { for (const path of [paths.projectState, paths.ownerPath, paths.statePath, paths.pollLockPath, paths.lifecycleLockPath]) { assertSafeParent(path, [paths.canonicalCwd]); assertOwned(path); } await ensurePrivateDir(paths.projectState); assertSafeParent(paths.manifestPath, [dirname(paths.manifestPath)]); }
+async function withLifecycleLock<T>(paths: WatcherPaths, action: () => Promise<T>): Promise<T> { await ensurePrivateDir(paths.projectState); await writePrivate(paths.lifecycleLockPath, `${process.pid}\n`); try { return await action(); } finally { await rm(paths.lifecycleLockPath, { force: true }); } }
+async function proveOwnership(manifest: WatcherManifest, paths: WatcherPaths): Promise<'owned'|'dead'|'foreign'> {
+  if (!manifest.pid) return 'dead';
+  let identity;
+  try { identity = await processIdentity(manifest.pid); } catch { return 'dead'; }
+  if (identity.startToken !== manifest.processStartToken) return 'foreign';
+  let owner: WatcherOwner;
+  try { owner = parseOwner(await readJson(paths.ownerPath)); } catch { return 'foreign'; }
+  if (owner.pid !== manifest.pid || owner.processStartToken !== manifest.processStartToken || owner.projectKey !== paths.projectKey || owner.canonicalCwd !== paths.canonicalCwd) return 'foreign';
+  try { const cwd = await realpath(await currentCwd(manifest.pid)); return cwd === paths.canonicalCwd ? 'owned' : 'foreign'; } catch { return 'foreign'; }
+}
+async function proveOwnershipForList(manifest: WatcherManifest): Promise<'owned'|'dead'|'foreign'> { if (!manifest.pid) return 'dead'; try { const identity = await processIdentity(manifest.pid); if (identity.startToken !== manifest.processStartToken) return 'foreign'; return await realpath(await currentCwd(manifest.pid)) === manifest.canonicalCwd ? 'owned' : 'foreign'; } catch { return 'dead'; } }
+async function markDead(manifest: WatcherManifest, paths: WatcherPaths): Promise<void> { await atomicJson(paths.manifestPath, { ...manifest, status: 'stopped', endedAt: now() }); await rm(paths.pollLockPath, { force: true }); }
+async function activePayload(paths: AdpcPaths): Promise<string> { const current = await readJson(paths.current) as { payloadRoot?: unknown }; if (typeof current.payloadRoot !== 'string') throw new Error('ADPC current payload is unavailable'); return current.payloadRoot; }
+async function requireRegular(path: string): Promise<void> { let item; try { item = await lstat(path); } catch { throw new Error(`required watcher file is missing: ${path}`); } if (!item.isFile() || item.isSymbolicLink()) throw new Error(`required watcher file is not regular: ${path}`); }
+async function waitForIdentity(pid: number) { for (let i = 0; i < 50; i++) { try { return await processIdentity(pid); } catch { await delay(100); } } throw new Error(`process ${pid} exited before identity could be established`); }
+async function waitForRunning(manifest: WatcherManifest, paths: WatcherPaths, timeout: number): Promise<void> { const end = Date.now() + timeout; while (Date.now() < end) { const candidate = await loadWatcher(paths); if (candidate && await proveOwnership(manifest, paths) === 'owned' && candidate.status === 'running') return; await delay(100); } throw new Error('watcher failed to reach running state'); }
+async function waitGone(manifest: WatcherManifest, timeout: number): Promise<boolean> { const end = Date.now() + timeout; while (Date.now() < end) { if (!await identityMatches(manifest.pid, manifest.processStartToken)) return true; await delay(100); } return false; }
+function owner(manifest: WatcherManifest): WatcherOwner { const { schemaVersion, projectKey, canonicalCwd, pid, processStartToken, executablePath, adpcVersion, intervalMs, startedAt } = manifest; return { schemaVersion, projectKey, canonicalCwd, pid, processStartToken, executablePath, adpcVersion, intervalMs, startedAt }; }
+function now(): string { return new Date().toISOString(); }
+function delay(ms: number): Promise<void> { return new Promise((resolve) => setTimeout(resolve, ms)); }

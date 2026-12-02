@@ -25,13 +25,13 @@
 
 ## 4. NIN-321 — Watcher Lifecycle and Inventory
 
-- [ ] 4.1 Add canonical project identity, project-hash mapping, bounded interval parsing, and strict global/project JSON schemas; verify aliases map to one key and malformed or version-unknown JSON fails closed.
-- [ ] 4.2 Wrap the existing watcher in detached per-project start with private log redirection, heartbeat, project owner file, and global lifecycle manifest; verify two projects produce isolated PIDs/state/logs.
-- [ ] 4.3 Implement verified ownership and idempotent start using PID plus platform process-start identity, executable, and canonical CWD; verify healthy reuse, stale PID, reused PID, and wrong-CWD cases never misidentify ownership.
-- [ ] 4.4 Implement safe stop, starting/running/stopping/stopped/stale/failed reconciliation, and crash recovery; verify uncertain ownership sends no signal and confirmed-dead recovery does not require deleting project state.
-- [ ] 4.5 Implement `watcher status` and `watchers list` human/JSON output with UTC persistence and requested offset rendering; verify UTC timestamps, ended history, and display conversion.
-- [ ] 4.6 Preserve exclusive poll locking, exact-folder auth, at-least-once dedupe, and fixed-argv dispatch; verify concurrent poll, auth fallback, shell metacharacter, token-log, and two-project fixtures.
-- [ ] 4.7 Document watcher lifecycle and troubleshooting; verify every command and recovery path runs as documented on macOS and Linux CI or a recorded equivalent.
+- [x] 4.1 Add canonical project identity, project-hash mapping, bounded interval parsing, and strict global/project JSON schemas; verify aliases map to one key and malformed or version-unknown JSON fails closed.
+- [x] 4.2 Wrap the existing watcher in detached per-project start with private log redirection, heartbeat, project owner file, and global lifecycle manifest; verify two projects produce isolated PIDs/state/logs.
+- [x] 4.3 Implement verified ownership and idempotent start using PID plus platform process-start identity, executable, and canonical CWD; verify healthy reuse, stale PID, reused PID, and wrong-CWD cases never misidentify ownership.
+- [x] 4.4 Implement safe stop, starting/running/stopping/stopped/stale/failed reconciliation, and crash recovery; verify uncertain ownership sends no signal and confirmed-dead recovery does not require deleting project state.
+- [x] 4.5 Implement `watcher status` and `watchers list` human/JSON output with UTC persistence and requested offset rendering; verify UTC timestamps, ended history, and display conversion.
+- [x] 4.6 Preserve exclusive poll locking, exact-folder auth, at-least-once dedupe, and fixed-argv dispatch; verify concurrent poll, auth fallback, shell metacharacter, token-log, and two-project fixtures.
+- [x] 4.7 Document watcher lifecycle and troubleshooting; verify every command and recovery path runs as documented on macOS and Linux CI or a recorded equivalent.
 
 ## 5. NIN-322 — Coordinator Harness Adapters
 

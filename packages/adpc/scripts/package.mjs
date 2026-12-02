@@ -14,6 +14,7 @@ await cp(join(packageDir, 'package.json'), join(target, 'package.json'));
 await cp(join(packageDir, 'package-lock.json'), join(target, 'package-lock.json'));
 await cp(join(packageDir, '..', '..', 'COORDINATOR.md'), join(target, 'COORDINATOR.md'));
 await cp(join(packageDir, '..', '..', 'shared'), join(target, 'shared'), { recursive: true });
+await cp(join(packageDir, '..', '..', 'integrations', 'linear-watcher'), join(target, 'integrations', 'linear-watcher'), { recursive: true, filter: (source) => !source.includes('/node_modules') });
 const files = {};
 for (const path of await walk(target)) {
   if (path === 'payload.json') continue;
