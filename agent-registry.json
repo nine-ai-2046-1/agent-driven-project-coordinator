@@ -34,10 +34,10 @@
       "sessionId": "ses_dca6eec33ffeKhT07Bq1x2yozS",
       "title": "[P-NIN-22] NIN-317 — ADPC CLI",
       "status": "idle",
-      "lastType": "IMPLEMENT_NIN-319",
+      "lastType": "IMPLEMENT_NIN-320",
       "createdAt": "2026-12-02T07:05:00.000Z",
       "updatedAt": "2026-12-02T07:12:00.000Z",
-      "note": "NIN-319 complete on dev/adpc-cli rebased onto origin/main 0667687; commits e09c5b9 and 3455f2b; ADPC 16/16, watcher 18/18, audits clean, OpenSpec 2/2; NIN-320 remains gated"
+      "note": "NIN-320 complete on dev/adpc-cli at 08f0e70; capability-aware setup, manifests, idempotency, drift/force and late-agent support; ADPC 24/24, watcher 18/18; NIN-321 remains gated"
     }
   ]
 }
