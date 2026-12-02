@@ -49,7 +49,7 @@ adpc watchers list --json
 adpc watcher stop
 ```
 
-The default display timezone is fixed UTC+8; stored timestamps remain UTC. Repeated start for one project reuses the verified process. Different project directories have independent processes, logs, locks, and state.
+The default display timezone is fixed UTC+8; stored timestamps remain UTC. On recurrent watcher ticks, the configured monitor issue for the current Linear viewer becomes `Agent-working` when this project is active/has newly routed work, otherwise `Agent-idle`. One-shot watcher runs do not publish monitor state. Repeated start for one project reuses the verified process. Different project directories have independent processes, logs, locks, and state.
 
 Recurring mode waits a full interval after each completed poll and uses an exclusive project-local lock, so two checks cannot overlap. `adpc pc-start-coordinator opencode` and `adpc pc-stop-coordinator opencode` delegate to the same watcher lifecycle rather than launching another process. A new assigned Backlog item is queued while the matching project has an active worker, then delivered once capacity opens. Exact comments `[CHECK-PROGRESS]` and `[CHECK-AGENTS]` produce progress and agent-list notifications; any other latest external comment produces feedback. These issue-level notifications are still delivered while new work is gated.
 

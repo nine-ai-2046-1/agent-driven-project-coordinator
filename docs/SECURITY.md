@@ -307,3 +307,43 @@ Controls verified:
 - `bash packages/adpc/test-monitor.sh`
 - setup/watcher/adapter/bootstrap regressions
 - npm audits and OpenSpec strict validation
+
+---
+
+# Security and Acceptance Review — NIN-334 agent monitor
+
+## Scope
+
+This final monitor review covers NIN-331 design, NIN-332 config/exclusion, and NIN-333 reconciliation. It verifies all NIN-330 acceptance: hard control-plane exclusion, live global config, exact-one status-ticket resolution, fail-safe status transitions, status-only mutation, UTC+8 display, no ticket/cache/project cross-talk, and the supported one-account/one-project-folder topology.
+
+## Verified controls
+
+- Config/setup: short/canonical project normalization, exact-folder auth, UUID/schema/owner/symlink checks, atomic preserve-on-error writes, fixed UTC+8 metadata, and next-invocation live reload.
+- Routing: P-NIN-24 issues are filtered before queue/capacity/comment dispatch; stale queued monitor IDs are purged; watcher/adapter monitor-project starts reject; direct rejections log only sanitized identifiers/context.
+- Reconciliation: each recurrent tick resolves current viewer from folder-local auth, queries the configured monitor project plus viewer, requires exactly one result, derives state after real dispatch/capacity, and performs at most one status mutation.
+- Status safety: exact `Agent-idle` / `Agent-working`; same-state no-op; dry-run/one-shot no status mutation; failed update is warning; no description/comment/assignee/ID cache mutation.
+- Process/concurrency: exclusive watcher poll lock prevents overlapping reconciliation; tests assert one fulfilled poll and one overlap rejection rather than two status writes.
+- Isolation: two unrelated folders retain separate state/log/registry; no same-account cross-folder arbitration is built or claimed.
+- Privacy/injection: fixed argv throughout; config/Linear JSON strict; token-shaped diagnostics bounded/redacted; no auth/session transcript embedded in logs.
+- Time: persisted timestamps/configuredAt remain ISO UTC; fixed UTC+8 display covers normal and UTC-midnight rollover.
+
+## Final adversarial evidence
+
+The suites now challenge provider/canonical confusion, invalid/corrupt/symlink config, setup rollback, live add/remove config, monitor items hidden in assigned Backlog/InProgress, stale queue/comment state, direct pc/watcher monitor targeting, current-viewer change, zero/multiple tickets, reassignment, active/idle/no-flap, write failure, dry-run/one-shot behavior, overlapping recurrent polls, command arguments, token text, PID/CWD/process identity regressions, and two-project registry immutability.
+
+No unresolved high or critical finding was identified for the monitor scope.
+
+## Accepted residual risks
+
+- Repeated monitor API failures leave the last operator-visible status potentially stale; the warning is observable, and making task polling depend on monitor availability was explicitly rejected.
+- Reusing one Linear account across two project folders is unsupported. No distributed arbitration is attempted; both folders may compete to publish status in that unsupported topology.
+- A process/config crash after a successful external status write but before local result logging retains the existing at-least-once observability boundary. Next tick compares status and avoids normal flapping.
+
+## Verification
+
+- ADPC strict build/tests
+- watcher strict build/tests, including live transition and concurrent-poll fixtures
+- `packages/adpc/test-monitor.sh` and all existing installer/setup/watcher/adapter/full E2E scripts
+- npm audits: zero findings
+- OpenSpec strict for the monitor change and prior ADPC changes
+- shell syntax, package manifest, conflict-marker, diff, and changed-file checks

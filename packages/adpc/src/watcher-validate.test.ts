@@ -18,4 +18,5 @@ test('interval parser is bounded and project aliases share identity', async () =
 test('timestamps render deterministic UTC+8 without changing stored UTC', () => {
   assert.equal(display('2026-12-02T07:00:00.000Z', 'UTC'), '2026-12-02T07:00:00.000Z');
   assert.equal(display('2026-12-02T07:00:00.000Z', 'UTC+8'), '2026-12-02T15:00:00.000+08:00');
+  assert.equal(display('2026-12-02T20:30:00.000Z', 'UTC+8'), '2026-12-03T04:30:00.000+08:00');
 });

@@ -26,13 +26,13 @@
 
 ## 4. NIN-334 — Security, E2E, and Documentation
 
-- [ ] 4.1 Add adversarial config/setup tests for short/canonical/provider-ID confusion, wrong-owner/symlink/corrupt/stale config, invalid/inaccessible project, atomic rollback, and no token leakage; verify prior valid config remains intact on setup failure.
-- [ ] 4.2 Add routing/exclusion tests across backlog, pending queue, NEW-ISSUE, capacity, feedback/check, AGENT-LIST, adapter, registry, direct commands, comments, and legacy paths; verify no monitor issue reaches a worker and no cross-project state changes.
-- [ ] 4.3 Add reconciliation tests for viewer changes, exact-one/zero/multiple assignment, reassignment, no-flap, single-write maximum, active/idle transitions, status-only mutation, write/read/auth errors, concurrent ticks, and bounded redaction; verify no permanent status ID cache.
-- [ ] 4.4 Add fresh-process E2E that changes monitor config while a watcher runs, proves next-tick adoption, and covers no configured monitor, add/remove/re-add, two unrelated working directories, direct monitor rejection, and P-NIN-24 status transitions; verify no same-account cross-folder locking is required.
-- [ ] 4.5 Add UTC+8 display tests including midnight/date rollover while asserting stored config/log state remains ISO UTC; verify host timezone changes do not affect output.
-- [ ] 4.6 Update root, user, developer, setup, and `docs/SECURITY.md`; verify documented commands/config paths/status/error behavior exactly match the implementation and explicitly exclude NIN-330+ monitor UI/scheduling scope beyond this sequence.
-- [ ] 4.7 Run strict builds, all ADPC/watcher/adversarial/E2E suites, npm audits, OpenSpec strict, shell/package checks, and changed-file review; verify OpenSpec tasks and Linear evidence are complete before parent acceptance.
+- [x] 4.1 Add adversarial config/setup tests for short/canonical/provider-ID confusion, wrong-owner/symlink/corrupt/stale config, invalid/inaccessible project, atomic rollback, and no token leakage; verify prior valid config remains intact on setup failure.
+- [x] 4.2 Add routing/exclusion tests across backlog, pending queue, NEW-ISSUE, capacity, feedback/check, AGENT-LIST, adapter, registry, direct commands, comments, and legacy paths; verify no monitor issue reaches a worker and no cross-project state changes.
+- [x] 4.3 Add reconciliation tests for viewer changes, exact-one/zero/multiple assignment, reassignment, no-flap, single-write maximum, active/idle transitions, status-only mutation, write/read/auth errors, concurrent ticks, and bounded redaction; verify no permanent status ID cache.
+- [x] 4.4 Add fresh-process E2E that changes monitor config while a watcher runs, proves next-tick adoption, and covers no configured monitor, add/remove/re-add, two unrelated working directories, direct monitor rejection, and P-NIN-24 status transitions; verify no same-account cross-folder locking is required.
+- [x] 4.5 Add UTC+8 display tests including midnight/date rollover while asserting stored config/log state remains ISO UTC; verify host timezone changes do not affect output.
+- [x] 4.6 Update root, user, developer, setup, and `docs/SECURITY.md`; verify documented commands/config paths/status/error behavior exactly match the implementation and explicitly exclude NIN-330+ monitor UI/scheduling scope beyond this sequence.
+- [x] 4.7 Run strict builds, all ADPC/watcher/adversarial/E2E suites, npm audits, OpenSpec strict, shell/package checks, and changed-file review; verify OpenSpec tasks and Linear evidence are complete before parent acceptance.
 
 ## Workflow follow-up
 
