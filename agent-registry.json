@@ -1,7 +1,7 @@
 {
   "version": 1,
   "workspace": "/Users/IMTCRS/Documents/opencode-ai/agent-driven-project-coordinator",
-  "updatedAt": "2026-12-02T05:10:00.000Z",
+  "updatedAt": "2026-12-02T05:20:00.000Z",
   "agents": [
     {
       "projectRef": "derived:NIN-312",
@@ -14,6 +14,18 @@
       "createdAt": "2026-12-02T00:00:00.000Z",
       "updatedAt": "2026-12-02T05:10:00.000Z",
       "note": "NIN-312 implementation complete on dev/automated-flow (3b3ea24, 7261202, 5f54fc0); NIN-313–NIN-316 Done; NIN-312 ReadyForReview; 18/18 tests and security checks passed"
+    },
+    {
+      "projectRef": "derived:NIN-292",
+      "projectId": "P-NIN-22",
+      "issueIds": ["NIN-292"],
+      "sessionId": "ses_dca9239d6ffeKpahUb4TyzrbsW",
+      "title": "[P-NIN-22] NIN-292 — FEEDBACK",
+      "status": "idle",
+      "lastType": "FEEDBACK",
+      "createdAt": "2026-12-02T05:15:00.000Z",
+      "updatedAt": "2026-12-02T05:20:00.000Z",
+      "note": "Feedback completed: root README documents automated Linear watcher; 18/18 tests/build/help/diff/shell syntax verified; no commit from worker; awaiting dispatcher publication"
     }
   ]
 }
