@@ -43,6 +43,27 @@ Normal published upgrades use the bootstrap. The `--payload` form is an internal
 
 Repeated installation is a no-op when the immutable identity and active CLI digest match. Upgrade retains one verified previous version. `adpc rollback` reactivates it only if its payload and identity still verify. `adpc uninstall` refuses to delete a drifted entrypoint.
 
+## Configure detected coding agents
+
+```bash
+adpc setup
+adpc setup --check
+adpc setup --json --check
+adpc setup --target opencode
+```
+
+`adpc setup` probes `opencode`, `copilot`/`github-copilot-cli`, and `cursor` on `PATH`. It installs static coordinator assets only for CLIs that are actually detected. A missing CLI is reported as `missing` and no destination is created. Copilot and Cursor static assets are supported, but session start/stop lifecycle remains reported as unsupported until an evidenced versioned API exists. OpenCode session capability is recorded explicitly.
+
+Installed global protocol: `~/.project-coordinator/COORDINATOR.md`. Harness assets:
+
+- OpenCode: agent, `pc-*` skills, and command wrappers under `~/.config/opencode/`.
+- Copilot: generated agent and `pc-*` skills under `~/.copilot/`.
+- Cursor: `pc-*` skills and the discoverability rule under `~/.cursor/`.
+
+Setup assets come from the active versioned ADPC payload. Per-harness manifests live under `${XDG_STATE_HOME:-~/.local/state}/adpc/setup/`. Identical hashes are not rewritten or backed up. An unknown existing file or user-modified managed file fails closed; `adpc setup --force` creates a private backup and replaces it. `--check` never writes destinations or manifests.
+
+After installing a new supported agent, rerun `adpc setup`; only that newly detected harness is changed. For agent automation, parse `--json`, treat a non-zero exit as ownership/capability failure, and never substitute a fresh session for unsupported Copilot/Cursor lifecycle operations.
+
 ## Troubleshooting
 
 - `doctor` returns JSON with redacted failure context and no secrets.

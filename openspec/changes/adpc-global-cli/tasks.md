@@ -17,11 +17,11 @@
 
 ## 3. NIN-320 — Idempotent Agent Setup
 
-- [ ] 3.1 Replace direct setup copying with capability probes and per-harness transaction modules for OpenCode, Copilot, and Cursor; verify probes distinguish missing CLI, static asset support, and unsupported session lifecycle.
-- [ ] 3.2 Implement source/destination hashing and setup manifests for agents, skills, commands, protocol, and config; verify identical reruns create no write, backup, or timestamp change.
-- [ ] 3.3 Implement unknown/drifted destination handling, explicit force backups, and transactional rollback; verify unowned files fail closed and forced replacement records recoverable prior content.
-- [ ] 3.4 Add `setup --check`, target selection, late-arriving harness reruns, and redacted diagnostics; verify no unrelated harness files or project credentials change.
-- [ ] 3.5 Update setup documentation and command examples; verify the documented static integrations match the tested capability matrix.
+- [x] 3.1 Replace direct setup copying with capability probes and per-harness transaction modules for OpenCode, Copilot, and Cursor; verify probes distinguish missing CLI, static asset support, and unsupported session lifecycle.
+- [x] 3.2 Implement source/destination hashing and setup manifests for agents, skills, commands, protocol, and config; verify identical reruns create no write, backup, or timestamp change.
+- [x] 3.3 Implement unknown/drifted destination handling, explicit force backups, and transactional rollback; verify unowned files fail closed and forced replacement records recoverable prior content.
+- [x] 3.4 Add `setup --check`, target selection, late-arriving harness reruns, and redacted diagnostics; verify no unrelated harness files or project credentials change.
+- [x] 3.5 Update setup documentation and command examples; verify the documented static integrations match the tested capability matrix.
 
 ## 4. NIN-321 — Watcher Lifecycle and Inventory
 

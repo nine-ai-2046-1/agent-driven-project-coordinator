@@ -108,3 +108,47 @@ No unresolved high or critical findings are known for the implemented scope. Med
 - `packages/adpc/test-bootstrap.sh` (fresh install, diagnostics, checksum failure, mutable-ref rejection)
 - `npm audit --package-lock-only` / `npm audit`
 - OpenSpec strict validation and changed-path review
+
+---
+
+# Security Audit — NIN-320 ADPC setup
+
+## Scope
+
+- Issue: NIN-320
+- Components: agent CLI detection, versioned setup assets, destination maps, idempotent writes, setup manifests, diagnostics, drift/force handling
+- Date: 2026-12-02
+
+## Threat model
+
+PATH executables, `--version` output, existing global agent configuration, setup manifests, destination symlinks, versioned payload files, and user-owned content are untrusted. Setup may affect global harness configuration and must fail closed without reading project credentials or mutating project runtime state.
+
+## Controls
+
+- Executable discovery uses exact PATH candidates and fixed-argument `--version` probes with `shell: false`.
+- Only detected CLIs receive static integration. Missing harnesses are reported without destination creation.
+- Copilot/Cursor session lifecycle is never inferred from static file support; manifests record lifecycle unsupported.
+- Every payload source and destination is SHA-256 compared. Identical files do not get rewritten, backed up, or re-manifested.
+- Unknown and user-modified files fail setup unless explicit force is supplied; force writes a private digest-addressed backup before replacement.
+- Destinations are restricted to the exact home protocol and known harness roots. Symlink ancestry is rejected and destination files must be regular files.
+- Setup obtains an exclusive global lock and preflights all detected harnesses before writes; failed transactions restore prior bytes or remove newly created files.
+- Setup never enumerates project paths and has no installer/worktree references to `.linear`, `agent-registry.json`, or project `.project-coordinator` state.
+
+## Adversarial verification
+
+Tests cover missing CLIs, version probe failure, shell-boundary-safe discovery, late harness addition, exact no-op mtime stability, `--check` write prohibition, unknown/unmanaged files, force backups, same-content reruns, symlinked destinations, global protocol ownership across manifests, and byte-for-byte project credential/registry preservation.
+
+## Findings
+
+No unresolved high or critical finding is known. Accepted residual risks:
+
+1. A process crash after a file rename but before transaction completion is recoverable from backups/restore logic only while the setup process can catch the failure; abrupt power loss may require operator comparison against `--check` and prior backups.
+2. Static harness path conventions are version-sensitive. Unknown/unverified Cursor or Copilot capabilities are reported as unsupported rather than simulated, and future path/API evidence must be added with a versioned probe.
+3. Executable presence plus successful/failed version probing does not authenticate the binary. The installer trusts the user's PATH by design; diagnostics include the resolved executable path and fixed-argument probe only.
+
+## Verification
+
+- `npm --prefix packages/adpc run check`
+- `npm --prefix packages/adpc audit`
+- setup unit/integration/security fixtures and packaging E2E
+- OpenSpec strict validation and changed-path review

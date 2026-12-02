@@ -1,0 +1,56 @@
+import { createHash } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import type { HarnessName, SetupAsset } from './setup-types.js';
+
+export interface SetupRoots { home: string; payload: string }
+
+export async function assetsForHarness(name: HarnessName, roots: SetupRoots): Promise<SetupAsset[]> {
+  const shared = join(roots.payload, 'shared');
+  const output: SetupAsset[] = [];
+  output.push(await asset('protocol', join(roots.payload, 'COORDINATOR.md'), join(roots.home, '.project-coordinator', 'COORDINATOR.md')));
+  const agentSource = join(shared, 'agents', 'project-coordinator.md');
+  if (name === 'opencode') output.push(await asset('agent', agentSource, join(roots.home, '.config', 'opencode', 'agents', 'project-coordinator.md')));
+  else if (name === 'copilot') output.push(await generatedAsset('agent', agentSource, join(roots.home, '.copilot', 'agents', 'project-coordinator.agent.md'), copilotAgent));
+  for (const skill of await sortedFiles(join(shared, 'skills'))) {
+    output.push(await asset('skill', skill, skillDestination(name, roots.home, basename(dirname(skill)))));
+  }
+  if (name === 'opencode') {
+    for (const command of await sortedFiles(join(shared, 'commands'))) {
+      output.push(await asset('command', command, join(roots.home, '.config', 'opencode', 'commands', basename(command))));
+    }
+  }
+  if (name === 'cursor') output.push(await generatedAsset('rule', join(roots.payload, 'COORDINATOR.md'), join(roots.home, '.cursor', 'rules', 'project-coordinator.mdc'), cursorRule));
+  return output;
+}
+
+async function asset(kind: SetupAsset['kind'], source: string, destination: string): Promise<SetupAsset> {
+  const bytes = await readFile(source);
+  return { kind, source, destination, bytes, sourceDigest: digest(bytes) };
+}
+async function generatedAsset(kind: SetupAsset['kind'], source: string, destination: string, transform: (value: string) => string): Promise<SetupAsset> {
+  const bytes = Buffer.from(transform(await readFile(source, 'utf8')), 'utf8');
+  return { kind, source, destination, bytes, sourceDigest: digest(bytes) };
+}
+function digest(value: Buffer): string { return createHash('sha256').update(value).digest('hex'); }
+function copilotAgent(value: string): string {
+  const body = value.replace(/^---\n[\s\S]*?\n---\n/, '');
+  return `---\nname: project-coordinator\ndescription: Long-lived project worker spawned by the coordinator dispatcher.\ntarget: github-copilot\ntools: ['*']\n---\n${body}`;
+}
+function cursorRule(): string {
+  return `---\ndescription: Project Coordinator dispatcher protocol\nalwaysApply: false\n---\n\nWhen a message is shaped like \`{TYPE} [ID]\`, load the \`pc-start-coordinator\` skill if the dispatcher role is not active, then follow the protocol in \`~/.project-coordinator/COORDINATOR.md\`.\n`;
+}
+function skillDestination(name: HarnessName, home: string, skill: string): string {
+  const root = name === 'opencode' ? join(home, '.config', 'opencode', 'skills') : join(home, `.${name}`, 'skills');
+  return join(root, skill, 'SKILL.md');
+}
+async function sortedFiles(directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const results: string[] = [];
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) results.push(...await sortedFiles(path));
+    else if (entry.isFile()) results.push(path);
+  }
+  return results;
+}
