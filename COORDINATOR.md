@@ -14,6 +14,15 @@ The **dispatcher** (the main session) does not implement project work. It:
 
 The **worker** (`project-coordinator` agent) runs in a child session with fresh context. It owns the actual implementation, Linear comments and repo files. Sub-agent nesting depth is 1, so a worker cannot spawn further workers; it handles the parent issue and all sub-issues itself.
 
+### No human in the loop
+
+There is no interactive human available during dispatch. Never call the `question` tool and never wait for a chat reply.
+
+- Every request, query, choice of action and approval ask must be posted as a **comment on the corresponding Linear issue**. If no issue is involved, post on `NIN-292` (the coordinator parent issue).
+- After posting, proceed with the safest reasonable default. Record the assumption in the same comment so a human can review it later on the Linear dashboard.
+- Stakeholder replies are read only when a `FEEDBACK` notification arrives. Do not poll or wait for replies.
+- This rule applies to both the dispatcher and workers.
+
 ## 2. Input grammar
 
 ```
@@ -28,7 +37,7 @@ Whitespace separates fields. Do **not** use ` - ` separators. **One ID is enough
   - a canonical project ID matching `^P-[A-Z]+-\d+$`, e.g. `P-NIN-22`
   - a Linear project URL, e.g. `https://linear.app/nineai/project/project-coordinator-ddf9e34f7582/overview`
   - a project slug, e.g. `project-coordinator-ddf9e34f7582`
-- If no ID is supplied, `AGENT-LIST` lists everything; the other TYPEs ask which issue is meant.
+- If no ID is supplied, `AGENT-LIST` lists everything; the other TYPEs auto-select an issue using the algorithm below.
 
 ### ID detection and derivation
 
@@ -37,19 +46,32 @@ Whitespace separates fields. Do **not** use ` - ` separators. **One ID is enough
 3. `http://` or `https://` → take the path, drop a trailing `/overview`, `/issues` or `/`, then take the segment after `/project/`. That is the slug. Resolve with `get_project(slug)`.
 4. Anything else → treat as a project slug and resolve with `get_project(slug)`.
 5. `get_project` does **not** accept a full URL.
-6. A project-only ID is enough for `AGENT-LIST`. For issue-specific TYPEs (`NEW-PROJECT`, `CHECK-PROGRESS`, `FEEDBACK`, `NEW-ISSUE`), look at that project's issues and ask the user to choose when there is more than one candidate. Do not guess.
-7. If the issue cannot be found, say so clearly.
+6. A project-only ID is enough for `AGENT-LIST`. For issue-specific TYPEs (`NEW-PROJECT`, `CHECK-PROGRESS`, `FEEDBACK`, `NEW-ISSUE`), auto-select an issue with the algorithm below. Never ask the user to supply an issue ID.
+7. If the supplied issue is already Done, Canceled or Duplicate, treat it as no usable issue and auto-select. If nothing can be selected, post the reason on `NIN-292` and stop.
 
 Store both the supplied ID (or `derived:NIN-xxx` when the project came from an issue) and the canonical `projectId` in the registry.
+
+### Auto-selecting an issue
+
+Use this whenever no usable issue ID was supplied, or the supplied issue is completed/canceled/duplicate:
+
+1. Resolve the project. If the input was a done issue, derive the project via `get_issue` → `projectId` → `get_project(UUID)`.
+2. List the project's issues with `list_issues({project: projectId, ...})`.
+3. Exclude issues whose status type is `completed`, `canceled` or `duplicate`, and exclude every `issueIds` value already present in `agent-registry.json`.
+4. Sort the remainder by `createdAt` ascending (oldest first); break ties by numeric issue identifier.
+5. Pick the first. If none remain, post a comment on `NIN-292` saying there is no unhandled issue and stop.
+6. Post a comment on the selected issue: `Auto-selected for {TYPE} because no usable issue was supplied.` Then proceed without waiting for a reply.
+
+For `CHECK-PROGRESS` / `FEEDBACK`, step 3 is different: consider only issues already assigned to a worker for that project, and take the oldest one.
 
 ## 3. TYPE dispatch table
 
 | TYPE | Command | Action |
 | --- | --- | --- |
-| `NEW-PROJECT` | `/pc-new-project` | Spawn a **new** `project-coordinator` worker. Brief it with the issue and all sub-issues. Store the returned `sessionID`, rename the session, add a registry record. |
-| `CHECK-PROGRESS` | `/pc-check-progress` | Find the worker whose `issueIds` contains `ISSUE_ID`. Follow up: ask it to post a progress comment on that Linear issue. |
-| `FEEDBACK` | `/pc-feedback` | Find the worker by `ISSUE_ID`. Follow up: ask it to read stakeholder comments on the issue before taking further action. |
-| `NEW-ISSUE` | `/pc-new-issue` | Find the worker by project. If exactly one worker matches that `projectId`, append `ISSUE_ID` to its `issueIds` and brief it. If several match, ask the user which worker to use. |
+| `NEW-PROJECT` | `/pc-new-project` | Select the issue (auto-select if none supplied), then spawn a **new** `project-coordinator` worker. Brief it with the issue and all sub-issues. Store the returned `sessionID`, rename the session, add a registry record. |
+| `CHECK-PROGRESS` | `/pc-check-progress` | Select an issue (auto-select the oldest already-handled issue if none supplied). Find the worker whose `issueIds` contains it and ask it to post a progress comment. |
+| `FEEDBACK` | `/pc-feedback` | Select an issue (auto-select the oldest already-handled issue if none supplied). Find the worker and ask it to read stakeholder comments before acting. |
+| `NEW-ISSUE` | `/pc-new-issue` | Auto-select the first unhandled issue in the project when none is supplied or the supplied one is done. Append it to an existing worker's `issueIds`, or spawn a worker if none exists. If several workers match, choose the oldest record and note the choice in the issue comment. |
 | `AGENT-LIST` | `/pc-agent-list` | Print the registry. Filter by the supplied `ID` when present. Mark sessions that are no longer discoverable as `[Deactivated]`. |
 
 ## 4. Registry
@@ -59,7 +81,7 @@ Visible file: `<workspace>/agent-registry.json`.
 ```json
 {
   "version": 1,
-  "workspace": "/Users/IMTCRS/Documents/opencode-ai",
+  "workspace": "/Users/IMTCRS/Documents/opencode-ai/agent-driven-project-coordinator",
   "updatedAt": "2026-12-02T03:00:00.000Z",
   "agents": [
     {
@@ -84,7 +106,7 @@ Visible file: `<workspace>/agent-registry.json`.
 1. `CHECK-PROGRESS` / `FEEDBACK`: exact match on `issueIds`.
 2. `NEW-ISSUE`: match on `projectId` (canonical), not on the user's raw ref.
 3. `NEW-PROJECT`: always create a new record; never reuse an existing session.
-4. If no worker matches, report that clearly and do not guess.
+4. If no worker matches, spawn one for the selected issue rather than stopping. If spawning is impossible, post the reason on `NIN-292`.
 
 ### Session handling
 
@@ -119,6 +141,7 @@ Append `[Deactivated]` to the status when applicable. Keep the table compact.
 - Do not read or replay a worker's full transcript into the main session.
 - Read only the registry records needed for the current command.
 - The user may chat about unrelated topics; those messages are not notifications and must not trigger dispatch.
+- There is no interactive human in the dispatch loop. Never ask a question in chat; post it on the Linear issue and proceed with the recorded default.
 
 ## 7. Commands
 

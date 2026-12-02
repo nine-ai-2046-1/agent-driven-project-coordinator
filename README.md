@@ -28,7 +28,7 @@ A thin dispatcher plus long-lived per-project workers. You send a notification; 
    /pc-new-project NIN-123
    ```
 
-   A project ID also works: `/pc-new-project P-NIN-22` will ask you which issue to use.
+   A project ID also works: `/pc-new-project P-NIN-22` auto-selects the oldest unhandled issue in that project. There is no interactive human in the loop — questions and approval requests are posted as Linear comments and the agent proceeds with a recorded default.
 
 4. Inspect workers:
 
