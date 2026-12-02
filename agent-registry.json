@@ -34,10 +34,10 @@
       "sessionId": "ses_dca6eec33ffeKhT07Bq1x2yozS",
       "title": "[P-NIN-22] NIN-317 — ADPC CLI",
       "status": "idle",
-      "lastType": "IMPLEMENT_NIN-321",
+      "lastType": "IMPLEMENT_NIN-322",
       "createdAt": "2026-12-02T07:05:00.000Z",
       "updatedAt": "2026-12-02T07:12:00.000Z",
-      "note": "NIN-321 complete on dev/adpc-cli at ad48b01; detached per-project lifecycle/inventory and PID-token-CWD ownership verified; ADPC 30/30, watcher 18/18; NIN-322 remains gated"
+      "note": "NIN-322 complete at aace2ef; OpenCode session resume and centralized watcher start/stop adapters verified; ADPC 36/36, watcher 18/18, UTC+8 default; NIN-323 remains gated"
     }
   ]
 }
