@@ -1,7 +1,7 @@
 {
   "version": 1,
   "workspace": "/Users/IMTCRS/Documents/opencode-ai/agent-driven-project-coordinator",
-  "updatedAt": "2026-12-02T05:20:00.000Z",
+  "updatedAt": "2026-12-02T07:10:00.000Z",
   "agents": [
     {
       "projectRef": "derived:NIN-312",
@@ -25,7 +25,19 @@
       "lastType": "FEEDBACK",
       "createdAt": "2026-12-02T05:15:00.000Z",
       "updatedAt": "2026-12-02T05:20:00.000Z",
-      "note": "Feedback completed: root README documents automated Linear watcher; 18/18 tests/build/help/diff/shell syntax verified; no commit from worker; awaiting dispatcher publication"
+      "note": "Feedback completed: root README documents automated Linear watcher; 18/18 tests/build/help/diff/shell syntax verified; published as commit 49d4024"
+    },
+    {
+      "projectRef": "derived:NIN-317",
+      "projectId": "P-NIN-22",
+      "issueIds": ["NIN-317", "NIN-318", "NIN-319", "NIN-320", "NIN-321", "NIN-322", "NIN-323"],
+      "sessionId": "ses_dca6eec33ffeKhT07Bq1x2yozS",
+      "title": "[P-NIN-22] NIN-317 — ADPC CLI",
+      "status": "idle",
+      "lastType": "EXPLORE",
+      "createdAt": "2026-12-02T07:05:00.000Z",
+      "updatedAt": "2026-12-02T07:10:00.000Z",
+      "note": "Architecture exploration complete; OpenCode supports explicit -s/--session resume; Copilot/Cursor lifecycle fail closed; awaiting approval to create OpenSpec artifacts"
     }
   ]
 }
