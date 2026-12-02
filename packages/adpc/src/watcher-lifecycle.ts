@@ -107,11 +107,11 @@ export async function listWatchers(paths: AdpcPaths): Promise<WatcherManifest[]>
   return results.sort((a, b) => a.canonicalCwd.localeCompare(b.canonicalCwd));
 }
 
-export function displayTimestamp(value: string | null, timezone: 'UTC' | 'UTC-8'): string {
+export function displayTimestamp(value: string | null, timezone: 'UTC' | 'UTC+8'): string {
   if (!value) return '-';
   const date = new Date(value);
   if (timezone === 'UTC') return date.toISOString();
-  return `${new Date(date.getTime() - 8 * 3_600_000).toISOString().slice(0, -1)}-08:00`;
+  return `${new Date(date.getTime() + 8 * 3_600_000).toISOString().slice(0, -1)}+08:00`;
 }
 async function loadWatcher(paths: WatcherPaths): Promise<WatcherManifest | null> { if (!await exists(paths.manifestPath)) return null; return parseManifest(await readJson(paths.manifestPath)); }
 async function validateProjectAuth(cwd: string): Promise<void> { const auth = join(cwd, '.linear', 'auth.json'); const item = await lstat(auth).catch(() => null); if (!item?.isFile() || item.isSymbolicLink()) throw new Error(`folder-local Linear auth is required at ${auth}`); }

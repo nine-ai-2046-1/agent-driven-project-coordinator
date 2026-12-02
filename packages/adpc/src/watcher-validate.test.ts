@@ -15,7 +15,7 @@ test('interval parser is bounded and project aliases share identity', async () =
   const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-alias-'));
   try { await mkdir(join(root, 'project')); await symlink(join(root, 'project'), join(root, 'alias')); assert.equal(projectHash(join(root, 'project')), projectHash(join(root, 'alias'))); assert.equal(canonicalProject(join(root, 'alias')), await realpath(join(root, 'project'))); } finally { await rm(root, { recursive: true, force: true }); }
 });
-test('timestamps render deterministic UTC-8 without changing stored UTC', () => {
+test('timestamps render deterministic UTC+8 without changing stored UTC', () => {
   assert.equal(display('2026-12-02T07:00:00.000Z', 'UTC'), '2026-12-02T07:00:00.000Z');
-  assert.equal(display('2026-12-02T07:00:00.000Z', 'UTC-8'), '2026-12-01T23:00:00.000-08:00');
+  assert.equal(display('2026-12-02T07:00:00.000Z', 'UTC+8'), '2026-12-02T15:00:00.000+08:00');
 });

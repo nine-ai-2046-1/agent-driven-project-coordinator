@@ -73,16 +73,31 @@ adpc watcher start [--every 5m]
 adpc watcher status [--json]
 adpc watcher stop [--grace 5000] [--force]
 adpc watcher restart [--every 5m] [--force]
-adpc watchers list [--json] [--timezone UTC-8]
+adpc watchers list [--json] [--timezone UTC+8]
 ```
 
 The first start creates one detached watcher for the canonical real working directory. Repeating start for the same directory is a no-op only when PID, process start token, executable, owner file, and CWD all still match. Different project directories receive different processes and project-hash log/inventory partitions.
 
 Per-project state remains under `<cwd>/.project-coordinator/`: watcher owner metadata, engine dedupe state, poll lock, and lifecycle lock. Global logs/manifests are under `${XDG_STATE_HOME:-~/.local/state}/adpc/logs/<project-hash>/` and `watchers/<project-hash>.json`. Setup, installer, and watcher lifecycle never mutate `agent-registry.json` or Linear auth.
 
-The default interval is 5m; accepted range is 1s–30d. Stored timestamps are ISO UTC. Human/JSON display defaults to UTC; `--timezone UTC-8` renders a deterministic fixed UTC-08:00 label without changing persisted data. Stop sends SIGTERM and waits 5s by default. `--force` is required to escalate to SIGKILL after grace, and ownership is re-verified immediately before force signaling.
+The default interval is 5m; accepted range is 1s–30d. Stored timestamps are ISO UTC. Human/JSON display defaults to fixed UTC+8; `--timezone UTC` renders the persisted UTC view. Stop sends SIGTERM and waits 5s by default. `--force` is required to escalate to SIGKILL after grace, and ownership is re-verified immediately before force signaling.
 
 `watchers list` exposes PID, canonical CWD, project hash, interval, started/ended/heartbeat time, status, ADPC/engine identity, and log path. Stale or unverifiable records remain visible but are never signaled solely by PID.
+
+## Coordinator session adapter
+
+```bash
+adpc pc-start-coordinator opencode
+adpc pc-stop-coordinator opencode
+```
+
+Before start, create `<project>/.project-coordinator/adpc-session.json` from an existing OpenCode session only. The file must contain schema version 1, harness `opencode`, a `ses_...` session ID, canonical project CWD, UTC creation/update times, and status. ADPC verifies that `opencode session list` exposes that exact ID for that exact directory, then resumes it with `opencode run --session <id>` and the `/pc-start-coordinator` prompt. It never uses `-c` or creates a replacement session when metadata is absent, ambiguous, or wrong-project.
+
+Start delegates watcher activation to the NIN-321 `adpc watcher start` implementation. Stop delegates to `adpc watcher stop`, waits for confirmed stop, then resumes the same OpenCode session with `/pc-stop-coordinator` and marks only `adpc-session.json` inactive. Worker records and sessions are untouched.
+
+`copilot` and `cursor` remain static-setup-capable but coordinator start/stop returns exit code 3 with `UNSUPPORTED_CAPABILITY`; no session or watcher side effect occurs. Adapter status/output timestamps use fixed UTC+8 by default. P-NIN-24 monitoring integration is not part of this command or issue.
+
+Agents should store the existing dispatcher session ID, call the command from the canonical project root, inspect exit code, and never infer a session from `agent-registry.json` or create a new one to bypass validation.
 
 ## Troubleshooting
 

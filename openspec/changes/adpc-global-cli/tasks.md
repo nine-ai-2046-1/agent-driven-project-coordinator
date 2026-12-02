@@ -35,12 +35,12 @@
 
 ## 5. NIN-322 — Coordinator Harness Adapters
 
-- [ ] 5.1 Add adapter interfaces and versioned capability records; verify unsupported operations return code 3 before session or process side effects.
-- [ ] 5.2 Implement OpenCode dispatcher metadata creation/validation bound to canonical CWD and explicit `--session <id>` continuation; verify `--continue` is never used by unattended ADPC paths and wrong-project metadata fails closed.
-- [ ] 5.3 Implement `pc-start-coordinator` through adapter continuation plus centralized `watcher start`; verify a watcher failure cannot be reported as a complete coordinator start.
-- [ ] 5.4 Implement `pc-stop-coordinator` through centralized `watcher stop` and dispatcher metadata update; verify the watcher stops but worker session records remain unchanged.
-- [ ] 5.5 Keep Copilot and Cursor coordinator lifecycle unsupported until capability evidence exists; verify static setup succeeds independently while start/stop creates no session and exits unsupported.
-- [ ] 5.6 Add adapter docs and manual intervention examples; verify session IDs and protocol routing remain explicit and auditable without exposing session transcripts.
+- [x] 5.1 Add adapter interfaces and versioned capability records; verify unsupported operations return code 3 before session or process side effects.
+- [x] 5.2 Implement OpenCode dispatcher metadata creation/validation bound to canonical CWD and explicit `--session <id>` continuation; verify `--continue` is never used by unattended ADPC paths and wrong-project metadata fails closed.
+- [x] 5.3 Implement `pc-start-coordinator` through adapter continuation plus centralized `watcher start`; verify a watcher failure cannot be reported as a complete coordinator start.
+- [x] 5.4 Implement `pc-stop-coordinator` through centralized `watcher stop` and dispatcher metadata update; verify the watcher stops but worker session records remain unchanged.
+- [x] 5.5 Keep Copilot and Cursor coordinator lifecycle unsupported until capability evidence exists; verify static setup succeeds independently while start/stop creates no session and exits unsupported.
+- [x] 5.6 Add adapter docs and manual intervention examples; verify session IDs and protocol routing remain explicit and auditable without exposing session transcripts.
 
 ## 6. NIN-323 — Security, E2E, and Documentation
 

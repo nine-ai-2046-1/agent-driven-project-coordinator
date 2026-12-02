@@ -1,25 +1,32 @@
 export interface CliOptions {
-  command: 'help' | 'version' | 'doctor' | 'upgrade' | 'rollback' | 'uninstall' | 'setup' | 'watcher-start' | 'watcher-stop' | 'watcher-status' | 'watcher-restart' | 'watchers-list';
+  command: 'help' | 'version' | 'doctor' | 'upgrade' | 'rollback' | 'uninstall' | 'setup' | 'watcher-start' | 'watcher-stop' | 'watcher-status' | 'watcher-restart' | 'watchers-list' | 'pc-start' | 'pc-stop';
   json: boolean;
   check: boolean;
   force: boolean;
   sourceType: 'release' | 'source';
   payload?: string;
   target?: 'opencode' | 'copilot' | 'cursor';
+  harness?: 'opencode' | 'copilot' | 'cursor';
   interval: string;
   projectId: string;
   graceMs: number;
-  timezone: 'UTC' | 'UTC-8';
+  timezone: 'UTC' | 'UTC+8';
 }
 
 export function parseArgs(args: string[]): CliOptions {
-  if (args.length === 0 || args.includes('--help') || args.includes('-h')) return { command: 'help', json: false, check: false, force: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC' };
+  if (args.length === 0 || args.includes('--help') || args.includes('-h')) return { command: 'help', json: false, check: false, force: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC+8' };
   let command = args[0] ?? '';
   let offset = 1;
+  let harness: 'opencode' | 'copilot' | 'cursor' | undefined;
+  if (command === 'pc-start-coordinator' || command === 'pc-stop-coordinator') {
+    const candidate = args[1];
+    if (candidate !== 'opencode' && candidate !== 'copilot' && candidate !== 'cursor') throw new Error(`${command} requires opencode, copilot, or cursor`);
+    harness = candidate; command = command.startsWith('pc-start') ? 'pc-start' : 'pc-stop'; offset = 2;
+  }
   if (command === 'watcher') { const action = args[1]; if (!action || !['start', 'stop', 'status', 'restart'].includes(action)) throw new Error('watcher requires start, stop, status, or restart'); command = `watcher-${action}`; offset = 2; }
   else if (command === 'watchers' && args[1] === 'list') { command = 'watchers-list'; offset = 2; }
-  if (!['version', 'doctor', 'upgrade', 'rollback', 'uninstall', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list'].includes(command)) throw new Error(`unknown command: ${command}`);
-  const result: CliOptions = { command: command as CliOptions['command'], json: false, check: false, force: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC' };
+  if (!['version', 'doctor', 'upgrade', 'rollback', 'uninstall', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list', 'pc-start', 'pc-stop'].includes(command)) throw new Error(`unknown command: ${command}`);
+  const result: CliOptions = { command: command as CliOptions['command'], json: false, check: false, force: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC+8', ...(harness ? { harness } : {}) };
   for (let index = offset; index < args.length; index++) {
     const item = args[index];
     if (item === '--json') result.json = true;
@@ -31,13 +38,13 @@ export function parseArgs(args: string[]): CliOptions {
     else if (item === '--every') { const value = args[++index]; if (!value) throw new Error('--every requires an interval'); result.interval = value; }
     else if (item === '--project-id') { const value = args[++index]; if (!value || !/^P-[A-Z]+-\d+$/.test(value)) throw new Error('--project-id must be canonical'); result.projectId = value; }
     else if (item === '--grace') { const value = Number(args[++index]); if (!Number.isSafeInteger(value) || value < 0 || value > 60_000) throw new Error('--grace must be 0-60000ms'); result.graceMs = value; }
-    else if (item === '--timezone') { const value = args[++index]; if (value !== 'UTC' && value !== 'UTC-8') throw new Error('--timezone must be UTC or UTC-8'); result.timezone = value; }
+    else if (item === '--timezone') { const value = args[++index]; if (value !== 'UTC' && value !== 'UTC+8') throw new Error('--timezone must be UTC or UTC+8'); result.timezone = value; }
     else throw new Error(`unknown option: ${item}`);
   }
   if (result.command === 'upgrade' && !result.payload) throw new Error('upgrade requires --payload <dir>');
   if (result.command !== 'upgrade' && (result.payload || result.sourceType !== 'release')) throw new Error('upgrade-only option supplied');
   if (result.command !== 'setup' && (result.target || result.check)) throw new Error('--target/--check are setup-only');
   if (result.force && !['upgrade', 'setup', 'watcher-stop', 'watcher-restart'].includes(result.command)) throw new Error('--force is supported only by setup, upgrade, watcher stop, or watcher restart');
-  if (result.json && !['doctor', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list'].includes(result.command)) throw new Error('--json is unsupported for this command');
+  if (result.json && !['doctor', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list', 'pc-start', 'pc-stop'].includes(result.command)) throw new Error('--json is unsupported for this command');
   return result;
 }

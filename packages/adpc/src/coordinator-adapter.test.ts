@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { startCoordinator, stopCoordinator, capabilities } from './coordinator-adapter.js';
+import { testPaths } from './test-helpers.js';
+
+async function fixture(root: string) {
+  let project = join(root, 'project'); const payload = join(root, 'payload'); const bin = join(root, 'bin', 'opencode');
+  await mkdir(join(project, '.project-coordinator'), { recursive: true }); project = await realpath(project); await mkdir(join(project, '.linear'), { recursive: true });
+  await writeFile(join(project, '.linear', 'auth.json'), '{}'); await writeFile(join(project, 'agent-registry.json'), '{"version":1,"agents":[]}');
+  await cp(join(import.meta.dirname, '..', 'dist'), join(payload, 'dist'), { recursive: true });
+  await mkdir(join(payload, 'integrations', 'linear-watcher', 'dist'), { recursive: true });
+  await writeFile(join(payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), 'setInterval(()=>{},1000); process.on("SIGTERM",()=>process.exit(0));\n');
+  await mkdir(join(root, 'bin'), { recursive: true });
+  await writeFile(bin, `#!/usr/bin/env node\nconst fs=require('fs'); const args=process.argv.slice(2); fs.appendFileSync(${JSON.stringify(join(root, 'calls.jsonl'))}, JSON.stringify(args)+'\\n'); if(args[0]==='session') { console.log(JSON.stringify([{id:'ses_existing',directory:${JSON.stringify(project)}}])); process.exit(0); } process.exit(0);\n`);
+  await chmod(bin, 0o700);
+  const now = new Date().toISOString();
+  await writeFile(join(project, '.project-coordinator', 'adpc-session.json'), JSON.stringify({ schemaVersion: 1, harness: 'opencode', sessionId: 'ses_existing', canonicalCwd: project, createdAt: now, updatedAt: now, status: 'inactive' }));
+  return { project, payload, bin, paths: testPaths(root), calls: join(root, 'calls.jsonl') };
+}
+
+test('OpenCode start resumes explicit existing session then delegates watcher start', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-adapter-'));
+  try {
+    const f = await fixture(root);
+    const report = await startCoordinator({ paths: f.paths, harness: 'opencode', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0', executable: f.bin, watcherPayload: f.payload });
+    assert.equal(report.ok, true); assert.equal(report.sessionId, 'ses_existing'); assert.equal(report.watcherStatus, 'running');
+    const calls = (await readFile(f.calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(calls[0], ['session', 'list', '--format', 'json']); assert.deepEqual(calls[1], ['run', '--session', 'ses_existing', '/pc-start-coordinator']);
+    assert.ok(!calls.flat().includes('-c'));
+    const session = JSON.parse(await readFile(join(f.project, '.project-coordinator', 'adpc-session.json'), 'utf8')); assert.equal(session.status, 'active');
+    assert.equal(await readFile(join(f.project, 'agent-registry.json'), 'utf8'), '{"version":1,"agents":[]}');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('watcher failure never claims active coordinator metadata', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-adapter-watcher-fail-'));
+  try {
+    const f = await fixture(root); await rm(join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'));
+    await assert.rejects(startCoordinator({ paths: f.paths, harness: 'opencode', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0', executable: f.bin, watcherPayload: f.payload }), /required watcher file/);
+    const session = JSON.parse(await readFile(join(f.project, '.project-coordinator', 'adpc-session.json'), 'utf8')); assert.equal(session.status, 'inactive');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('OpenCode stop delegates watcher stop and leaves worker registry untouched', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-adapter-stop-'));
+  try {
+    const f = await fixture(root);
+    await startCoordinator({ paths: f.paths, harness: 'opencode', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0', executable: f.bin, watcherPayload: f.payload });
+    const report = await stopCoordinator({ paths: f.paths, harness: 'opencode', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0', executable: f.bin, force: true } as never);
+    assert.equal(report.watcherStatus, 'stopped'); const session = JSON.parse(await readFile(join(f.project, '.project-coordinator', 'adpc-session.json'), 'utf8')); assert.equal(session.status, 'inactive');
+    const calls = (await readFile(f.calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)); assert.deepEqual(calls.at(-1), ['run', '--session', 'ses_existing', '/pc-stop-coordinator']);
+    assert.equal(await readFile(join(f.project, 'agent-registry.json'), 'utf8'), '{"version":1,"agents":[]}');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Copilot and Cursor fail unsupported before session or process side effects', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-adapter-unsupported-'));
+  try {
+    const f = await fixture(root);
+    for (const harness of ['copilot', 'cursor'] as const) {
+      await assert.rejects(startCoordinator({ paths: f.paths, harness, cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0' }), (error: Error & { code?: number }) => error.code === 3 && /UNSUPPORTED_CAPABILITY/.test(error.message));
+      await assert.rejects(stopCoordinator({ paths: f.paths, harness, cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0' }), (error: Error & { code?: number }) => error.code === 3);
+    }
+    assert.equal(await readFile(join(f.project, 'agent-registry.json'), 'utf8'), '{"version":1,"agents":[]}');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('missing, wrong-project, and wrong-harness session metadata fail closed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-adapter-confusion-'));
+  try {
+    const f = await fixture(root); const path = join(f.project, '.project-coordinator', 'adpc-session.json');
+    const original = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...original, canonicalCwd: join(root, 'other') }));
+    await assert.rejects(startCoordinator({ paths: f.paths, harness: 'opencode', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0', executable: f.bin, watcherPayload: f.payload }), /path mismatch/);
+    await writeFile(path, JSON.stringify({ ...original, harness: 'cursor' }));
+    await assert.rejects(startCoordinator({ paths: f.paths, harness: 'opencode', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0', executable: f.bin, watcherPayload: f.payload }), /harness mismatch/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('capability records distinguish static support from lifecycle support', () => {
+  assert.equal(capabilities.opencode.sessionLifecycle, true); assert.equal(capabilities.copilot.staticIntegration, true); assert.equal(capabilities.copilot.sessionLifecycle, false); assert.equal(capabilities.cursor.sessionLifecycle, false);
+});

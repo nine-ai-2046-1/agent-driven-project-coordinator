@@ -8,8 +8,9 @@ import { listWatchers, restartWatcher, startWatcher, stopWatcher, watcherStatus,
 import { parseInterval } from './watcher-validate.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { startCoordinator, stopCoordinator } from './coordinator-adapter.js';
 
-const usage = `Usage: adpc <command> [options]\n\nCommands:\n  version\n  setup [--check] [--json] [--target opencode|copilot|cursor] [--force]\n  watcher start [--every 5m] [--project-id P-NIN-22]\n  watcher stop [--grace 5000] [--force]\n  watcher restart [--every 5m] [--force]\n  watcher status [--json]\n  watchers list [--json] [--timezone UTC|UTC-8]\n  doctor [--json]\n  upgrade --payload <dir> [--source release|source] [--force]\n  rollback\n  uninstall\n  --help\n`;
+const usage = `Usage: adpc <command> [options]\n\nCommands:\n  version\n  setup [--check] [--json] [--target opencode|copilot|cursor] [--force]\n  watcher start [--every 5m] [--project-id P-NIN-22]\n  watcher stop [--grace 5000] [--force]\n  watcher restart [--every 5m] [--force]\n  watcher status [--json]\n  watchers list [--json] [--timezone UTC|UTC+8]\n  pc-start-coordinator <opencode|copilot|cursor>\n  pc-stop-coordinator <opencode|copilot|cursor>\n  doctor [--json]\n  upgrade --payload <dir> [--source release|source] [--force]\n  rollback\n  uninstall\n  --help\n`;
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
@@ -47,6 +48,18 @@ async function main(): Promise<void> {
       console.log(JSON.stringify({ ok: true, watchers }, null, options.json ? 0 : 2));
       break;
     }
+    case 'pc-start': {
+      const version = await adpcVersion(paths.current);
+      const report = await startCoordinator({ paths, harness: options.harness!, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, ...(options.force ? { force: true } : {}) });
+      console.log(JSON.stringify(report, null, options.json ? 0 : 2));
+      break;
+    }
+    case 'pc-stop': {
+      const version = await adpcVersion(paths.current);
+      const report = await stopCoordinator({ paths, harness: options.harness!, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, force: options.force, graceMs: options.graceMs });
+      console.log(JSON.stringify(report, null, options.json ? 0 : 2));
+      break;
+    }
     case 'upgrade': {
       const payload = await realpath(options.payload ?? '');
       const result = await install({ paths, payload, sourceType: options.sourceType, force: options.force });
@@ -59,8 +72,8 @@ async function main(): Promise<void> {
 }
 
 async function adpcVersion(current: string): Promise<string> { const value = JSON.parse(await readFile(current, 'utf8')) as { activeVersion?: unknown }; if (typeof value.activeVersion !== 'string') throw new Error('ADPC current version is unavailable'); return value.activeVersion; }
-function renderWatcher(watcher: object, timezone: 'UTC' | 'UTC-8'): Record<string, unknown> {
+function renderWatcher(watcher: object, timezone: 'UTC' | 'UTC+8'): Record<string, unknown> {
   const record = watcher as Record<string, unknown>;
   return { ...record, startedAt: displayTimestamp(typeof record.startedAt === 'string' ? record.startedAt : null, timezone), endedAt: displayTimestamp(typeof record.endedAt === 'string' ? record.endedAt : null, timezone), heartbeatAt: displayTimestamp(typeof record.heartbeatAt === 'string' ? record.heartbeatAt : null, timezone), timezone };
 }
-main().catch((error) => { console.error(`adpc: ${safeError(error)}`); process.exitCode = 1; });
+main().catch((error) => { console.error(`adpc: ${safeError(error)}`); process.exitCode = typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : 1; });

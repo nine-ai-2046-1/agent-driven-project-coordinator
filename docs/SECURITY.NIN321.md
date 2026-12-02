@@ -14,7 +14,7 @@
 - Per-project state/locks remain below `.project-coordinator`; logs and inventory are private XDG state partitions by project hash.
 - Exact-folder `.linear/auth.json` must exist before detach; the existing engine retains full folder-local Linear validation. Lifecycle code never opens `agent-registry.json`.
 - Stop verifies ownership before SIGTERM and again before optional SIGKILL; force never crosses a stale/reused PID boundary.
-- UTC `Z` timestamps are persisted; UTC-8 is display-only.
+- UTC `Z` timestamps are persisted; fixed UTC+8 is display-only (UTC remains available for diagnostics).
 
 No unresolved high or critical finding is known. Residual risks: process-start identity is strong but not cryptographic; a stale lock requires inspection; abrupt power loss may leave `starting` metadata; and a process may exit between readiness and the next inventory read, which then reports stale.
 
