@@ -77,6 +77,32 @@ Project deliverable docs and `SECURITY.md` are produced by workers inside each c
 
 Run `integrations/setup.sh --check` to see what is installed. See [integrations/README.md](./integrations/README.md) for install options and uninstall behaviour.
 
+## Automated Linear watcher
+
+The optional TypeScript watcher can turn assigned Linear work and new stakeholder comments into coordinator notifications. Build it once from this repository root:
+
+```sh
+npm --prefix integrations/linear-watcher install
+npm --prefix integrations/linear-watcher run build
+```
+
+The watcher requires folder-local Linear authentication in this repository (`.linear/auth.json`). Authenticate here before running it:
+
+```sh
+linear auth login
+linear auth status --json
+linear auth whoami --json
+```
+
+Run a single poll or continue at a fixed delay:
+
+```sh
+integrations/linear-watcher/watcher.sh
+integrations/linear-watcher/watcher.sh --every 5m
+```
+
+It queues newly assigned Backlog work while the matching project is busy, re-evaluates the queue on each poll, and routes `[CHECK-PROGRESS]`, `[CHECK-AGENTS]`, and other external comments to the assigned worker. Poll state, the queue, and the exclusive lock stay under `.project-coordinator/`; the watcher reads `agent-registry.json` but does not mutate it. See [setup documentation](./shared/docs/setup.md#linear-automation-watcher) for options and troubleshooting.
+
 ## Linear
 
 Implementation is tracked in [NIN-292](https://linear.app/nineai/issue/NIN-292/project-coordinator-dispatcher-worker-system) with ten sub-issues under the same project.

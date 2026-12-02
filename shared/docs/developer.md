@@ -70,6 +70,19 @@
 
 Source files are always `shared/`; installers only copy. `~/.project-coordinator/` holds the global protocol copy, config and manifest.
 
+## Linear automation watcher
+
+`integrations/linear-watcher/` is a strict TypeScript watcher. It executes `linear` and `opencode` with argument arrays and an explicit CWD, never a shell command string. It reads `agent-registry.json` to detect matching active capacity, but never writes that file.
+
+Coordinator delivery uses OpenCode's public scripted interface:
+
+```sh
+opencode run --session <session-id> "NEW-ISSUE P-NIN-22"
+opencode run --session <session-id> "CHECK-PROGRESS NIN-123"
+```
+
+The watcher resolves the existing session ID from the registry. `NEW-ISSUE` uses the canonical project ID and is queued while a matching active worker claims capacity. Issue comments map `[CHECK-PROGRESS]` to `CHECK-PROGRESS`, `[CHECK-AGENTS]` to `AGENT-LIST`, and all other latest stakeholder comments to `FEEDBACK`; all three retain the issue ID and bypass the new-work capacity gate.
+
 ## Context hygiene
 
 Worker final reports are capped at 10 lines. Detail goes to Linear comments or repo files. The dispatcher reads only the registry records it needs and never replays a worker transcript into its own context.

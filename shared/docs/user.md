@@ -38,6 +38,17 @@ Both forms use whitespace only — no ` - ` separators. A `P-XXX` project ID, UR
 
 `<id>` is either the `NIN-xxx` issue ID or the `P-XXX` project ID (a Linear link or slug also works). `AGENT-LIST` can be used with no ID at all.
 
+## Automated Linear watcher
+
+After building the watcher as described in `setup.md`, run one poll or keep it recurring:
+
+```sh
+integrations/linear-watcher/watcher.sh
+integrations/linear-watcher/watcher.sh --every 5m
+```
+
+The one-off mode exits after one poll. Recurring mode waits a full interval after each completed poll and uses an exclusive lock, so two checks cannot overlap. A new assigned Backlog item is queued while the matching project has an active worker, then delivered once capacity opens. Exact comments `[CHECK-PROGRESS]` and `[CHECK-AGENTS]` produce progress and agent-list notifications; any other latest external comment produces feedback. These issue-level notifications are still delivered while new work is gated.
+
 ## Reading AGENT-LIST
 
 ```text
