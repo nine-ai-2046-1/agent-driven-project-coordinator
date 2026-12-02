@@ -65,6 +65,17 @@ test('monitor issues are excluded from queues and live config is read each poll'
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });
 
+test('only recurrent polls reconcile and monitor failure preserves ordinary dispatch', async () => {
+  const f = await fixture(false, true); const oldPath = process.env.PATH; process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    const config = join(f.root, 'config.json'); await writeFile(config, JSON.stringify({ schemaVersion: 1, agentMonitor: { projectId: 'P-NIN-24', providerProjectId: 'c4edb311-f863-4ac9-a1d6-09af2cd916f1', displayTimezone: 'UTC+8' } }));
+    const base = { projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: config, projectId: 'P-NIN-22', dryRun: true };
+    const oneShot = await poll(base); assert.equal(oneShot.monitor, undefined);
+    const recurrent = await poll({ ...base, everyMs: 300_000 }); assert.equal(recurrent.monitor?.attempted, true); assert.match(recurrent.monitor?.warning ?? '', /exactly one|failed/);
+    assert.doesNotMatch(await readFile(f.log, 'utf8').catch(() => ''), /NIN-24/);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
 test('idle capacity releases one new issue and does not repeat it', async () => {
   const f = await fixture(false);
   const oldPath = process.env.PATH;

@@ -6,8 +6,9 @@ import { acquireLock, atomicWriteJson, readJsonFile } from './process.js';
 import type { Options, Registry, WatcherState } from './types.js';
 import { loadValidatedState, parseRegistry } from './validate.js';
 import { filterMonitorIssues, loadMonitorBoundary } from './monitor.js';
+import { reconcileMonitor, type ReconcileResult } from './reconcile.js';
 
-export interface PollResult { dispatches: number; queued: number; deferred: boolean }
+export interface PollResult { dispatches: number; queued: number; deferred: boolean; monitor?: ReconcileResult }
 
 async function loadRegistry(workspaceDir: string): Promise<Registry> {
   return parseRegistry(await readJsonFile(join(workspaceDir, 'agent-registry.json')));
@@ -61,7 +62,11 @@ export async function poll(options: Options): Promise<PollResult> {
     dispatches++;
   }
   await atomicWriteJson(options.statePath, state);
-  return { dispatches, queued: state.pendingNewIssues[options.projectId]?.length ?? 0, deferred: (state.pendingNewIssues[options.projectId]?.length ?? 0) > 0 };
+  const result: PollResult = { dispatches, queued: state.pendingNewIssues[options.projectId]?.length ?? 0, deferred: (state.pendingNewIssues[options.projectId]?.length ?? 0) > 0 };
+  if (options.everyMs) result.monitor = monitor
+    ? await reconcileMonitor(projectDir, viewer, monitor, registry, options.projectId, dispatches, options.dryRun)
+    : { attempted: false, changed: false, issueId: null, status: null, warning: 'monitor not configured' };
+  return result;
 }
 
 function mainSessionForIdle(registry: Registry, projectId: string): string {

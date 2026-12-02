@@ -93,6 +93,8 @@ adpc pc-stop-coordinator opencode
 
 Before start, create `<project>/.project-coordinator/adpc-session.json` from an existing OpenCode session only. The file must contain schema version 1, harness `opencode`, a `ses_...` session ID, canonical project CWD, UTC creation/update times, and status. ADPC verifies that `opencode session list` exposes that exact ID for that exact directory, then resumes it with `opencode run --session <id>` and the `/pc-start-coordinator` prompt. It never uses `-c` or creates a replacement session when metadata is absent, ambiguous, or wrong-project.
 
+On recurrent watcher ticks, ADPC resolves the current folder-local Linear viewer, requires exactly one issue assigned to that viewer in the configured monitor project, and reconciles `Agent-idle` / `Agent-working` once at tick end. One-shot watcher runs preserve task polling but do not publish monitor status. Only the issue status is changed; status issue IDs are never cached.
+
 Start delegates watcher activation to the NIN-321 `adpc watcher start` implementation. Stop delegates to `adpc watcher stop`, waits for confirmed stop, then resumes the same OpenCode session with `/pc-stop-coordinator` and marks only `adpc-session.json` inactive. Worker records and sessions are untouched.
 
 `copilot` and `cursor` remain static-setup-capable but coordinator start/stop returns exit code 3 with `UNSUPPORTED_CAPABILITY`; no session or watcher side effect occurs. Adapter status/output timestamps use fixed UTC+8 by default. P-NIN-24 monitoring integration is not part of this command or issue.

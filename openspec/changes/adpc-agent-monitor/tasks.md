@@ -17,12 +17,12 @@
 
 ## 3. NIN-333 — Per-Tick Status Reconciliation
 
-- [ ] 3.1 Resolve the current Linear viewer from folder-local auth at the beginning of each recurrent tick; verify identity changes are observed on the next tick with no cached viewer.
-- [ ] 3.2 Query the configured monitor project for issues assigned to that viewer and require exactly one; verify no issue or multiple issues produces one warning and no status write.
-- [ ] 3.3 Derive `Agent-working` after real work claim/routing/active-capacity decisions and `Agent-idle` otherwise; verify monitor status is not considered in the capacity decision.
-- [ ] 3.4 Reconcile at most once at tick end and write only when current exact status differs; verify `Agent-idle`/`Agent-working` no-flap behavior and a single mutation maximum per tick.
-- [ ] 3.5 Restrict mutation to status only and never cache the status issue ID; verify reassignment/recreation, description/comments/assignee preservation, and ordinary task isolation.
-- [ ] 3.6 Add fail-safe warning behavior and user/setup docs for auth, read, duplicate, and update errors; verify ordinary poll continuation is safe and monitor tickets never enter worker queues.
+- [x] 3.1 Resolve the current Linear viewer from folder-local auth at the beginning of each recurrent tick; verify identity changes are observed on the next tick with no cached viewer.
+- [x] 3.2 Query the configured monitor project for issues assigned to that viewer and require exactly one; verify no issue or multiple issues produces one warning and no status write.
+- [x] 3.3 Derive `Agent-working` after real work claim/routing/active-capacity decisions and `Agent-idle` otherwise; verify monitor status is not considered in the capacity decision.
+- [x] 3.4 Reconcile at most once at tick end and write only when current exact status differs; verify `Agent-idle`/`Agent-working` no-flap behavior and a single mutation maximum per tick.
+- [x] 3.5 Restrict mutation to status only and never cache the status issue ID; verify reassignment/recreation, description/comments/assignee preservation, and ordinary task isolation.
+- [x] 3.6 Add fail-safe warning behavior and user/setup docs for auth, read, duplicate, and update errors; verify ordinary poll continuation is safe and monitor tickets never enter worker queues.
 
 ## 4. NIN-334 — Security, E2E, and Documentation
 

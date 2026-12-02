@@ -298,7 +298,7 @@ Controls verified:
 
 - If config changes during one in-flight operation, that operation uses its single validated snapshot; the next operation always reloads.
 - Same-account use across multiple project folders is unsupported and intentionally has no arbitration lock.
-- Status-ticket lookup, state comparison, and write-failure policy remain deferred to NIN-333.
+- NIN-333 adds current-viewer, exactly-one assigned monitor issue, once-per-recurrent-tick state derivation, and status-only updates after task decisions. Warnings are fail-safe and no monitor issue is routed or cached.
 
 ## Verification
 
