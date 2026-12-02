@@ -12,12 +12,12 @@
     skills/pc-*/SKILL.md
     commands/pc-*.md
     docs/                     this documentation
+  install.sh                   public ADPC bootstrap
+  packages/adpc/               global CLI, installer, setup, watcher lifecycle, adapters
   integrations/
-    setup.sh
-    lib/common.sh
-    opencode/install.sh
-    copilot/install.sh
-    cursor/install.sh
+    linear-watcher/            bundled polling engine
+    setup.sh                   checkout-local compatibility path
+    opencode/ copilot/ cursor/ compatibility installers
 ```
 
 ## Registry schema
@@ -68,11 +68,11 @@
 | Copilot | `~/.copilot/agents/*.agent.md` | `~/.copilot/skills/pc-*/` | skills act as slash commands |
 | Cursor | version-dependent | `~/.cursor/skills/pc-*/` | skills act as slash commands |
 
-Source files are always `shared/`; installers only copy. `~/.project-coordinator/` holds the global protocol copy, config and manifest.
+Versioned ADPC payloads contain `shared/` and the compiled watcher. `adpc setup` copies only detected-harness assets and records hashes in XDG state manifests. `~/.project-coordinator/` holds the global protocol copy. Project runtime stays in `<project>/.project-coordinator/`; installer/setup/adapter code never treats that directory as global state.
 
 ## Linear automation watcher
 
-`integrations/linear-watcher/` is a strict TypeScript watcher. It executes `linear` and `opencode` with argument arrays and an explicit CWD, never a shell command string. It reads `agent-registry.json` to detect matching active capacity, but never writes that file.
+Monitor config is a global XDG file, freshly re-read by each recurrent poll and `pc-*` invocation. Reconciliation resolves the viewer and exactly-one assigned status ticket on each recurrent poll, derives state after dispatch/capacity, compares before status-only mutation, and never caches the ticket ID. Same-account multi-folder arbitration is intentionally unsupported. A shared monitor boundary rejects the configured control-plane project before queues, capacity, comments, dispatch, or worker append. `integrations/linear-watcher/` is a strict TypeScript polling engine bundled inside the ADPC payload. The lifecycle wrapper in `packages/adpc/` detaches one process per canonical CWD, partitions global logs/inventory by project hash, and verifies PID plus process-start token, command/executable, and CWD. The engine executes `linear` and `opencode` with argument arrays and an explicit CWD, never a shell command string. It reads `agent-registry.json` to detect matching active capacity, but never writes that file; setup/installer/adapter/lifecycle modules do not mutate it.
 
 Coordinator delivery uses OpenCode's public scripted interface:
 

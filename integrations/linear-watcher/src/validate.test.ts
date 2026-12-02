@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { emptyState, parseArgs, parseDuration, parseRegistry, parseState } from './validate.js';
 
-const defaults = { projectDir: '/project', workspaceDir: '/workspace', statePath: '/state.json', lockPath: '/lock', projectId: 'P-NIN-22' };
+const defaults = { projectDir: '/project', workspaceDir: '/workspace', statePath: '/state.json', lockPath: '/lock', monitorConfigPath: '/missing-adpc-config.json', projectId: 'P-NIN-22' };
 
 test('parses supported intervals and rejects invalid values', () => {
   assert.equal(parseDuration('5m'), 300_000);

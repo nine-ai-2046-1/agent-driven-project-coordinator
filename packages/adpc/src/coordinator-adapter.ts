@@ -1,0 +1,81 @@
+import { spawn } from 'node:child_process';
+import { lstat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { atomicJson, readJson } from './fs.js';
+import type { AdpcPaths } from './paths.js';
+import { assertOwned, assertSafeParent } from './paths.js';
+import type { AdapterCapability, CoordinatorReport, CoordinatorSession } from './adapter-types.js';
+import { canonicalCwd, parseSession } from './adapter-validate.js';
+import type { HarnessName } from './setup-types.js';
+import { startWatcher, stopWatcher } from './watcher-lifecycle.js';
+import { loadMonitorBoundary, monitorConfigPath } from './monitor-config.js';
+import { logMonitorRejection } from './monitor-boundary.js';
+
+export const capabilities: Record<HarnessName, AdapterCapability> = {
+  opencode: { harness: 'opencode', staticIntegration: true, sessionLifecycle: true, startSupported: true, stopSupported: true, reason: 'OpenCode supports explicit project session continuation with --session' },
+  copilot: { harness: 'copilot', staticIntegration: true, sessionLifecycle: false, startSupported: false, stopSupported: false, reason: 'No supported scripted Copilot session continuation is evidenced' },
+  cursor: { harness: 'cursor', staticIntegration: true, sessionLifecycle: false, startSupported: false, stopSupported: false, reason: 'No supported scripted Cursor session continuation is evidenced' }
+};
+
+export interface CoordinatorOptions { paths: AdpcPaths; harness: HarnessName; cwd?: string; intervalMs: number; projectId: string; version: string; force?: boolean; graceMs?: number; executable?: string; watcherPayload?: string; monitorConfig?: string }
+
+export async function startCoordinator(options: CoordinatorOptions): Promise<CoordinatorReport> {
+  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
+  const capability = capabilities[options.harness];
+  if (!capability.sessionLifecycle || !capability.startSupported) throw unsupported(options.harness, 'start');
+  if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
+  const session = await loadExistingSession(options);
+  await resumeOpenCode(options, session.sessionId, '/pc-start-coordinator');
+  const watcher = await startWatcher({ paths: options.paths, cwd: session.canonicalCwd, intervalMs: options.intervalMs, projectId: options.projectId, version: options.version, ...(options.watcherPayload ? { payload: options.watcherPayload } : {}), ...(options.monitorConfig ? { monitorConfig: options.monitorConfig } : {}) });
+  const active: CoordinatorSession = { ...session, status: 'active', updatedAt: now() };
+  await atomicJson(sessionPath(session.canonicalCwd), active);
+  return { ok: true, harness: options.harness, sessionId: active.sessionId, canonicalCwd: active.canonicalCwd, watcherStatus: 'running', updatedAt: active.updatedAt, changed: watcher.changed };
+}
+
+export async function stopCoordinator(options: CoordinatorOptions): Promise<CoordinatorReport> {
+  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
+  const capability = capabilities[options.harness];
+  if (!capability.sessionLifecycle || !capability.stopSupported) throw unsupported(options.harness, 'stop');
+  if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-stop monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
+  const session = await loadExistingSession(options);
+  const watcher = await stopWatcher({ paths: options.paths, cwd: session.canonicalCwd, force: options.force ?? false, ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }) });
+  await resumeOpenCode(options, session.sessionId, '/pc-stop-coordinator');
+  const inactive: CoordinatorSession = { ...session, status: 'inactive', updatedAt: now() };
+  await atomicJson(sessionPath(session.canonicalCwd), inactive);
+  return { ok: true, harness: options.harness, sessionId: inactive.sessionId, canonicalCwd: inactive.canonicalCwd, watcherStatus: watcher.status === 'stopped' ? 'stopped' : 'stopped', updatedAt: inactive.updatedAt, changed: true };
+}
+
+export async function loadExistingSession(options: Pick<CoordinatorOptions, 'cwd'|'harness'>): Promise<CoordinatorSession> {
+  const cwd = canonicalCwd(options.cwd ?? process.cwd());
+  const path = sessionPath(cwd);
+  assertSafeParent(path, [cwd]);
+  assertOwned(path);
+  const item = await lstat(path).catch(() => null);
+  if (!item?.isFile() || item.isSymbolicLink()) throw new Error(`no existing ${options.harness} coordinator session metadata at ${path}`);
+  return parseSession(await readJson(path), cwd, options.harness);
+}
+
+async function resumeOpenCode(options: CoordinatorOptions, sessionId: string, prompt: '/pc-start-coordinator' | '/pc-stop-coordinator'): Promise<void> {
+  const cwd = canonicalCwd(options.cwd ?? process.cwd());
+  const executable = options.executable ?? 'opencode';
+  const sessions = await run(executable, ['session', 'list', '--format', 'json'], cwd);
+  if (sessions.code !== 0) throw new Error(`opencode session discovery failed (${sessions.code}): ${redact(sessions.stderr)}`);
+  let entries: unknown;
+  try { entries = JSON.parse(sessions.stdout); } catch { throw new Error('opencode session list returned invalid JSON'); }
+  if (!Array.isArray(entries) || !entries.some((entry) => entry && typeof entry === 'object' && (entry as Record<string, unknown>).id === sessionId && (entry as Record<string, unknown>).directory === cwd)) throw new Error(`OpenCode session ${sessionId} is not discoverable in this project`);
+  const resumed = await run(executable, ['run', '--session', sessionId, prompt], cwd);
+  if (resumed.code !== 0) throw new Error(`OpenCode ${prompt} failed (${resumed.code}): ${redact(resumed.stderr)}`);
+}
+
+async function run(command: string, args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  return await new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    const stdout: Buffer[] = []; const stderr: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk)); child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+    child.once('error', reject); child.once('close', (code) => resolve({ code: code ?? 1, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') }));
+  });
+}
+function sessionPath(cwd: string): string { return join(cwd, '.project-coordinator', 'adpc-session.json'); }
+function now(): string { return new Date().toISOString(); }
+function redact(value: string): string { return value.replace(/(token|secret|password|authorization)=[^\s]+/gi, '$1=<redacted>').slice(0, 1_000); }
+function unsupported(harness: HarnessName, action: string): Error & { code: number } { const error = new Error(`UNSUPPORTED_CAPABILITY: ${harness} coordinator ${action} is unsupported`) as Error & { code: number }; error.code = 3; return error; }

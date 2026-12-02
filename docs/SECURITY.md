@@ -53,3 +53,297 @@ The reviewer attempted command substitution in issue IDs, malformed session stat
 
 - [x] Findings addressed or explicitly accepted.
 - [x] Stakeholder implementation approval was posted on NIN-312 (`approve`).
+
+---
+
+# Security Audit — NIN-319 ADPC installer
+
+## Scope
+
+- Issue: NIN-319
+- Branch: `dev/adpc-cli`
+- Components: public bootstrap, TypeScript installer, versioned payload, manifests, upgrade/rollback/uninstall, diagnostics
+- Date: 2026-12-02
+
+## Threat model
+
+Paths, environment values, downloaded archives, manifests, checksums, PIDs, existing destination files, and CLI output are untrusted. The installer is tested as a supply-chain boundary and must fail closed on path redirection, archive traversal, digest mismatch, symlink payload entries, unknown entrypoint ownership, malformed state, and concurrent installation.
+
+## Controls
+
+- Fixed repository allowlist for network URLs and HTTPS-only remote fetches.
+- Immutable 40-character source commit required for fallback installs; branches and `latest` rejected.
+- SHA-256 verification of release/source archive checksums when supplied and per-file payload verification before activation.
+- No subsequently downloaded shell script is sourced or evaluated; payload is treated as data.
+- XDG paths must be absolute, contained in the selected roots, current-user owned, and free of protected symlink ancestors.
+- State files and logs use private temporary files and 0700/0600 modes; payload files are regular and non-symlink entries.
+- Exclusive install lock, staged payload, atomic pointer/manifest writes, and verified previous-version rollback.
+- Entrypoint changes require exact symlink ownership; uninstall preserves drifted user files.
+- Child operations use fixed argument boundaries in the TypeScript implementation; diagnostics redact token/secret/password/authorization assignments.
+- Installer commands never enumerate or access project `.linear`, `.project-coordinator`, or `agent-registry.json` paths.
+
+## Adversarial verification
+
+Tests challenge:
+
+- custom XDG roots, spaces, relative-root rejection, sibling-prefix confusion;
+- symlinked install ancestors and regular-file entrypoint replacement;
+- traversal paths, extra/unmanifested payload files, symlink payload entries, malformed versions/digests/manifests;
+- corrupted checksums preserving the current installation;
+- idempotent reinstall, upgrade, rollback, project-state immutability, and drifted uninstall;
+- public bootstrap local-archive E2E, bad checksum preservation, and mutable-ref rejection.
+
+## Findings
+
+No unresolved high or critical findings are known for the implemented scope. Medium residual risks:
+
+1. HTTPS plus checksum controls depend on the distribution host and checksum transport; release signature verification is reserved until a trusted signing-key distribution contract is established.
+2. `install.lock` is fail-closed and may require operator inspection after SIGKILL; automatic stale-lock takeover was not added because it could race another installer.
+3. Archive extraction is preceded by path-list inspection but remains subject to platform `tar` behavior; per-payload regular-file and symlink validation runs after extraction in private staging before promotion.
+4. A first-install failure after replacing the entrypoint but before final manifest commit restores/removes the entrypoint; abrupt power loss remains an operator-diagnosed state requiring `doctor`.
+
+## Verification
+
+- `npm --prefix packages/adpc run check` (strict TypeScript build and Node tests)
+- `packages/adpc/test-bootstrap.sh` (fresh install, diagnostics, checksum failure, mutable-ref rejection)
+- `npm audit --package-lock-only` / `npm audit`
+- OpenSpec strict validation and changed-path review
+
+---
+
+# Security Audit — NIN-320 ADPC setup
+
+## Scope
+
+- Issue: NIN-320
+- Components: agent CLI detection, versioned setup assets, destination maps, idempotent writes, setup manifests, diagnostics, drift/force handling
+- Date: 2026-12-02
+
+## Threat model
+
+PATH executables, `--version` output, existing global agent configuration, setup manifests, destination symlinks, versioned payload files, and user-owned content are untrusted. Setup may affect global harness configuration and must fail closed without reading project credentials or mutating project runtime state.
+
+## Controls
+
+- Executable discovery uses exact PATH candidates and fixed-argument `--version` probes with `shell: false`.
+- Only detected CLIs receive static integration. Missing harnesses are reported without destination creation.
+- Copilot/Cursor session lifecycle is never inferred from static file support; manifests record lifecycle unsupported.
+- Every payload source and destination is SHA-256 compared. Identical files do not get rewritten, backed up, or re-manifested.
+- Unknown and user-modified files fail setup unless explicit force is supplied; force writes a private digest-addressed backup before replacement.
+- Destinations are restricted to the exact home protocol and known harness roots. Symlink ancestry is rejected and destination files must be regular files.
+- Setup obtains an exclusive global lock and preflights all detected harnesses before writes; failed transactions restore prior bytes or remove newly created files.
+- Setup never enumerates project paths and has no installer/worktree references to `.linear`, `agent-registry.json`, or project `.project-coordinator` state.
+
+## Adversarial verification
+
+Tests cover missing CLIs, version probe failure, shell-boundary-safe discovery, late harness addition, exact no-op mtime stability, `--check` write prohibition, unknown/unmanaged files, force backups, same-content reruns, symlinked destinations, global protocol ownership across manifests, and byte-for-byte project credential/registry preservation.
+
+## Findings
+
+No unresolved high or critical finding is known. Accepted residual risks:
+
+1. A process crash after a file rename but before transaction completion is recoverable from backups/restore logic only while the setup process can catch the failure; abrupt power loss may require operator comparison against `--check` and prior backups.
+2. Static harness path conventions are version-sensitive. Unknown/unverified Cursor or Copilot capabilities are reported as unsupported rather than simulated, and future path/API evidence must be added with a versioned probe.
+3. Executable presence plus successful/failed version probing does not authenticate the binary. The installer trusts the user's PATH by design; diagnostics include the resolved executable path and fixed-argument probe only.
+
+## Verification
+
+- `npm --prefix packages/adpc run check`
+- `npm --prefix packages/adpc audit`
+- setup unit/integration/security fixtures and packaging E2E
+- OpenSpec strict validation and changed-path review
+
+---
+
+# Security Audit — NIN-321 ADPC watcher lifecycle
+
+## Scope
+
+- Issue: NIN-321
+- Components: detached watcher supervisor, project hashing, PID/start-token/CWD ownership, locks, XDG logs/inventory, stop/restart/status/list, UTC rendering
+- Date: 2026-12-02
+
+## Controls and findings
+
+- Project identity is SHA-256 of the canonical real CWD; symlink aliases cannot create duplicate watchers.
+- Start reuse requires live PID plus a hash of PID, process start time, and command, matching owner metadata, executable/CWD, and global manifest. A live PID with mismatched token is foreign and never signaled.
+- Linux CWD is read from `/proc/<pid>/cwd`; macOS uses `lsof -d cwd`. Spawns use fixed argv and explicit canonical CWD.
+- Per-project state/locks remain below `.project-coordinator`; logs and inventory are private XDG state partitions by project hash.
+- Exact-folder `.linear/auth.json` must exist before detach; the existing engine retains full folder-local Linear validation. Lifecycle code never opens `agent-registry.json`.
+- Stop verifies ownership before SIGTERM and again before optional SIGKILL; force never crosses a stale/reused PID boundary.
+- UTC `Z` timestamps are persisted; fixed UTC+8 is display-only (UTC remains available for diagnostics).
+
+No unresolved high or critical finding is known. Residual risks: process-start identity is strong but not cryptographic; a stale lock requires inspection; abrupt power loss may leave `starting` metadata; and a process may exit between readiness and the next inventory read, which then reports stale.
+
+## Adversarial verification
+
+Tests cover aliases, two-project isolation, duplicate start, restart PID change, missing auth, foreign/reused PID, stale ownership, interval bounds, deterministic rendering, log partitioning, and registry immutability.
+
+## Verification
+
+- `npm --prefix packages/adpc run check`
+- `npm --prefix integrations/linear-watcher run check`
+- lifecycle two-project/duplicate-start/restart E2E
+- npm audit for both packages
+- OpenSpec strict validation and changed-path review
+
+---
+
+# Security Audit — NIN-322 coordinator adapters
+
+## Scope
+
+- Issue: NIN-322
+- Components: OpenCode explicit session discovery/resume, project-local session metadata, watcher start/stop delegation, unsupported Copilot/Cursor lifecycle, CLI exit behavior
+- Date: 2026-12-02
+
+## Controls
+
+- OpenCode resume uses fixed argv `opencode run --session <ses_...>` in the canonical project directory; `-c/--continue` and session creation are prohibited.
+- `adpc-session.json` must be regular, user-owned, schema-valid, bound to the exact canonical CWD and harness, and refer to an ID returned by project-scoped `opencode session list --format json`.
+- No fallback is made to `agent-registry.json`, worker sessions, a global “last” session, or a fresh unrelated session.
+- Start calls the single NIN-321 `startWatcher` implementation. Stop calls `stopWatcher` first; session metadata is marked inactive only after watcher stop is confirmed.
+- Copilot/Cursor start and stop fail with exit code 3 before any filesystem/process side effect; static setup remains independent.
+- Session output diagnostics are redacted and fixed-size; shell interpolation is disabled for all OpenCode subprocesses.
+- Displayed timestamps default to fixed UTC+8; persisted timestamps remain ISO UTC. P-NIN-24 monitor behavior is out of scope and absent.
+
+## Adversarial verification
+
+Tests cover explicit resume/no `-c`, missing metadata, malformed IDs, wrong project and harness, non-discoverable session, unsupported adapter side-effect isolation, watcher failure preventing active metadata, stop delegation, and byte-for-byte worker registry preservation.
+
+## Findings
+
+No unresolved high or critical finding is known. Residual risks:
+
+1. OpenCode accepts `--session` as “continue, or create if absent”; ADPC independently requires pre-discovery in the exact project, so an absent ID cannot reach that code path.
+2. If OpenCode executes `/pc-start-coordinator` and watcher start subsequently fails, the interactive session may have adopted dispatcher behavior while ADPC reports incomplete activation. Operator action is retry watcher start or run `/pc-stop-coordinator`; no false active metadata is persisted.
+3. Stop deliberately performs watcher termination before the session stop prompt; if OpenCode prompt delivery fails after watcher stop, watcher state is stopped and session metadata remains active for operator recovery.
+
+## Verification
+
+- `npm --prefix packages/adpc run check`
+- `packages/adpc/test-adapter.sh`
+- watcher/setup/installer regression E2E
+- both package npm audits
+- OpenSpec strict validation and changed-path review
+
+---
+
+# Consolidated Security Review — NIN-323 ADPC delivery
+
+## Scope and method
+
+This review covers the public bootstrap, install/upgrade/rollback/uninstall, versioned setup, detached watcher lifecycle, bundled watcher engine, and coordinator adapters delivered by NIN-318 through NIN-322. Reviewers treated every path, manifest, archive, process identity, PATH executable, session ID, registry file, and environment-derived value as hostile. No monitor behavior from P-NIN-24/NIN-330 was reviewed or implemented.
+
+## Security properties verified
+
+- No-admin install: XDG/user-home destinations only; ownership and symlink ancestry checks; private staging/manifests; immutable source identity or release digest.
+- Payload integrity: archive path inspection, SHA-256 release and per-file payload manifests, transactional promotion, previous-version rollback, and project-state immutability.
+- Setup isolation: detected-CLI only installation, deterministic hashes, mtime-stable no-op rerun, per-harness manifests, preflight drift checks, force backups, and no project credential/registry access.
+- Watcher isolation: canonical real CWD + SHA-256 project key; PID + start-time token + command/executable + CWD proof; per-project lock/state; XDG logs/inventory; no PID-only signaling; safe force boundary and failed-start cleanup.
+- Auth isolation: lifecycle requires exact-project `.linear/auth.json`; bundled watcher validates folder-local Linear identity and uses fixed argv for `linear`/`opencode`.
+- Adapter isolation: `opencode --session` only after exact project session-list discovery; no `-c`, no new unrelated session, strict `adpc-session.json` binding, and worker registry remains unchanged.
+- Fail-closed unsupported behavior: Copilot/Cursor static setup remains available, but coordinator session lifecycle exits 3 before filesystem/process side effects.
+- Privacy: token/password/secret/authorization assignment diagnostics are redacted; JSON manifests contain no token contents.
+- Time: persisted timestamps remain ISO-8601 UTC; all CLI display defaults to fixed UTC+8, with UTC as an explicit diagnostic override.
+
+## Findings
+
+No unresolved high or critical finding was identified. Medium/low residual risks already recorded in the issue-specific audits remain accepted:
+
+- Distribution signatures are not yet part of the trust chain; HTTPS plus SHA-256 manifest integrity depends on the release host. Add independently distributed signatures before raising production assurance.
+- Stale install/setup/watcher locks fail closed and need operator inspection; automatic takeover could race a live process.
+- Process identity uses PID + OS start time + command/executable + CWD, which is strong but not cryptographic.
+- Power loss can leave interrupted metadata; recovery never signals an uncertain process and `doctor`/`watcher status` are required before repair.
+- Watcher dispatch across external CLIs remains at-least-once across a crash window between acceptance and local acknowledgment.
+- If OpenCode resumes the dispatcher successfully but watcher start fails, ADPC does not claim active state; the operator retries watcher start or explicitly stops the session. Conversely, a failed OpenCode stop prompt after watcher stop leaves active metadata for recovery.
+
+## Adversarial and E2E evidence
+
+- Dependency audits for ADPC and Linear watcher: 0 vulnerabilities.
+- Strict TypeScript builds and unit suites cover malformed/corrupt manifests, path and sibling confusion, symlinks, archive traversal, checksum mismatch, lock contention, duplicate starts, reused PID, stale/foreign token and CWD, watcher stop/force boundaries, session confusion, shell metacharacters, no-op hashes/mtimes, and token-shaped diagnostics.
+- Fresh no-admin packaged install plus doctor, setup idempotency, late/static agent behavior, two project watchers, duplicate start, list/status/stop/restart, fixed UTC+8, OpenCode existing-session resume, unsupported Copilot/Cursor exit, and project registry immutability are covered by `packages/adpc/test-*.sh`.
+- `agent-registry.json`, `.linear/auth.json`, worker sessions, and unrelated project state are asserted byte-for-byte unchanged by installer/setup/lifecycle/adapter tests.
+- OpenSpec strict validation, shell syntax checks, package/release manifest verification, and changed-file review complete the acceptance matrix.
+
+## Adoption evidence
+
+The versioned ADPC payload contains the CLI, coordinator protocol/shared assets, and compiled watcher engine. The public bootstrap installs only global ADPC assets and never project state. Users adopt with one install command, `adpc setup`, project-local existing-session metadata, `adpc pc-start-coordinator opencode`, and the documented watcher commands. See `docs/SETUP.md` for the exact flow and available commands.
+
+---
+
+# Security Audit — NIN-332 monitor config and exclusion
+
+## Scope
+
+- Issue: NIN-332
+- Components: `adpc setup --agent-monitor`, XDG config, folder-local Linear project resolution, live config reads, watcher/coordinator monitor exclusion
+
+## Findings
+
+No unresolved high or critical findings are known. The monitor project is treated as control-plane metadata and never as task work.
+
+Controls verified:
+
+- Exact-folder Linear auth/status/whoami and fixed-argv project lookup precede any config write.
+- Short `24` and canonical `P-NIN-24` normalize to canonical project/provider UUID.
+- Invalid/inaccessible setup preserves prior config; config is schema/owner/symlink checked and atomically replaced.
+- Config content is freshly read by each watcher poll and each coordinator start/stop call.
+- Monitor backlog/in-progress entries are filtered before queue/capacity/comment dispatch; previously queued monitor IDs are purged when discovered under a live config change.
+- Monitor project watcher and coordinator commands are rejected with sanitized project-hash logs and no worker/session/registry mutation.
+- No Agent-idle/Agent-working status query/write or status issue ID cache exists in NIN-332.
+- Fixed UTC+8 is persisted only as display metadata; host timezone is not used.
+
+## Residual risks
+
+- If config changes during one in-flight operation, that operation uses its single validated snapshot; the next operation always reloads.
+- Same-account use across multiple project folders is unsupported and intentionally has no arbitration lock.
+- NIN-333 adds current-viewer, exactly-one assigned monitor issue, once-per-recurrent-tick state derivation, and status-only updates after task decisions. Warnings are fail-safe and no monitor issue is routed or cached.
+
+## Verification
+
+- `npm --prefix packages/adpc run check`
+- `npm --prefix integrations/linear-watcher run check`
+- `bash packages/adpc/test-monitor.sh`
+- setup/watcher/adapter/bootstrap regressions
+- npm audits and OpenSpec strict validation
+
+---
+
+# Security and Acceptance Review — NIN-334 agent monitor
+
+## Scope
+
+This final monitor review covers NIN-331 design, NIN-332 config/exclusion, and NIN-333 reconciliation. It verifies all NIN-330 acceptance: hard control-plane exclusion, live global config, exact-one status-ticket resolution, fail-safe status transitions, status-only mutation, UTC+8 display, no ticket/cache/project cross-talk, and the supported one-account/one-project-folder topology.
+
+## Verified controls
+
+- Config/setup: short/canonical project normalization, exact-folder auth, UUID/schema/owner/symlink checks, atomic preserve-on-error writes, fixed UTC+8 metadata, and next-invocation live reload.
+- Routing: P-NIN-24 issues are filtered before queue/capacity/comment dispatch; stale queued monitor IDs are purged; watcher/adapter monitor-project starts reject; direct rejections log only sanitized identifiers/context.
+- Reconciliation: each recurrent tick resolves current viewer from folder-local auth, queries the configured monitor project plus viewer, requires exactly one result, derives state after real dispatch/capacity, and performs at most one status mutation.
+- Status safety: exact `Agent-idle` / `Agent-working`; same-state no-op; dry-run/one-shot no status mutation; failed update is warning; no description/comment/assignee/ID cache mutation.
+- Process/concurrency: exclusive watcher poll lock prevents overlapping reconciliation; tests assert one fulfilled poll and one overlap rejection rather than two status writes.
+- Isolation: two unrelated folders retain separate state/log/registry; no same-account cross-folder arbitration is built or claimed.
+- Privacy/injection: fixed argv throughout; config/Linear JSON strict; token-shaped diagnostics bounded/redacted; no auth/session transcript embedded in logs.
+- Time: persisted timestamps/configuredAt remain ISO UTC; fixed UTC+8 display covers normal and UTC-midnight rollover.
+
+## Final adversarial evidence
+
+The suites now challenge provider/canonical confusion, invalid/corrupt/symlink config, setup rollback, live add/remove config, monitor items hidden in assigned Backlog/InProgress, stale queue/comment state, direct pc/watcher monitor targeting, current-viewer change, zero/multiple tickets, reassignment, active/idle/no-flap, write failure, dry-run/one-shot behavior, overlapping recurrent polls, command arguments, token text, PID/CWD/process identity regressions, and two-project registry immutability.
+
+No unresolved high or critical finding was identified for the monitor scope.
+
+## Accepted residual risks
+
+- Repeated monitor API failures leave the last operator-visible status potentially stale; the warning is observable, and making task polling depend on monitor availability was explicitly rejected.
+- Reusing one Linear account across two project folders is unsupported. No distributed arbitration is attempted; both folders may compete to publish status in that unsupported topology.
+- A process/config crash after a successful external status write but before local result logging retains the existing at-least-once observability boundary. Next tick compares status and avoids normal flapping.
+
+## Verification
+
+- ADPC strict build/tests
+- watcher strict build/tests, including live transition and concurrent-poll fixtures
+- `packages/adpc/test-monitor.sh` and all existing installer/setup/watcher/adapter/full E2E scripts
+- npm audits: zero findings
+- OpenSpec strict for the monitor change and prior ADPC changes
+- shell syntax, package manifest, conflict-marker, diff, and changed-file checks

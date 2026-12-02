@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { cp, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { listWatchers, restartWatcher, startWatcher, stopWatcher, watcherStatus } from './watcher-lifecycle.js';
+import { testPaths } from './test-helpers.js';
+import { watcherPaths } from './watcher-paths.js';
+
+async function fixture(root: string) {
+  const paths = testPaths(root);
+  const payload = join(root, 'payload');
+  await mkdir(join(payload, 'dist'), { recursive: true });
+  await mkdir(join(payload, 'integrations', 'linear-watcher', 'dist'), { recursive: true });
+  await cp(import.meta.dirname, join(payload, 'dist'), { recursive: true });
+  await writeFile(join(payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), `setInterval(() => {}, 1000); process.on('SIGTERM', () => process.exit(0));\n`, { mode: 0o700 });
+  const makeProject = async (name: string) => { const project = join(root, name); await mkdir(join(project, '.linear'), { recursive: true }); await writeFile(join(project, '.linear', 'auth.json'), '{}'); await writeFile(join(project, 'agent-registry.json'), '{"version":1,"agents":[]}'); return project; };
+  return { paths, payload, makeProject };
+}
+
+test('two projects stay isolated and duplicate start reuses PID', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-life-'));
+  try {
+    const f = await fixture(root);
+    const a = await f.makeProject('a'); const b = await f.makeProject('b');
+    const first = await startWatcher({ paths: f.paths, cwd: a, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    const duplicate = await startWatcher({ paths: f.paths, cwd: a, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    const second = await startWatcher({ paths: f.paths, cwd: b, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    assert.equal(first.changed, true); assert.equal(duplicate.changed, false); assert.equal(first.manifest.pid, duplicate.manifest.pid); assert.notEqual(first.manifest.pid, second.manifest.pid);
+    const items = await listWatchers(f.paths); assert.equal(items.length, 2); assert.notEqual(items[0]?.projectKey, items[1]?.projectKey);
+    assert.equal(await readFile(join(a, 'agent-registry.json'), 'utf8'), '{"version":1,"agents":[]}');
+    assert.equal((await watcherStatus(f.paths, a) as { status: string }).status, 'running');
+    await stopWatcher({ paths: f.paths, cwd: b, force: true }); await stopWatcher({ paths: f.paths, cwd: a, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('watcher start rejects configured monitor project and re-reads config next command', { timeout: 10_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-monitor-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project'); await mkdir(join(root, 'config', 'adpc'), { recursive: true });
+    const path = join(root, 'config', 'adpc', 'config.json'); await writeFile(path, JSON.stringify({ schemaVersion: 1, agentMonitor: { projectNumber: 24, projectId: 'P-NIN-24', providerProjectId: 'c4edb311-f863-4ac9-a1d6-09af2cd916f1', configuredAt: new Date().toISOString(), displayTimezone: 'UTC+8' } }));
+    await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-24', payload: f.payload, version: '0.1.0', monitorConfig: path }), /MONITOR_CONTROL_TICKET/);
+    await writeFile(path, JSON.stringify({ schemaVersion: 1 }));
+    const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-24', payload: f.payload, version: '0.1.0', monitorConfig: path }); assert.equal(started.changed, true);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('failed start and stale lifecycle lock leave safe diagnostics', { timeout: 10_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-failed-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const wp = watcherPaths(f.paths, project); await mkdir(wp.projectState, { recursive: true }); await writeFile(wp.lifecycleLockPath, 'stale\n');
+    await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /EEXIST/);
+    await rm(wp.lifecycleLockPath);
+    await rm(join(f.payload, 'dist', 'watcher-child.js'));
+    await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /required watcher file/);
+    assert.equal((await watcherStatus(f.paths, project) as { status: string }).status, 'missing');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('missing auth and stale foreign PID fail before duplicate takeover', { timeout: 10_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-stale-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    await rm(join(project, '.linear', 'auth.json'));
+    await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /folder-local Linear auth/);
+    await writeFile(join(project, '.linear', 'auth.json'), '{}');
+    const wp = watcherPaths(f.paths, project); await mkdir(join(f.paths.state, 'watchers'), { recursive: true }); await mkdir(wp.projectState, { recursive: true });
+    const foreign = { schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: join(f.payload, 'dist', 'watcher-child.js'), adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: new Date().toISOString(), status: 'running', heartbeatAt: null, endedAt: null, logPath: wp.logPath, enginePath: join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), lastError: null };
+    await writeFile(wp.manifestPath, JSON.stringify(foreign));
+    await writeFile(wp.ownerPath, JSON.stringify({ schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: foreign.executablePath, adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: foreign.startedAt }));
+    await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /ownership|refusing|verified/i);
+    const recorded = JSON.parse(await readFile(wp.manifestPath, 'utf8')); assert.ok(['stopped', 'stale', 'failed'].includes(recorded.status));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('restart produces new PID and records stopped history', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-restart-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const first = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    const restarted = await restartWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0', force: true, graceMs: 500 });
+    assert.notEqual(first.manifest.pid, restarted.manifest.pid);
+    const projectPaths = watcherPaths(f.paths, project); assert.ok((await readFile(projectPaths.manifestPath, 'utf8')).includes('running'));
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

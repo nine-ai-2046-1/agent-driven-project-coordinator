@@ -1,81 +1,65 @@
-# Setup documentation — Project Coordinator
+# Setup documentation — Project Coordinator ADPC
 
-## Install
-
-From the workspace root:
+## Supported global install
 
 ```sh
-integrations/setup.sh --all
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/agent-driven-project-coordinator/main/install.sh)"
 ```
 
-Or target one harness:
+No administrator privileges are used. Node.js 20+, `curl`, and `tar` are required. Verify the installed global command:
 
 ```sh
-integrations/setup.sh --target opencode
-integrations/setup.sh --target copilot
-integrations/setup.sh --target cursor
+adpc version
+adpc doctor --json
 ```
 
-Options:
+Global code is versioned under `${XDG_DATA_HOME:-~/.local/share}/adpc/`; state, setup manifests, watcher inventory, and logs are under `${XDG_STATE_HOME:-~/.local/state}/adpc/`. The installer never owns project auth, `.project-coordinator`, or `agent-registry.json`.
 
-| Flag | Effect |
-| --- | --- |
-| `--all` | Install every supported harness |
-| `--target <name>` | Install one harness (`opencode`, `copilot`, `cursor`) |
-| `--check` | Report what is installed; change nothing |
-| `--uninstall` | Remove files listed in the install manifest |
-| `--force` | Overwrite existing files without backing them up |
-
-The installer is idempotent. By default, existing destination files are backed up with a `.bak` suffix before being replaced.
-
-## Installed paths
-
-| Harness | Destination |
-| --- | --- |
-| OpenCode | `~/.config/opencode/agents/project-coordinator.md`, `~/.config/opencode/skills/pc-*/`, `~/.config/opencode/commands/pc-*.md` |
-| Copilot | `~/.copilot/agents/project-coordinator.agent.md`, `~/.copilot/skills/pc-*/` |
-| Cursor | `~/.cursor/skills/pc-*/` |
-
-Global kit files: `~/.project-coordinator/COORDINATOR.md`, `config.json`, `manifest.txt`.
-
-Runtime state stays visible in the workspace: `agent-registry.json` and `projects/`.
-
-## Verify
+## Configure agents
 
 ```sh
-integrations/setup.sh --check
+adpc setup
+adpc setup --check --json
+adpc setup --target opencode
 ```
 
-Then in a fresh session:
+Setup detects OpenCode, Copilot, and Cursor executables and installs only available static integrations. Identical hash/content is not rewritten or backed up. Unknown or drifted user files fail unless `--force` is explicit. Copilot/Cursor static setup is supported; their coordinator session lifecycle is not and exits 3.
 
-```
-/pc-start-coordinator
-/pc-agent-list
-```
+## Project watcher
 
-## Linear automation watcher
-
-Build the dependency-light TypeScript watcher once:
+Authenticate Linear in the exact project, then run:
 
 ```sh
-npm --prefix integrations/linear-watcher install
-npm --prefix integrations/linear-watcher run build
+adpc watcher start --every 5m
+adpc watcher status --json
+adpc watchers list --json
+adpc watcher restart --every 5m
+adpc watcher stop
 ```
 
-Run it from this repository root. Authentication is strictly folder-local: the watcher requires this repository's `.linear/auth.json` and validates it with `linear auth status --json` and `linear auth whoami --json`. It never searches another folder, accepts `--cwd` indirection, or falls back to a global token. Missing or invalid auth is a hard stop before polling or dispatch.
+The lifecycle creates one detached watcher per canonical CWD, stores project dedupe/owner/locks under `.project-coordinator/`, and stores private logs/inventory under ADPC XDG state by project-path hash. Display defaults to fixed UTC+8; stored timestamps remain ISO UTC. Repeated start is a no-op only after PID, process start token, command/executable, owner, and CWD verification.
+
+## Existing coordinator session
+
+Bind an existing OpenCode `ses_...` dispatcher to `.project-coordinator/adpc-session.json`, then:
 
 ```sh
-integrations/linear-watcher/watcher.sh                         # one shot
-integrations/linear-watcher/watcher.sh --every 5m             # recurrent, fixed delay
+adpc pc-start-coordinator opencode
+adpc pc-stop-coordinator opencode
 ```
 
-Runtime deduplication, pending new work, and the exclusive lock live under `.project-coordinator/`. That directory is ignored by git. `agent-registry.json` is read-only scheduling input and is never modified by the watcher.
+ADPC verifies the ID in the exact OpenCode project session list and resumes with `--session`; it never uses `-c` and never creates an unrelated session. Start/stop delegate to watcher start/stop. Worker registry records remain untouched.
+
+## Checkout compatibility
+
+`integrations/setup.sh` remains available for repository development and migration. It is not the global/no-admin install path. The checkout watcher script is the same polling engine that ADPC bundles; direct use requires building it with the commands in `integrations/README.md`.
 
 ## Troubleshooting
 
-- **Watcher says its lock exists** — verify no watcher process is running before removing `.project-coordinator/linear-watcher.lock`; stale locks intentionally fail closed to prevent overlapping delivery.
-- **Watcher says auth is missing** — run `linear auth login` in this exact repository folder, then rerun `linear auth whoami --json` there.
-- **Command not found** — run `--check`; confirm the harness reads the global directory listed above and start a new session so it reloads customizations.
-- **Skill not found** — skill IDs are path-derived and case-sensitive; use exactly `pc-*`.
-- **Wrong project resolved** — pass the `P-XXX` ID explicitly. `get_project` cannot resolve a full URL, but the dispatcher strips URLs first.
-- **Uninstall incomplete** — `--uninstall` removes only files recorded in `manifest.txt`; user edits to those paths are removed too, so back up anything you changed.
+- `adpc doctor --json`: verify installed payload, current identity, and entrypoint.
+- `adpc setup --check --json`: diagnose missing, unchanged, drifted, or unsupported integrations without writes.
+- `adpc watcher status --json`: inspect exact-project process identity and heartbeat.
+- `adpc watchers list --json`: inspect all known inventories, stale state, logs, and UTC+8 display times.
+- Stale lifecycle/install/setup lock: verify no process is active before manual removal; automatic takeover is intentionally disabled.
+- Wrong-account auth: run `linear auth login` in the exact project, then verify `linear auth whoami --json` there.
+- Copilot/Cursor coordinator command: unsupported by design; use static setup only until a documented session API exists.

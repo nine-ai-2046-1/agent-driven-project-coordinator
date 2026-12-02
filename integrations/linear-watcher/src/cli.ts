@@ -12,6 +12,7 @@ const defaults = {
   workspaceDir,
   statePath: resolve(workspaceDir, '.project-coordinator', 'linear-watcher-state.json'),
   lockPath: resolve(workspaceDir, '.project-coordinator', 'linear-watcher.lock'),
+  monitorConfigPath: resolve(process.env.XDG_CONFIG_HOME ?? resolve(process.env.HOME ?? '', '.config'), 'adpc', 'config.json'),
   projectId: 'P-NIN-22'
 };
 const usage = `Usage: watcher.sh [--every 5m] [--project-dir <path>] [--workspace-dir <path>] [--project-id P-NIN-22] [--dry-run]\n\nLinear auth is required in --project-dir. Omit --every for one shot.`;

@@ -176,6 +176,10 @@ export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'd
       const value = argv[++i];
       if (!value) throw new Error('--lock-path requires a path');
       options.lockPath = value;
+    } else if (arg === '--monitor-config') {
+      const value = argv[++i];
+      if (!value) throw new Error('--monitor-config requires a path');
+      options.monitorConfigPath = value;
     } else if (arg === '--project-id') {
       const value = argv[++i];
       if (!value || !projectIdPattern.test(value)) throw new Error('--project-id must be canonical like P-NIN-22');

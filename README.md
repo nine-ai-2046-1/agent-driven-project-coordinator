@@ -1,108 +1,93 @@
 # Project Coordinator
 
-A thin dispatcher plus long-lived per-project workers. You send a notification; the dispatcher finds or creates the right worker and follows up. All heavy work stays in child sessions, Linear comments and cloned repos.
+A thin dispatcher plus long-lived per-project workers. The global `adpc` CLI installs the coordinator, configures detected coding agents, supervises per-project Linear watchers, and resumes an existing coordinator session.
 
-## Quick start
+## Install ADPC
 
-1. Install the customizations globally:
-
-   ```sh
-   integrations/setup.sh --all
-   ```
-
-2. In a fresh session, adopt the dispatcher role:
-
-   ```
-   /pc-start-coordinator
-   ```
-
-3. Send a notification:
-
-   ```
-   NEW-PROJECT NIN-123
-   ```
-
-   Or use the command form:
-
-   ```
-   /pc-new-project NIN-123
-   ```
-
-   A project ID also works: `/pc-new-project P-NIN-22` auto-selects the oldest unhandled issue in that project. There is no interactive human in the loop — questions and approval requests are posted as Linear comments and the agent proceeds with a recorded default.
-
-4. Inspect workers:
-
-   ```
-   /pc-agent-list
-   ```
-
-## Notification grammar
-
-```
-{TYPE} [ID]
+```sh
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/agent-driven-project-coordinator/main/install.sh)"
 ```
 
-Whitespace-separated; no ` - ` separators. **One ID is enough.** It may be a `NIN-xxx` issue ID or a `P-XXX` project ID (a project URL or slug also works). The dispatcher detects the kind and derives the other side via Linear. Supplying both IDs is still accepted.
+Node.js 20+, `curl`, and `tar` are required. No administrator privileges are used. Ensure `~/.local/bin` is on `PATH`, then verify:
 
-| TYPE | Command |
-| --- | --- |
-| NEW-PROJECT | `/pc-new-project` |
-| CHECK-PROGRESS | `/pc-check-progress` |
-| FEEDBACK | `/pc-feedback` |
-| NEW-ISSUE | `/pc-new-issue` |
-| AGENT-LIST | `/pc-agent-list` |
+```sh
+adpc version
+adpc doctor --json
+```
 
-The full protocol lives in [COORDINATOR.md](./COORDINATOR.md).
+The installer stores versioned code under `${XDG_DATA_HOME:-~/.local/share}/adpc/` and lifecycle/manifests/logs under `${XDG_STATE_HOME:-~/.local/state}/adpc/`. It never overwrites project credentials, `.project-coordinator`, or `agent-registry.json`.
 
-## Layout
+## Human quick start
+
+```sh
+adpc setup
+adpc setup --agent-monitor 24
+adpc setup --check
+```
+
+From a coordinator project with existing folder-local Linear auth and an existing OpenCode session recorded in `.project-coordinator/adpc-session.json`:
+
+```sh
+adpc pc-start-coordinator opencode
+adpc watcher status --json
+adpc watchers list --json
+adpc pc-stop-coordinator opencode
+```
+
+`setup` installs only integrations for OpenCode/Copilot/Cursor CLIs it detects. Copilot/Cursor session start/stop remains unsupported and exits 3; their static setup support is separate. Direct watcher commands are available for diagnosis and manual intervention:
+
+```sh
+adpc watcher start --every 5m
+adpc watcher restart --every 5m
+adpc watcher stop
+```
+
+All persisted times are ISO UTC. Displayed times default to fixed UTC+8; `--timezone UTC` is available for watchers inventory diagnostics.
+
+## Agent quick start
+
+Use fixed child arguments and inspect exit codes. After install, run `adpc setup --check --json`, then from the canonical project directory bind `adpc-session.json` to an already existing OpenCode session and call `adpc pc-start-coordinator opencode --json`. Never create or substitute a fresh session, and never route Copilot/Cursor through an invented continuation API.
+
+## Coordinator notifications
+
+`pc-start-coordinator` adopts dispatcher behavior. Notifications use one whitespace-separated reference:
+
+```text
+NEW-PROJECT NIN-123
+CHECK-PROGRESS NIN-123
+FEEDBACK NIN-123
+NEW-ISSUE P-NIN-22
+AGENT-LIST
+```
+
+The full protocol is [COORDINATOR.md](./COORDINATOR.md).
+
+## Repository development layout
 
 | Path | Purpose |
 | --- | --- |
-| `COORDINATOR.md` | Protocol / single source of truth |
-| `agent-registry.json` | Visible registry of workers and session IDs |
-| `projects/` | Container for cloned project repos |
-| `shared/agents/` | `project-coordinator` worker agent source |
-| `shared/skills/` | Seven portable `pc-*` skills |
-| `shared/commands/` | Seven OpenCode command wrappers |
-| `shared/docs/` | Documentation about the coordinator kit itself |
-| `integrations/` | Setup CLI and per-harness installers |
+| `install.sh` | public user-local bootstrap |
+| `packages/adpc/` | global CLI, installer/setup/watcher/adapter tests and release packaging |
+| `shared/` | protocol, agents, skills, commands, and kit docs |
+| `integrations/linear-watcher/` | bundled folder-local polling engine |
+| `docs/SETUP.md` | complete installation, operation, and troubleshooting |
+| `docs/SECURITY.md` | consolidated threat model, findings, and acceptance evidence |
 
-Project deliverable docs and `SECURITY.md` are produced by workers inside each cloned repo's `docs/` folder, or wherever the issue specifies.
+Checkout-local `integrations/setup.sh` remains a compatibility/development path; `adpc setup` is the supported global entrypoint.
 
-## Supported harnesses
-
-- OpenCode: agent, skills and commands installed under `~/.config/opencode/`
-- VS Code Copilot: agent under `~/.copilot/agents/`, skills under `~/.copilot/skills/`
-- Cursor: skills under `~/.cursor/skills/`
-
-Run `integrations/setup.sh --check` to see what is installed. See [integrations/README.md](./integrations/README.md) for install options and uninstall behaviour.
-
-## Automated Linear watcher
-
-The optional TypeScript watcher can turn assigned Linear work and new stakeholder comments into coordinator notifications. Build it once from this repository root:
+## Verification
 
 ```sh
-npm --prefix integrations/linear-watcher install
-npm --prefix integrations/linear-watcher run build
+npm --prefix packages/adpc run check
+npm --prefix integrations/linear-watcher run check
+bash packages/adpc/test-bootstrap.sh
+bash packages/adpc/test-setup.sh
+bash packages/adpc/test-watcher.sh
+bash packages/adpc/test-adapter.sh
+bash packages/adpc/test-full-e2e.sh
+npm --prefix packages/adpc audit
+npm --prefix integrations/linear-watcher audit
+openspec validate --all --strict
 ```
 
-The watcher requires folder-local Linear authentication in this repository (`.linear/auth.json`). Authenticate here before running it:
-
-```sh
-linear auth login
-linear auth status --json
-linear auth whoami --json
-```
-
-Run a single poll or continue at a fixed delay:
-
-```sh
-integrations/linear-watcher/watcher.sh
-integrations/linear-watcher/watcher.sh --every 5m
-```
-
-It queues newly assigned Backlog work while the matching project is busy, re-evaluates the queue on each poll, and routes `[CHECK-PROGRESS]`, `[CHECK-AGENTS]`, and other external comments to the assigned worker. Poll state, the queue, and the exclusive lock stay under `.project-coordinator/`; the watcher reads `agent-registry.json` but does not mutate it. See [setup documentation](./shared/docs/setup.md#linear-automation-watcher) for options and troubleshooting.
-
-## Linear
-
-Implementation is tracked in [NIN-292](https://linear.app/nineai/issue/NIN-292/project-coordinator-dispatcher-worker-system) with ten sub-issues under the same project.
+Implementation is tracked through NIN-318–NIN-323 in the Project Coordinator Linear project. P-NIN-24/NIN-330 monitor behavior is not part of this delivery.
