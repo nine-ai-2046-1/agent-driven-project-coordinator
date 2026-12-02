@@ -269,3 +269,41 @@ No unresolved high or critical finding was identified. Medium/low residual risks
 ## Adoption evidence
 
 The versioned ADPC payload contains the CLI, coordinator protocol/shared assets, and compiled watcher engine. The public bootstrap installs only global ADPC assets and never project state. Users adopt with one install command, `adpc setup`, project-local existing-session metadata, `adpc pc-start-coordinator opencode`, and the documented watcher commands. See `docs/SETUP.md` for the exact flow and available commands.
+
+---
+
+# Security Audit — NIN-332 monitor config and exclusion
+
+## Scope
+
+- Issue: NIN-332
+- Components: `adpc setup --agent-monitor`, XDG config, folder-local Linear project resolution, live config reads, watcher/coordinator monitor exclusion
+
+## Findings
+
+No unresolved high or critical findings are known. The monitor project is treated as control-plane metadata and never as task work.
+
+Controls verified:
+
+- Exact-folder Linear auth/status/whoami and fixed-argv project lookup precede any config write.
+- Short `24` and canonical `P-NIN-24` normalize to canonical project/provider UUID.
+- Invalid/inaccessible setup preserves prior config; config is schema/owner/symlink checked and atomically replaced.
+- Config content is freshly read by each watcher poll and each coordinator start/stop call.
+- Monitor backlog/in-progress entries are filtered before queue/capacity/comment dispatch; previously queued monitor IDs are purged when discovered under a live config change.
+- Monitor project watcher and coordinator commands are rejected with sanitized project-hash logs and no worker/session/registry mutation.
+- No Agent-idle/Agent-working status query/write or status issue ID cache exists in NIN-332.
+- Fixed UTC+8 is persisted only as display metadata; host timezone is not used.
+
+## Residual risks
+
+- If config changes during one in-flight operation, that operation uses its single validated snapshot; the next operation always reloads.
+- Same-account use across multiple project folders is unsupported and intentionally has no arbitration lock.
+- Status-ticket lookup, state comparison, and write-failure policy remain deferred to NIN-333.
+
+## Verification
+
+- `npm --prefix packages/adpc run check`
+- `npm --prefix integrations/linear-watcher run check`
+- `bash packages/adpc/test-monitor.sh`
+- setup/watcher/adapter/bootstrap regressions
+- npm audits and OpenSpec strict validation

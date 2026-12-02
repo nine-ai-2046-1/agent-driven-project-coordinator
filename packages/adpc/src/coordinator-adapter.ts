@@ -8,6 +8,8 @@ import type { AdapterCapability, CoordinatorReport, CoordinatorSession } from '.
 import { canonicalCwd, parseSession } from './adapter-validate.js';
 import type { HarnessName } from './setup-types.js';
 import { startWatcher, stopWatcher } from './watcher-lifecycle.js';
+import { loadMonitorBoundary, monitorConfigPath } from './monitor-config.js';
+import { logMonitorRejection } from './monitor-boundary.js';
 
 export const capabilities: Record<HarnessName, AdapterCapability> = {
   opencode: { harness: 'opencode', staticIntegration: true, sessionLifecycle: true, startSupported: true, stopSupported: true, reason: 'OpenCode supports explicit project session continuation with --session' },
@@ -15,22 +17,26 @@ export const capabilities: Record<HarnessName, AdapterCapability> = {
   cursor: { harness: 'cursor', staticIntegration: true, sessionLifecycle: false, startSupported: false, stopSupported: false, reason: 'No supported scripted Cursor session continuation is evidenced' }
 };
 
-export interface CoordinatorOptions { paths: AdpcPaths; harness: HarnessName; cwd?: string; intervalMs: number; projectId: string; version: string; force?: boolean; graceMs?: number; executable?: string; watcherPayload?: string }
+export interface CoordinatorOptions { paths: AdpcPaths; harness: HarnessName; cwd?: string; intervalMs: number; projectId: string; version: string; force?: boolean; graceMs?: number; executable?: string; watcherPayload?: string; monitorConfig?: string }
 
 export async function startCoordinator(options: CoordinatorOptions): Promise<CoordinatorReport> {
+  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
   const capability = capabilities[options.harness];
   if (!capability.sessionLifecycle || !capability.startSupported) throw unsupported(options.harness, 'start');
+  if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
   const session = await loadExistingSession(options);
   await resumeOpenCode(options, session.sessionId, '/pc-start-coordinator');
-  const watcher = await startWatcher({ paths: options.paths, cwd: session.canonicalCwd, intervalMs: options.intervalMs, projectId: options.projectId, version: options.version, ...(options.watcherPayload ? { payload: options.watcherPayload } : {}) });
+  const watcher = await startWatcher({ paths: options.paths, cwd: session.canonicalCwd, intervalMs: options.intervalMs, projectId: options.projectId, version: options.version, ...(options.watcherPayload ? { payload: options.watcherPayload } : {}), ...(options.monitorConfig ? { monitorConfig: options.monitorConfig } : {}) });
   const active: CoordinatorSession = { ...session, status: 'active', updatedAt: now() };
   await atomicJson(sessionPath(session.canonicalCwd), active);
   return { ok: true, harness: options.harness, sessionId: active.sessionId, canonicalCwd: active.canonicalCwd, watcherStatus: 'running', updatedAt: active.updatedAt, changed: watcher.changed };
 }
 
 export async function stopCoordinator(options: CoordinatorOptions): Promise<CoordinatorReport> {
+  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
   const capability = capabilities[options.harness];
   if (!capability.sessionLifecycle || !capability.stopSupported) throw unsupported(options.harness, 'stop');
+  if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-stop monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
   const session = await loadExistingSession(options);
   const watcher = await stopWatcher({ paths: options.paths, cwd: session.canonicalCwd, force: options.force ?? false, ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }) });
   await resumeOpenCode(options, session.sessionId, '/pc-stop-coordinator');

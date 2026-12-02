@@ -8,12 +8,12 @@
 
 ## 2. NIN-332 — Monitor Config and Total Exclusion
 
-- [ ] 2.1 Add strict global config schema at `${XDG_CONFIG_HOME:-$HOME/.config}/adpc/config.json`, atomic private read/write, ownership/symlink checks, and fixed UTC+8 display metadata; verify malformed, wrong-owner, and symlink fixtures fail safely.
-- [ ] 2.2 Extend `adpc setup --agent-monitor <number|project-id>` to resolve short `24` or canonical project input through exact-folder Linear auth, validate access, and persist canonical project number/ID/provider ID only after success; verify invalid input preserves prior config.
-- [ ] 2.3 Add the live config loader and use it at the start of every recurrent watcher tick and every `pc-*` command; verify config add/change/remove takes effect on the next operation without restart and startup caching is absent.
-- [ ] 2.4 Implement one typed monitor-boundary/exclusion guard before backlog polling, queue/candidate selection, capacity, comments/feedback/checks, and coordinator route validation; verify P-NIN-24 never becomes work or active-capacity input.
-- [ ] 2.5 Reject direct monitor issue notifications with a sanitized global log and no spawn/session/registry mutation; verify hostile IDs and legacy bypass paths are blocked.
-- [ ] 2.6 Add NIN-332 tests and setup/developer docs for config, late enable/change/remove, exact-folder auth, and one-account/one-folder deployment; verify ordinary task behavior remains unchanged when no monitor is configured.
+- [x] 2.1 Add strict global config schema at `${XDG_CONFIG_HOME:-$HOME/.config}/adpc/config.json`, atomic private read/write, ownership/symlink checks, and fixed UTC+8 display metadata; verify malformed, wrong-owner, and symlink fixtures fail safely.
+- [x] 2.2 Extend `adpc setup --agent-monitor <number|project-id>` to resolve short `24` or canonical project input through exact-folder Linear auth, validate access, and persist canonical project number/ID/provider ID only after success; verify invalid input preserves prior config.
+- [x] 2.3 Add the live config loader and use it at the start of every recurrent watcher tick and every `pc-*` command; verify config add/change/remove takes effect on the next operation without restart and startup caching is absent.
+- [x] 2.4 Implement one typed monitor-boundary/exclusion guard before backlog polling, queue/candidate selection, capacity, comments/feedback/checks, and coordinator route validation; verify P-NIN-24 never becomes work or active-capacity input.
+- [x] 2.5 Reject direct monitor issue notifications with a sanitized global log and no spawn/session/registry mutation; verify hostile IDs and legacy bypass paths are blocked.
+- [x] 2.6 Add NIN-332 tests and setup/developer docs for config, late enable/change/remove, exact-folder auth, and one-account/one-folder deployment; verify ordinary task behavior remains unchanged when no monitor is configured.
 
 ## 3. NIN-333 — Per-Tick Status Reconciliation
 

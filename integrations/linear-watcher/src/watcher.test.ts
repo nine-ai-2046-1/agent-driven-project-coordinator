@@ -6,7 +6,7 @@ import test from 'node:test';
 import { poll } from './watcher.js';
 import { emptyState } from './validate.js';
 
-async function fixture(active: boolean) {
+async function fixture(active: boolean, monitorMixed = false) {
   const root = await mkdtemp(join(tmpdir(), 'watcher-e2e-'));
   const project = join(root, 'project');
   const bin = join(root, 'bin');
@@ -19,10 +19,12 @@ async function fixture(active: boolean) {
   await writeFile(join(root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: root, agents: [
     { projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_worker', status: active ? 'active' : 'idle', updatedAt: '2026-01-01T00:00:00Z' }
   ] }));
+  const backlog = [{ id: 'NIN-8', uuid: 'u8', identifier: 'NIN-8', title: 'new', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-22', project: 'P' }];
+  if (monitorMixed) backlog.push({ id: 'NIN-24', uuid: 'u24', identifier: 'NIN-24', title: 'monitor', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-24', project: 'Monitor' });
   const linear = `#!/usr/bin/env node
 const a=process.argv.slice(2);
 if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
-else if(a[0]==='issue') console.log(JSON.stringify({issues:a.includes('Backlog')?[{id:'NIN-8',uuid:'u8',identifier:'NIN-8',title:'new',createdAt:'2026-01-01T00:00:00Z',status:'Backlog',statusType:'backlog',projectId:'P-NIN-22',project:'P'}]:[{id:'NIN-9',uuid:'u9',identifier:'NIN-9',title:'working',createdAt:'2026-01-01T00:00:00Z',status:'InProgress',statusType:'started',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:false}}));
+else if(a[0]==='issue') console.log(JSON.stringify({issues:a.includes('Backlog')?${JSON.stringify(backlog)}:[{id:'NIN-9',uuid:'u9',identifier:'NIN-9',title:'working',createdAt:'2026-01-01T00:00:00Z',status:'InProgress',statusType:'started',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:false}}));
 else if(a[0]==='comment') console.log(JSON.stringify({comments:[{id:'c1',body:'[CHECK-PROGRESS]',createdAt:'2026-01-02T00:00:00Z',author:{id:'stakeholder'}}]}));
 else console.log('{}');`;
   await writeFile(join(bin, 'linear'), linear, { mode: 0o700 });
@@ -38,7 +40,7 @@ test('end to end defers new work while active but delivers issue feedback', asyn
   const oldPath = process.env.PATH;
   process.env.PATH = `${f.bin}:${oldPath}`;
   try {
-    const result = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, projectId: 'P-NIN-22', dryRun: false });
+    const result = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
     assert.equal(result.dispatches, 1);
     assert.equal(result.queued, 1);
     const log = await readFile(f.log, 'utf8');
@@ -49,13 +51,27 @@ test('end to end defers new work while active but delivers issue feedback', asyn
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });
 
+test('monitor issues are excluded from queues and live config is read each poll', async () => {
+  const f = await fixture(false, true); const oldPath = process.env.PATH; process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    const config = join(f.root, 'config.json'); const options = { projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: config, projectId: 'P-NIN-22', dryRun: false };
+    await writeFile(config, JSON.stringify({ schemaVersion: 1, agentMonitor: { projectId: 'P-NIN-24', providerProjectId: 'c4edb311-f863-4ac9-a1d6-09af2cd916f1', displayTimezone: 'UTC+8' } }));
+    await writeFile(f.state, JSON.stringify({ ...emptyState(), pendingNewIssues: { 'P-NIN-22': ['NIN-24'] }, processedComments: { 'NIN-24': 'old' } }));
+    await poll(options);
+    const state = JSON.parse(await readFile(f.state, 'utf8')); assert.deepEqual(state.pendingNewIssues['P-NIN-22'], []); assert.equal(state.processedComments['NIN-24'], undefined);
+    const log = await readFile(f.log, 'utf8'); assert.doesNotMatch(log, /NIN-24/);
+    await writeFile(config, JSON.stringify({ schemaVersion: 1 })); await poll(options);
+    const after = JSON.parse(await readFile(f.state, 'utf8')); assert.ok(!after.pendingNewIssues['P-NIN-24']);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
 test('idle capacity releases one new issue and does not repeat it', async () => {
   const f = await fixture(false);
   const oldPath = process.env.PATH;
   process.env.PATH = `${f.bin}:${oldPath}`;
   try {
     await writeFile(f.state, JSON.stringify(emptyState()));
-    const options = { projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, projectId: 'P-NIN-22', dryRun: false };
+    const options = { projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false };
     await poll(options);
     await poll(options);
     const log = await readFile(f.log, 'utf8');

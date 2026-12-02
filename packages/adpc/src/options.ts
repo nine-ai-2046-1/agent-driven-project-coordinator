@@ -7,6 +7,7 @@ export interface CliOptions {
   payload?: string;
   target?: 'opencode' | 'copilot' | 'cursor';
   harness?: 'opencode' | 'copilot' | 'cursor';
+  agentMonitor?: string;
   interval: string;
   projectId: string;
   graceMs: number;
@@ -33,6 +34,7 @@ export function parseArgs(args: string[]): CliOptions {
     else if (item === '--check') result.check = true;
     else if (item === '--force') result.force = true;
     else if (item === '--target') { const value = args[++index]; if (value !== 'opencode' && value !== 'copilot' && value !== 'cursor') throw new Error('--target must be opencode, copilot, or cursor'); result.target = value; }
+    else if (item === '--agent-monitor') { const value = args[++index]; if (!value) throw new Error('--agent-monitor requires a project number or ID'); result.agentMonitor = value; }
     else if (item === '--payload') { const value = args[++index]; if (!value) throw new Error('--payload requires a directory'); result.payload = value; }
     else if (item === '--source') { const value = args[++index]; if (value !== 'release' && value !== 'source') throw new Error('--source must be release or source'); result.sourceType = value; }
     else if (item === '--every') { const value = args[++index]; if (!value) throw new Error('--every requires an interval'); result.interval = value; }
@@ -43,7 +45,7 @@ export function parseArgs(args: string[]): CliOptions {
   }
   if (result.command === 'upgrade' && !result.payload) throw new Error('upgrade requires --payload <dir>');
   if (result.command !== 'upgrade' && (result.payload || result.sourceType !== 'release')) throw new Error('upgrade-only option supplied');
-  if (result.command !== 'setup' && (result.target || result.check)) throw new Error('--target/--check are setup-only');
+  if (result.command !== 'setup' && (result.target || result.check || result.agentMonitor)) throw new Error('--target/--check/--agent-monitor are setup-only');
   if (result.force && !['upgrade', 'setup', 'watcher-stop', 'watcher-restart', 'pc-stop'].includes(result.command)) throw new Error('--force is supported only by setup, upgrade, watcher stop/restart, or pc-stop');
   if (result.json && !['doctor', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list', 'pc-start', 'pc-stop'].includes(result.command)) throw new Error('--json is unsupported for this command');
   return result;

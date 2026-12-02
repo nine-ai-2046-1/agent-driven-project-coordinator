@@ -72,7 +72,7 @@ Versioned ADPC payloads contain `shared/` and the compiled watcher. `adpc setup`
 
 ## Linear automation watcher
 
-`integrations/linear-watcher/` is a strict TypeScript polling engine bundled inside the ADPC payload. The lifecycle wrapper in `packages/adpc/` detaches one process per canonical CWD, partitions global logs/inventory by project hash, and verifies PID plus process-start token, command/executable, and CWD. The engine executes `linear` and `opencode` with argument arrays and an explicit CWD, never a shell command string. It reads `agent-registry.json` to detect matching active capacity, but never writes that file; setup/installer/adapter/lifecycle modules do not mutate it.
+Monitor config is a global XDG file, freshly re-read by each recurrent poll and `pc-*` invocation. A shared monitor boundary rejects the configured control-plane project before queues, capacity, comments, dispatch, or worker append. `integrations/linear-watcher/` is a strict TypeScript polling engine bundled inside the ADPC payload. The lifecycle wrapper in `packages/adpc/` detaches one process per canonical CWD, partitions global logs/inventory by project hash, and verifies PID plus process-start token, command/executable, and CWD. The engine executes `linear` and `opencode` with argument arrays and an explicit CWD, never a shell command string. It reads `agent-registry.json` to detect matching active capacity, but never writes that file; setup/installer/adapter/lifecycle modules do not mutate it.
 
 Coordinator delivery uses OpenCode's public scripted interface:
 

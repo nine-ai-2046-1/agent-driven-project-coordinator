@@ -34,6 +34,18 @@ test('two projects stay isolated and duplicate start reuses PID', { timeout: 20_
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('watcher start rejects configured monitor project and re-reads config next command', { timeout: 10_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-monitor-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project'); await mkdir(join(root, 'config', 'adpc'), { recursive: true });
+    const path = join(root, 'config', 'adpc', 'config.json'); await writeFile(path, JSON.stringify({ schemaVersion: 1, agentMonitor: { projectNumber: 24, projectId: 'P-NIN-24', providerProjectId: 'c4edb311-f863-4ac9-a1d6-09af2cd916f1', configuredAt: new Date().toISOString(), displayTimezone: 'UTC+8' } }));
+    await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-24', payload: f.payload, version: '0.1.0', monitorConfig: path }), /MONITOR_CONTROL_TICKET/);
+    await writeFile(path, JSON.stringify({ schemaVersion: 1 }));
+    const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-24', payload: f.payload, version: '0.1.0', monitorConfig: path }); assert.equal(started.changed, true);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('failed start and stale lifecycle lock leave safe diagnostics', { timeout: 10_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-failed-'));
   try {

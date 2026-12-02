@@ -9,12 +9,16 @@ import { currentCwd, identityMatches, processIdentity } from './watcher-process.
 import { watcherPaths, type WatcherPaths } from './watcher-paths.js';
 import type { WatcherManifest, WatcherOwner } from './watcher-types.js';
 import { formatInterval, parseManifest, parseOwner } from './watcher-validate.js';
+import { loadMonitorBoundary, monitorConfigPath } from './monitor-config.js';
+import { logMonitorRejection } from './monitor-boundary.js';
 
-export interface WatcherStartOptions { paths: AdpcPaths; cwd?: string; intervalMs: number; projectId: string; payload?: string; version: string; dryRun?: boolean }
+export interface WatcherStartOptions { paths: AdpcPaths; cwd?: string; intervalMs: number; projectId: string; payload?: string; version: string; dryRun?: boolean; monitorConfig?: string }
 export interface WatcherStopOptions { paths: AdpcPaths; cwd?: string; force?: boolean; graceMs?: number }
 
 export async function startWatcher(options: WatcherStartOptions): Promise<{ changed: boolean; manifest: WatcherManifest }> {
   const paths = watcherPaths(options.paths, options.cwd);
+  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
+  if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, paths.canonicalCwd, 'watcher-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: monitor project cannot be started as a task watcher'); }
   await assertProjectPaths(paths);
   await validateProjectAuth(paths.canonicalCwd);
   return await withLifecycleLock(paths, async () => {
@@ -33,7 +37,7 @@ export async function startWatcher(options: WatcherStartOptions): Promise<{ chan
     await ensurePrivateDir(paths.logDir);
     const log = await open(paths.logPath, 'a', 0o600);
     const placeholder: WatcherManifest = { schemaVersion: 1, projectKey: paths.projectKey, canonicalCwd: paths.canonicalCwd, pid: 0, processStartToken: randomBytes(32).toString('hex'), executablePath: childPath, adpcVersion: options.version, intervalMs: options.intervalMs, startedAt: now(), status: 'starting', heartbeatAt: now(), endedAt: null, logPath: paths.logPath, enginePath, lastError: null };
-    const child = spawn(process.execPath, [childPath, '--owner', paths.ownerPath, '--manifest', paths.manifestPath, '--engine', enginePath, '--cwd', paths.canonicalCwd, '--state', paths.statePath, '--lock', paths.pollLockPath, '--interval', formatInterval(options.intervalMs), '--project-id', options.projectId], { cwd: paths.canonicalCwd, detached: true, shell: false, stdio: ['ignore', log.fd, log.fd] });
+    const child = spawn(process.execPath, [childPath, '--owner', paths.ownerPath, '--manifest', paths.manifestPath, '--engine', enginePath, '--cwd', paths.canonicalCwd, '--state', paths.statePath, '--lock', paths.pollLockPath, '--monitor-config', options.monitorConfig ?? monitorConfigPath(), '--interval', formatInterval(options.intervalMs), '--project-id', options.projectId], { cwd: paths.canonicalCwd, detached: true, shell: false, stdio: ['ignore', log.fd, log.fd] });
     await log.close();
     if (!child.pid) throw new Error('watcher process failed to start');
     child.unref();

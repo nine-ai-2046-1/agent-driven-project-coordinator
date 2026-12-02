@@ -80,6 +80,16 @@ test('missing, wrong-project, and wrong-harness session metadata fail closed', a
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('coordinator command rejects freshly configured monitor project before session spawn', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-adapter-monitor-'));
+  try {
+    const f = await fixture(root); await mkdir(join(root, 'config', 'adpc'), { recursive: true });
+    const monitorConfig = join(root, 'config', 'adpc', 'config.json'); await writeFile(monitorConfig, JSON.stringify({ schemaVersion: 1, agentMonitor: { projectNumber: 24, projectId: 'P-NIN-24', providerProjectId: 'c4edb311-f863-4ac9-a1d6-09af2cd916f1', configuredAt: new Date().toISOString(), displayTimezone: 'UTC+8' } }));
+    await assert.rejects(startCoordinator({ paths: f.paths, harness: 'opencode', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-24', version: '0.1.0', executable: f.bin, watcherPayload: f.payload, monitorConfig }), /MONITOR_CONTROL_TICKET/);
+    await assert.rejects(readFile(f.calls));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('capability records distinguish static support from lifecycle support', () => {
   assert.equal(capabilities.opencode.sessionLifecycle, true); assert.equal(capabilities.copilot.staticIntegration, true); assert.equal(capabilities.copilot.sessionLifecycle, false); assert.equal(capabilities.cursor.sessionLifecycle, false);
 });

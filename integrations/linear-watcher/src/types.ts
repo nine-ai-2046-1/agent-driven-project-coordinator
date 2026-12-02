@@ -52,6 +52,7 @@ export interface Options {
   workspaceDir: string;
   statePath: string;
   lockPath: string;
+  monitorConfigPath: string;
   projectId: string;
   everyMs?: number;
   dryRun: boolean;

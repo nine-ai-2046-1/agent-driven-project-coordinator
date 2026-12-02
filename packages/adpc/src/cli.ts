@@ -9,8 +9,10 @@ import { parseInterval } from './watcher-validate.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { startCoordinator, stopCoordinator } from './coordinator-adapter.js';
+import { resolveMonitorProject } from './monitor-linear.js';
+import { monitorConfigPath, saveAgentMonitor } from './monitor-config.js';
 
-const usage = `Usage: adpc <command> [options]\n\nCommands:\n  version\n  setup [--check] [--json] [--target opencode|copilot|cursor] [--force]\n  watcher start [--every 5m] [--project-id P-NIN-22]\n  watcher stop [--grace 5000] [--force]\n  watcher restart [--every 5m] [--force]\n  watcher status [--json]\n  watchers list [--json] [--timezone UTC|UTC+8]\n  pc-start-coordinator <opencode|copilot|cursor>\n  pc-stop-coordinator <opencode|copilot|cursor>\n  doctor [--json]\n  upgrade --payload <dir> [--source release|source] [--force]\n  rollback\n  uninstall\n  --help\n`;
+const usage = `Usage: adpc <command> [options]\n\nCommands:\n  version\n  setup [--check] [--json] [--target opencode|copilot|cursor] [--force] [--agent-monitor 24|P-NIN-24]\n  watcher start [--every 5m] [--project-id P-NIN-22]\n  watcher stop [--grace 5000] [--force]\n  watcher restart [--every 5m] [--force]\n  watcher status [--json]\n  watchers list [--json] [--timezone UTC|UTC+8]\n  pc-start-coordinator <opencode|copilot|cursor>\n  pc-stop-coordinator <opencode|copilot|cursor>\n  doctor [--json]\n  upgrade --payload <dir> [--source release|source] [--force]\n  rollback\n  uninstall\n  --help\n`;
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
@@ -25,8 +27,11 @@ async function main(): Promise<void> {
     }
     case 'doctor': console.log(JSON.stringify(await doctor(paths), null, options.json ? 0 : 2)); break;
     case 'setup': {
+      let monitor: Awaited<ReturnType<typeof resolveMonitorProject>> | undefined;
+      if (options.agentMonitor) { monitor = await resolveMonitorProject(options.agentMonitor, process.cwd()); if (options.check) { console.log(JSON.stringify({ ok: true, check: true, agentMonitor: monitor }, null, options.json ? 0 : 2)); break; } await saveAgentMonitor(monitor, monitorConfigPath()); }
       const report = await setup({ paths, check: options.check, force: options.force, ...(options.target ? { target: options.target } : {}) });
-      console.log(JSON.stringify(report, null, options.json ? 0 : 2));
+      const output = { ...report, ...(monitor ? { agentMonitor: monitor } : {}) };
+      console.log(JSON.stringify(output, null, options.json ? 0 : 2));
       if (!report.ok) process.exitCode = 5;
       break;
     }

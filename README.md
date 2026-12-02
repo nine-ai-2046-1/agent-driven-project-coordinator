@@ -21,6 +21,7 @@ The installer stores versioned code under `${XDG_DATA_HOME:-~/.local/share}/adpc
 
 ```sh
 adpc setup
+adpc setup --agent-monitor 24
 adpc setup --check
 ```
 

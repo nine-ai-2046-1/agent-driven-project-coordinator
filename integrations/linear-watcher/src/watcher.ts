@@ -5,6 +5,7 @@ import { getAssignedIssues, getLatestComment, getViewer, validateProjectAuth } f
 import { acquireLock, atomicWriteJson, readJsonFile } from './process.js';
 import type { Options, Registry, WatcherState } from './types.js';
 import { loadValidatedState, parseRegistry } from './validate.js';
+import { filterMonitorIssues, loadMonitorBoundary } from './monitor.js';
 
 export interface PollResult { dispatches: number; queued: number; deferred: boolean }
 
@@ -23,7 +24,20 @@ export async function poll(options: Options): Promise<PollResult> {
   const viewer = await getViewer(projectDir);
   const registry = await loadRegistry(workspaceDir);
   const state = await loadValidatedState(options.statePath);
-  const { backlog, inProgress } = await getAssignedIssues(projectDir, options.projectId);
+  const assigned = await getAssignedIssues(projectDir, options.projectId);
+  const monitor = await loadMonitorBoundary(options.monitorConfigPath);
+  const monitorIds = new Set([...assigned.backlog, ...assigned.inProgress].filter((issue) => monitor && (issue.projectId === monitor.projectId || issue.projectId === monitor.providerProjectId)).map((issue) => issue.identifier));
+  if (monitorIds.size > 0) {
+    for (const [projectId, queue] of Object.entries(state.pendingNewIssues)) state.pendingNewIssues[projectId] = queue.filter((id) => !monitorIds.has(id));
+    for (const issueId of monitorIds) delete state.processedComments[issueId];
+  }
+  const backlog = filterMonitorIssues(assigned.backlog, monitor);
+  const inProgress = filterMonitorIssues(assigned.inProgress, monitor);
+  if (monitor?.projectId === options.projectId) {
+    state.pendingNewIssues[options.projectId] = [];
+    await atomicWriteJson(options.statePath, state);
+    return { dispatches: 0, queued: 0, deferred: false };
+  }
   let dispatches = 0;
 
   queueNewIssues(state, options.projectId, backlog);

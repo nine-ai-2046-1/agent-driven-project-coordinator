@@ -52,7 +52,7 @@ adpc setup --json --check
 adpc setup --target opencode
 ```
 
-`adpc setup` probes `opencode`, `copilot`/`github-copilot-cli`, and `cursor` on `PATH`. It installs static coordinator assets only for CLIs that are actually detected. A missing CLI is reported as `missing` and no destination is created. Copilot and Cursor static assets are supported, but session start/stop lifecycle remains reported as unsupported until an evidenced versioned API exists. OpenCode session capability is recorded explicitly.
+`adpc setup` probes `opencode`, `copilot`/`github-copilot-cli`, and `cursor` on `PATH`. To configure the control-plane monitor, run `adpc setup --agent-monitor 24` or `adpc setup --agent-monitor P-NIN-24` from a project with exact-folder Linear auth. ADPC validates and canonicalizes the project before atomically persisting `${XDG_CONFIG_HOME:-~/.config}/adpc/config.json`; failed resolution preserves the prior config. It installs static coordinator assets only for CLIs that are actually detected. A missing CLI is reported as `missing` and no destination is created. Copilot and Cursor static assets are supported, but session start/stop lifecycle remains reported as unsupported until an evidenced versioned API exists. OpenCode session capability is recorded explicitly.
 
 Installed global protocol: `~/.project-coordinator/COORDINATOR.md`. Harness assets:
 
