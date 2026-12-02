@@ -9,7 +9,8 @@ export async function processIdentity(pid: number): Promise<ProcessIdentity> {
   const raw = result.stdout.trim();
   const match = /^(.{24})\s+(.*)$/s.exec(raw);
   if (!match) throw new Error(`cannot parse process identity for ${pid}`);
-  return { pid, command: match[2]!.trim(), startToken: createHash('sha256').update(`${pid}\n${match[1]}\n${match[2]}`).digest('hex') };
+  const command = match[2]!.trim();
+  return { pid, command, startToken: createHash('sha256').update(`${pid}\n${match[1]!.trim()}`).digest('hex') };
 }
 export async function identityMatches(pid: number, expected: string): Promise<ProcessIdentity | null> {
   try { const actual = await processIdentity(pid); return actual.startToken === expected ? actual : null; }

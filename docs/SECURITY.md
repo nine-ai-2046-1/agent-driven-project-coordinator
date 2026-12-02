@@ -152,3 +152,120 @@ No unresolved high or critical finding is known. Accepted residual risks:
 - `npm --prefix packages/adpc audit`
 - setup unit/integration/security fixtures and packaging E2E
 - OpenSpec strict validation and changed-path review
+
+---
+
+# Security Audit — NIN-321 ADPC watcher lifecycle
+
+## Scope
+
+- Issue: NIN-321
+- Components: detached watcher supervisor, project hashing, PID/start-token/CWD ownership, locks, XDG logs/inventory, stop/restart/status/list, UTC rendering
+- Date: 2026-12-02
+
+## Controls and findings
+
+- Project identity is SHA-256 of the canonical real CWD; symlink aliases cannot create duplicate watchers.
+- Start reuse requires live PID plus a hash of PID, process start time, and command, matching owner metadata, executable/CWD, and global manifest. A live PID with mismatched token is foreign and never signaled.
+- Linux CWD is read from `/proc/<pid>/cwd`; macOS uses `lsof -d cwd`. Spawns use fixed argv and explicit canonical CWD.
+- Per-project state/locks remain below `.project-coordinator`; logs and inventory are private XDG state partitions by project hash.
+- Exact-folder `.linear/auth.json` must exist before detach; the existing engine retains full folder-local Linear validation. Lifecycle code never opens `agent-registry.json`.
+- Stop verifies ownership before SIGTERM and again before optional SIGKILL; force never crosses a stale/reused PID boundary.
+- UTC `Z` timestamps are persisted; fixed UTC+8 is display-only (UTC remains available for diagnostics).
+
+No unresolved high or critical finding is known. Residual risks: process-start identity is strong but not cryptographic; a stale lock requires inspection; abrupt power loss may leave `starting` metadata; and a process may exit between readiness and the next inventory read, which then reports stale.
+
+## Adversarial verification
+
+Tests cover aliases, two-project isolation, duplicate start, restart PID change, missing auth, foreign/reused PID, stale ownership, interval bounds, deterministic rendering, log partitioning, and registry immutability.
+
+## Verification
+
+- `npm --prefix packages/adpc run check`
+- `npm --prefix integrations/linear-watcher run check`
+- lifecycle two-project/duplicate-start/restart E2E
+- npm audit for both packages
+- OpenSpec strict validation and changed-path review
+
+---
+
+# Security Audit — NIN-322 coordinator adapters
+
+## Scope
+
+- Issue: NIN-322
+- Components: OpenCode explicit session discovery/resume, project-local session metadata, watcher start/stop delegation, unsupported Copilot/Cursor lifecycle, CLI exit behavior
+- Date: 2026-12-02
+
+## Controls
+
+- OpenCode resume uses fixed argv `opencode run --session <ses_...>` in the canonical project directory; `-c/--continue` and session creation are prohibited.
+- `adpc-session.json` must be regular, user-owned, schema-valid, bound to the exact canonical CWD and harness, and refer to an ID returned by project-scoped `opencode session list --format json`.
+- No fallback is made to `agent-registry.json`, worker sessions, a global “last” session, or a fresh unrelated session.
+- Start calls the single NIN-321 `startWatcher` implementation. Stop calls `stopWatcher` first; session metadata is marked inactive only after watcher stop is confirmed.
+- Copilot/Cursor start and stop fail with exit code 3 before any filesystem/process side effect; static setup remains independent.
+- Session output diagnostics are redacted and fixed-size; shell interpolation is disabled for all OpenCode subprocesses.
+- Displayed timestamps default to fixed UTC+8; persisted timestamps remain ISO UTC. P-NIN-24 monitor behavior is out of scope and absent.
+
+## Adversarial verification
+
+Tests cover explicit resume/no `-c`, missing metadata, malformed IDs, wrong project and harness, non-discoverable session, unsupported adapter side-effect isolation, watcher failure preventing active metadata, stop delegation, and byte-for-byte worker registry preservation.
+
+## Findings
+
+No unresolved high or critical finding is known. Residual risks:
+
+1. OpenCode accepts `--session` as “continue, or create if absent”; ADPC independently requires pre-discovery in the exact project, so an absent ID cannot reach that code path.
+2. If OpenCode executes `/pc-start-coordinator` and watcher start subsequently fails, the interactive session may have adopted dispatcher behavior while ADPC reports incomplete activation. Operator action is retry watcher start or run `/pc-stop-coordinator`; no false active metadata is persisted.
+3. Stop deliberately performs watcher termination before the session stop prompt; if OpenCode prompt delivery fails after watcher stop, watcher state is stopped and session metadata remains active for operator recovery.
+
+## Verification
+
+- `npm --prefix packages/adpc run check`
+- `packages/adpc/test-adapter.sh`
+- watcher/setup/installer regression E2E
+- both package npm audits
+- OpenSpec strict validation and changed-path review
+
+---
+
+# Consolidated Security Review — NIN-323 ADPC delivery
+
+## Scope and method
+
+This review covers the public bootstrap, install/upgrade/rollback/uninstall, versioned setup, detached watcher lifecycle, bundled watcher engine, and coordinator adapters delivered by NIN-318 through NIN-322. Reviewers treated every path, manifest, archive, process identity, PATH executable, session ID, registry file, and environment-derived value as hostile. No monitor behavior from P-NIN-24/NIN-330 was reviewed or implemented.
+
+## Security properties verified
+
+- No-admin install: XDG/user-home destinations only; ownership and symlink ancestry checks; private staging/manifests; immutable source identity or release digest.
+- Payload integrity: archive path inspection, SHA-256 release and per-file payload manifests, transactional promotion, previous-version rollback, and project-state immutability.
+- Setup isolation: detected-CLI only installation, deterministic hashes, mtime-stable no-op rerun, per-harness manifests, preflight drift checks, force backups, and no project credential/registry access.
+- Watcher isolation: canonical real CWD + SHA-256 project key; PID + start-time token + command/executable + CWD proof; per-project lock/state; XDG logs/inventory; no PID-only signaling; safe force boundary and failed-start cleanup.
+- Auth isolation: lifecycle requires exact-project `.linear/auth.json`; bundled watcher validates folder-local Linear identity and uses fixed argv for `linear`/`opencode`.
+- Adapter isolation: `opencode --session` only after exact project session-list discovery; no `-c`, no new unrelated session, strict `adpc-session.json` binding, and worker registry remains unchanged.
+- Fail-closed unsupported behavior: Copilot/Cursor static setup remains available, but coordinator session lifecycle exits 3 before filesystem/process side effects.
+- Privacy: token/password/secret/authorization assignment diagnostics are redacted; JSON manifests contain no token contents.
+- Time: persisted timestamps remain ISO-8601 UTC; all CLI display defaults to fixed UTC+8, with UTC as an explicit diagnostic override.
+
+## Findings
+
+No unresolved high or critical finding was identified. Medium/low residual risks already recorded in the issue-specific audits remain accepted:
+
+- Distribution signatures are not yet part of the trust chain; HTTPS plus SHA-256 manifest integrity depends on the release host. Add independently distributed signatures before raising production assurance.
+- Stale install/setup/watcher locks fail closed and need operator inspection; automatic takeover could race a live process.
+- Process identity uses PID + OS start time + command/executable + CWD, which is strong but not cryptographic.
+- Power loss can leave interrupted metadata; recovery never signals an uncertain process and `doctor`/`watcher status` are required before repair.
+- Watcher dispatch across external CLIs remains at-least-once across a crash window between acceptance and local acknowledgment.
+- If OpenCode resumes the dispatcher successfully but watcher start fails, ADPC does not claim active state; the operator retries watcher start or explicitly stops the session. Conversely, a failed OpenCode stop prompt after watcher stop leaves active metadata for recovery.
+
+## Adversarial and E2E evidence
+
+- Dependency audits for ADPC and Linear watcher: 0 vulnerabilities.
+- Strict TypeScript builds and unit suites cover malformed/corrupt manifests, path and sibling confusion, symlinks, archive traversal, checksum mismatch, lock contention, duplicate starts, reused PID, stale/foreign token and CWD, watcher stop/force boundaries, session confusion, shell metacharacters, no-op hashes/mtimes, and token-shaped diagnostics.
+- Fresh no-admin packaged install plus doctor, setup idempotency, late/static agent behavior, two project watchers, duplicate start, list/status/stop/restart, fixed UTC+8, OpenCode existing-session resume, unsupported Copilot/Cursor exit, and project registry immutability are covered by `packages/adpc/test-*.sh`.
+- `agent-registry.json`, `.linear/auth.json`, worker sessions, and unrelated project state are asserted byte-for-byte unchanged by installer/setup/lifecycle/adapter tests.
+- OpenSpec strict validation, shell syntax checks, package/release manifest verification, and changed-file review complete the acceptance matrix.
+
+## Adoption evidence
+
+The versioned ADPC payload contains the CLI, coordinator protocol/shared assets, and compiled watcher engine. The public bootstrap installs only global ADPC assets and never project state. Users adopt with one install command, `adpc setup`, project-local existing-session metadata, `adpc pc-start-coordinator opencode`, and the documented watcher commands. See `docs/SETUP.md` for the exact flow and available commands.

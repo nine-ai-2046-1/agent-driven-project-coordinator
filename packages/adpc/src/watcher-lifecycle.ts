@@ -121,13 +121,13 @@ async function proveOwnership(manifest: WatcherManifest, paths: WatcherPaths): P
   if (!manifest.pid) return 'dead';
   let identity;
   try { identity = await processIdentity(manifest.pid); } catch { return 'dead'; }
-  if (identity.startToken !== manifest.processStartToken) return 'foreign';
+  if (identity.startToken !== manifest.processStartToken || !identity.command.includes(manifest.executablePath)) return 'foreign';
   let owner: WatcherOwner;
   try { owner = parseOwner(await readJson(paths.ownerPath)); } catch { return 'foreign'; }
   if (owner.pid !== manifest.pid || owner.processStartToken !== manifest.processStartToken || owner.projectKey !== paths.projectKey || owner.canonicalCwd !== paths.canonicalCwd) return 'foreign';
   try { const cwd = await realpath(await currentCwd(manifest.pid)); return cwd === paths.canonicalCwd ? 'owned' : 'foreign'; } catch { return 'foreign'; }
 }
-async function proveOwnershipForList(manifest: WatcherManifest): Promise<'owned'|'dead'|'foreign'> { if (!manifest.pid) return 'dead'; try { const identity = await processIdentity(manifest.pid); if (identity.startToken !== manifest.processStartToken) return 'foreign'; return await realpath(await currentCwd(manifest.pid)) === manifest.canonicalCwd ? 'owned' : 'foreign'; } catch { return 'dead'; } }
+async function proveOwnershipForList(manifest: WatcherManifest): Promise<'owned'|'dead'|'foreign'> { if (!manifest.pid) return 'dead'; try { const identity = await processIdentity(manifest.pid); if (identity.startToken !== manifest.processStartToken || !identity.command.includes(manifest.executablePath)) return 'foreign'; return await realpath(await currentCwd(manifest.pid)) === manifest.canonicalCwd ? 'owned' : 'foreign'; } catch { return 'dead'; } }
 async function markDead(manifest: WatcherManifest, paths: WatcherPaths): Promise<void> { await atomicJson(paths.manifestPath, { ...manifest, status: 'stopped', endedAt: now() }); await rm(paths.pollLockPath, { force: true }); }
 async function activePayload(paths: AdpcPaths): Promise<string> { const current = await readJson(paths.current) as { payloadRoot?: unknown }; if (typeof current.payloadRoot !== 'string') throw new Error('ADPC current payload is unavailable'); return current.payloadRoot; }
 async function requireRegular(path: string): Promise<void> { let item; try { item = await lstat(path); } catch { throw new Error(`required watcher file is missing: ${path}`); } if (!item.isFile() || item.isSymbolicLink()) throw new Error(`required watcher file is not regular: ${path}`); }

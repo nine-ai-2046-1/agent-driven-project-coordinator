@@ -38,16 +38,20 @@ Both forms use whitespace only — no ` - ` separators. A `P-XXX` project ID, UR
 
 `<id>` is either the `NIN-xxx` issue ID or the `P-XXX` project ID (a Linear link or slug also works). `AGENT-LIST` can be used with no ID at all.
 
-## Automated Linear watcher
+## Global ADPC entrypoint
 
-After building the watcher as described in `setup.md`, run one poll or keep it recurring:
+Install and configure detected agents from the public bootstrap and `adpc setup` described in `docs/SETUP.md`. Then run the Linear watcher from the project directory:
 
 ```sh
-integrations/linear-watcher/watcher.sh
-integrations/linear-watcher/watcher.sh --every 5m
+adpc watcher start --every 5m
+adpc watcher status --json
+adpc watchers list --json
+adpc watcher stop
 ```
 
-The one-off mode exits after one poll. Recurring mode waits a full interval after each completed poll and uses an exclusive lock, so two checks cannot overlap. A new assigned Backlog item is queued while the matching project has an active worker, then delivered once capacity opens. Exact comments `[CHECK-PROGRESS]` and `[CHECK-AGENTS]` produce progress and agent-list notifications; any other latest external comment produces feedback. These issue-level notifications are still delivered while new work is gated.
+The default display timezone is fixed UTC+8; stored timestamps remain UTC. Repeated start for one project reuses the verified process. Different project directories have independent processes, logs, locks, and state.
+
+Recurring mode waits a full interval after each completed poll and uses an exclusive project-local lock, so two checks cannot overlap. `adpc pc-start-coordinator opencode` and `adpc pc-stop-coordinator opencode` delegate to the same watcher lifecycle rather than launching another process. A new assigned Backlog item is queued while the matching project has an active worker, then delivered once capacity opens. Exact comments `[CHECK-PROGRESS]` and `[CHECK-AGENTS]` produce progress and agent-list notifications; any other latest external comment produces feedback. These issue-level notifications are still delivered while new work is gated.
 
 ## Reading AGENT-LIST
 

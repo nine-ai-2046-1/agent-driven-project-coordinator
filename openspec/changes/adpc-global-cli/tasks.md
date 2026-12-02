@@ -44,12 +44,12 @@
 
 ## 6. NIN-323 — Security, E2E, and Documentation
 
-- [ ] 6.1 Run dependency and supply-chain audit for the chosen bootstrap/package dependencies; verify lockfiles, pinned versions, checksum fixtures, and zero unresolved high/critical findings.
-- [ ] 6.2 Add adversarial installer/setup suite for symlink swaps, TOCTOU paths, archive traversal, ownership drift, checksum/signature failure, concurrent transactions, interrupted rename, stale temp, and XDG escape; verify each fails closed or rolls back.
-- [ ] 6.3 Add adversarial watcher/adapter suite for reused PID, stale lock, forged heartbeat, wrong CWD, path aliases, duplicate start, auth fallback, token-shaped output, hostile identifiers, and session confusion; verify no unauthorized signal, spawn, read, or dispatch.
-- [ ] 6.4 Add fresh-user E2E for install/upgrade, setup rerun, two-project watchers, restart/stop/status/list, explicit OpenCode resume, unsupported Copilot/Cursor behavior, rollback, and project-state immutability; verify all acceptance scenarios.
-- [ ] 6.5 Produce or update only issue-required Functional, User, Developer, Setup, and `docs/SECURITY.md` content; verify every documented path/command matches the E2E build and full security findings include residual risk.
-- [ ] 6.6 Run final OpenSpec strict validation, strict builds/tests, security audit, and changed-file review; verify no unrelated files or embedded credentials are present before parent completion.
+- [x] 6.1 Run dependency and supply-chain audit for the chosen bootstrap/package dependencies; verify lockfiles, pinned versions, checksum fixtures, and zero unresolved high/critical findings.
+- [x] 6.2 Add adversarial installer/setup suite for symlink swaps, TOCTOU paths, archive traversal, ownership drift, checksum/signature failure, concurrent transactions, interrupted rename, stale temp, and XDG escape; verify each fails closed or rolls back.
+- [x] 6.3 Add adversarial watcher/adapter suite for reused PID, stale lock, forged heartbeat, wrong CWD, path aliases, duplicate start, auth fallback, token-shaped output, hostile identifiers, and session confusion; verify no unauthorized signal, spawn, read, or dispatch.
+- [x] 6.4 Add fresh-user E2E for install/upgrade, setup rerun, two-project watchers, restart/stop/status/list, explicit OpenCode resume, unsupported Copilot/Cursor behavior, rollback, and project-state immutability; verify all acceptance scenarios.
+- [x] 6.5 Produce or update only issue-required Functional, User, Developer, Setup, and `docs/SECURITY.md` content; verify every documented path/command matches the E2E build and full security findings include residual risk.
+- [x] 6.6 Run final OpenSpec strict validation, strict builds/tests, security audit, and changed-file review; verify no unrelated files or embedded credentials are present before parent completion.
 
 ## Workflow follow-up
 
