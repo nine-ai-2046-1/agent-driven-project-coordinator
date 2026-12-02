@@ -53,3 +53,58 @@ The reviewer attempted command substitution in issue IDs, malformed session stat
 
 - [x] Findings addressed or explicitly accepted.
 - [x] Stakeholder implementation approval was posted on NIN-312 (`approve`).
+
+---
+
+# Security Audit — NIN-319 ADPC installer
+
+## Scope
+
+- Issue: NIN-319
+- Branch: `dev/adpc-cli`
+- Components: public bootstrap, TypeScript installer, versioned payload, manifests, upgrade/rollback/uninstall, diagnostics
+- Date: 2026-12-02
+
+## Threat model
+
+Paths, environment values, downloaded archives, manifests, checksums, PIDs, existing destination files, and CLI output are untrusted. The installer is tested as a supply-chain boundary and must fail closed on path redirection, archive traversal, digest mismatch, symlink payload entries, unknown entrypoint ownership, malformed state, and concurrent installation.
+
+## Controls
+
+- Fixed repository allowlist for network URLs and HTTPS-only remote fetches.
+- Immutable 40-character source commit required for fallback installs; branches and `latest` rejected.
+- SHA-256 verification of release/source archive checksums when supplied and per-file payload verification before activation.
+- No subsequently downloaded shell script is sourced or evaluated; payload is treated as data.
+- XDG paths must be absolute, contained in the selected roots, current-user owned, and free of protected symlink ancestors.
+- State files and logs use private temporary files and 0700/0600 modes; payload files are regular and non-symlink entries.
+- Exclusive install lock, staged payload, atomic pointer/manifest writes, and verified previous-version rollback.
+- Entrypoint changes require exact symlink ownership; uninstall preserves drifted user files.
+- Child operations use fixed argument boundaries in the TypeScript implementation; diagnostics redact token/secret/password/authorization assignments.
+- Installer commands never enumerate or access project `.linear`, `.project-coordinator`, or `agent-registry.json` paths.
+
+## Adversarial verification
+
+Tests challenge:
+
+- custom XDG roots, spaces, relative-root rejection, sibling-prefix confusion;
+- symlinked install ancestors and regular-file entrypoint replacement;
+- traversal paths, extra/unmanifested payload files, symlink payload entries, malformed versions/digests/manifests;
+- corrupted checksums preserving the current installation;
+- idempotent reinstall, upgrade, rollback, project-state immutability, and drifted uninstall;
+- public bootstrap local-archive E2E, bad checksum preservation, and mutable-ref rejection.
+
+## Findings
+
+No unresolved high or critical findings are known for the implemented scope. Medium residual risks:
+
+1. HTTPS plus checksum controls depend on the distribution host and checksum transport; release signature verification is reserved until a trusted signing-key distribution contract is established.
+2. `install.lock` is fail-closed and may require operator inspection after SIGKILL; automatic stale-lock takeover was not added because it could race another installer.
+3. Archive extraction is preceded by path-list inspection but remains subject to platform `tar` behavior; per-payload regular-file and symlink validation runs after extraction in private staging before promotion.
+4. A first-install failure after replacing the entrypoint but before final manifest commit restores/removes the entrypoint; abrupt power loss remains an operator-diagnosed state requiring `doctor`.
+
+## Verification
+
+- `npm --prefix packages/adpc run check` (strict TypeScript build and Node tests)
+- `packages/adpc/test-bootstrap.sh` (fresh install, diagnostics, checksum failure, mutable-ref rejection)
+- `npm audit --package-lock-only` / `npm audit`
+- OpenSpec strict validation and changed-path review

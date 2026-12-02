@@ -8,12 +8,12 @@
 
 ## 2. NIN-319 — Installer and Self-Upgrade
 
-- [ ] 2.1 Add the TypeScript ADPC package entrypoint and schema-validated global path/config module; verify strict build and tests cover custom XDG roots, unsafe ownership, spaces, and symlink rejection.
-- [ ] 2.2 Add the minimal `install.sh` bootstrap for pinned-source v1 and immutable release selection; verify it never evaluates downloaded shell content and resolves an immutable recorded identity.
-- [ ] 2.3 Implement private staging, archive/path validation, SHA-256 checksum and optional signature verification; verify mismatch, archive traversal, missing checksum, and corrupt payload fixtures preserve the active install.
-- [ ] 2.4 Implement atomic payload promotion, `current.json`, `install.json`, previous-version retention, idempotent rerun, rollback, uninstall, and doctor; verify interrupted writes, repeated install, downgrade/rollback, wrong-owner, and unknown-destination behavior.
-- [ ] 2.5 Add release manifest/version validation and source/release packaging automation contract; verify generated artifacts match the install manifest and fresh-machine install has no admin dependency.
-- [ ] 2.6 Document install/upgrade/rollback/uninstall and diagnostics; verify copied commands run in a clean user environment and installer operations leave project state byte-identical.
+- [x] 2.1 Add the TypeScript ADPC package entrypoint and schema-validated global path/config module; verify strict build and tests cover custom XDG roots, unsafe ownership, spaces, and symlink rejection.
+- [x] 2.2 Add the minimal `install.sh` bootstrap for pinned-source v1 and immutable release selection; verify it never evaluates downloaded shell content and resolves an immutable recorded identity.
+- [x] 2.3 Implement private staging, archive/path validation, SHA-256 checksum and optional signature verification; verify mismatch, archive traversal, missing checksum, and corrupt payload fixtures preserve the active install.
+- [x] 2.4 Implement atomic payload promotion, `current.json`, `install.json`, previous-version retention, idempotent rerun, rollback, uninstall, and doctor; verify interrupted writes, repeated install, downgrade/rollback, wrong-owner, and unknown-destination behavior.
+- [x] 2.5 Add release manifest/version validation and source/release packaging automation contract; verify generated artifacts match the install manifest and fresh-machine install has no admin dependency.
+- [x] 2.6 Document install/upgrade/rollback/uninstall and diagnostics; verify copied commands run in a clean user environment and installer operations leave project state byte-identical.
 
 ## 3. NIN-320 — Idempotent Agent Setup
 
