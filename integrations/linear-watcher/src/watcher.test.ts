@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { poll } from './watcher.js';
+import { emptyState } from './validate.js';
+
+async function fixture(active: boolean) {
+  const root = await mkdtemp(join(tmpdir(), 'watcher-e2e-'));
+  const project = join(root, 'project');
+  const bin = join(root, 'bin');
+  const state = join(root, 'state.json');
+  const lock = join(root, 'watch.lock');
+  const log = join(root, 'dispatch.log');
+  await mkdir(join(project, '.linear'), { recursive: true });
+  await mkdir(bin);
+  await writeFile(join(project, '.linear', 'auth.json'), '{}');
+  await writeFile(join(root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: root, agents: [
+    { projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_worker', status: active ? 'active' : 'idle', updatedAt: '2026-01-01T00:00:00Z' }
+  ] }));
+  const linear = `#!/usr/bin/env node
+const a=process.argv.slice(2);
+if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
+else if(a[0]==='issue') console.log(JSON.stringify({issues:a.includes('Backlog')?[{id:'NIN-8',uuid:'u8',identifier:'NIN-8',title:'new',createdAt:'2026-01-01T00:00:00Z',status:'Backlog',statusType:'backlog',projectId:'P-NIN-22',project:'P'}]:[{id:'NIN-9',uuid:'u9',identifier:'NIN-9',title:'working',createdAt:'2026-01-01T00:00:00Z',status:'InProgress',statusType:'started',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:false}}));
+else if(a[0]==='comment') console.log(JSON.stringify({comments:[{id:'c1',body:'[CHECK-PROGRESS]',createdAt:'2026-01-02T00:00:00Z',author:{id:'stakeholder'}}]}));
+else console.log('{}');`;
+  await writeFile(join(bin, 'linear'), linear, { mode: 0o700 });
+  await writeFile(join(bin, 'opencode'), `#!/usr/bin/env node
+require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2))+'\\n');
+`, { mode: 0o700 });
+  await chmod(join(bin, 'linear'), 0o700); await chmod(join(bin, 'opencode'), 0o700);
+  return { root, project, bin, state, lock, log };
+}
+
+test('end to end defers new work while active but delivers issue feedback', async () => {
+  const f = await fixture(true);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    const result = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, projectId: 'P-NIN-22', dryRun: false });
+    assert.equal(result.dispatches, 1);
+    assert.equal(result.queued, 1);
+    const log = await readFile(f.log, 'utf8');
+    assert.match(log, /CHECK-PROGRESS NIN-9/);
+    assert.doesNotMatch(log, /NEW-ISSUE/);
+    const saved = JSON.parse(await readFile(f.state, 'utf8'));
+    assert.equal(saved.processedComments['NIN-9'], 'c1');
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('idle capacity releases one new issue and does not repeat it', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(f.state, JSON.stringify(emptyState()));
+    const options = { projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, projectId: 'P-NIN-22', dryRun: false };
+    await poll(options);
+    await poll(options);
+    const log = await readFile(f.log, 'utf8');
+    assert.equal((log.match(/NEW-ISSUE/g) ?? []).length, 1);
+    assert.equal((log.match(/CHECK-PROGRESS/g) ?? []).length, 1);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});

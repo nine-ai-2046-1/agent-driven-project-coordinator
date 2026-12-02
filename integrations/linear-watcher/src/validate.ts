@@ -1,0 +1,192 @@
+import { readFile } from 'node:fs/promises';
+import type { LinearComment, LinearIssue, LinearViewer, Options, Registry, WatcherState } from './types.js';
+
+const projectIdPattern = /^P-[A-Z]+-\d+$/;
+const issueIdPattern = /^[A-Z]+-\d+$/;
+const sessionIdPattern = /^ses_[A-Za-z0-9_-]+$/;
+const isoPattern = /^\d{4}-\d{2}-\d{2}T/;
+
+function record(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  return value as Record<string, unknown>;
+}
+function array(value: unknown, label: string): unknown[] {
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array`);
+  return value;
+}
+function text(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.length === 0) throw new Error(`${label} must be a non-empty string`);
+  return value;
+}
+function optionalText(value: unknown, label: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  return text(value, label);
+}
+function timestamp(value: unknown, label: string): string {
+  const result = text(value, label);
+  if (!isoPattern.test(result) || Number.isNaN(Date.parse(result))) throw new Error(`${label} must be an ISO timestamp`);
+  return result;
+}
+
+export function parseJson(raw: string, label: string): unknown {
+  try { return JSON.parse(raw); } catch { throw new Error(`${label} returned invalid JSON`); }
+}
+
+export function parseViewer(value: unknown): LinearViewer {
+  const root = record(value, 'viewer response');
+  const nested = root['data'];
+  const item = record(nested === undefined ? root : nested, 'viewer');
+  const name = optionalText(item['name'], 'viewer.name');
+  const email = optionalText(item['email'], 'viewer.email');
+  return { id: text(item['id'], 'viewer.id'), ...(name === undefined ? {} : { name }), ...(email === undefined ? {} : { email }) };
+}
+
+export function parseIssues(value: unknown): LinearIssue[] {
+  const root = record(value, 'issue response');
+  const candidates = root['issues'] ?? root['data'];
+  return array(candidates, 'issues').map((entry, index) => {
+    const item = record(entry, `issues[${index}]`);
+    const id = text(item['id'], `issues[${index}].id`);
+    const identifier = text(item['identifier'] ?? id, `issues[${index}].identifier`);
+    if (!issueIdPattern.test(identifier)) throw new Error(`issues[${index}].identifier is invalid`);
+    const projectId = text(item['projectId'], `issues[${index}].projectId`);
+    if (projectId.includes('/')) throw new Error(`issues[${index}].projectId must be canonical`);
+    return {
+      id, uuid: text(item['uuid'] ?? id, `issues[${index}].uuid`), identifier,
+      title: text(item['title'], `issues[${index}].title`),
+      createdAt: timestamp(item['createdAt'], `issues[${index}].createdAt`),
+      status: text(item['status'], `issues[${index}].status`),
+      statusType: text(item['statusType'], `issues[${index}].statusType`),
+      projectId, project: text(item['project'] ?? projectId, `issues[${index}].project`)
+    };
+  });
+}
+
+export function parseComments(value: unknown): LinearComment[] {
+  const root = record(value, 'comment response');
+  return array(root['comments'] ?? root['data'], 'comments').map((entry, index) => {
+    const item = record(entry, `comments[${index}]`);
+    const author = record(item['author'], `comments[${index}].author`);
+    return {
+      id: text(item['id'], `comments[${index}].id`),
+      body: text(item['body'] ?? '', `comments[${index}].body`),
+      createdAt: timestamp(item['createdAt'], `comments[${index}].createdAt`),
+      author: { id: text(author['id'], `comments[${index}].author.id`), ...((optionalText(author['name'], `comments[${index}].author.name`)) === undefined ? {} : { name: optionalText(author['name'], `comments[${index}].author.name`) as string }) }
+    };
+  });
+}
+
+export function parseRegistry(value: unknown): Registry {
+  const root = record(value, 'registry');
+  const version = root['version'];
+  if (version !== 1) throw new Error('unsupported registry version');
+  const agents = array(root['agents'], 'registry.agents').map((entry, index) => {
+    const item = record(entry, `registry.agents[${index}]`);
+    const projectId = text(item['projectId'], `registry.agents[${index}].projectId`);
+    if (!projectIdPattern.test(projectId)) throw new Error(`registry.agents[${index}].projectId is invalid`);
+    const sessionId = text(item['sessionId'], `registry.agents[${index}].sessionId`);
+    if (!sessionIdPattern.test(sessionId)) throw new Error(`registry.agents[${index}].sessionId is invalid`);
+    const status = text(item['status'], `registry.agents[${index}].status`);
+    if (!['active', 'idle', 'deactivated'].includes(status)) throw new Error(`registry.agents[${index}].status is invalid`);
+    const issueIds = array(item['issueIds'], `registry.agents[${index}].issueIds`).map((id, i) => {
+      const parsed = text(id, `registry.agents[${index}].issueIds[${i}]`);
+      if (!issueIdPattern.test(parsed)) throw new Error(`registry.agents[${index}].issueIds[${i}] is invalid`);
+      return parsed;
+    });
+    return { projectId, issueIds, sessionId, status: status as 'active' | 'idle' | 'deactivated', updatedAt: timestamp(item['updatedAt'], `registry.agents[${index}].updatedAt`) };
+  });
+  return { version: 1, workspace: text(root['workspace'], 'registry.workspace'), agents };
+}
+
+export function parseState(value: unknown): WatcherState {
+  const root = record(value, 'state');
+  if (root['version'] !== 1) throw new Error('unsupported watcher state version');
+  const processed = record(root['processedComments'], 'state.processedComments');
+  const pending = record(root['pendingNewIssues'], 'state.pendingNewIssues');
+  const busy = record(root['observedBusyCounts'], 'state.observedBusyCounts');
+  const processedComments: Record<string, string> = {};
+  for (const [key, value] of Object.entries(processed)) {
+    if (!issueIdPattern.test(key)) throw new Error(`processed comment issue key ${key} is invalid`);
+    processedComments[key] = text(value, `processedComments.${key}`);
+  }
+  const pendingNewIssues: Record<string, string[]> = {};
+  for (const [key, value] of Object.entries(pending)) {
+    if (!projectIdPattern.test(key)) throw new Error(`pending project key ${key} is invalid`);
+    pendingNewIssues[key] = array(value, `pendingNewIssues.${key}`).map((id) => {
+      const parsed = text(id, 'pending issue');
+      if (!issueIdPattern.test(parsed)) throw new Error('pending issue identifier is invalid');
+      return parsed;
+    });
+  }
+  const observedBusyCounts: Record<string, number> = {};
+  for (const [key, value] of Object.entries(busy)) {
+    if (!projectIdPattern.test(key) || !Number.isSafeInteger(value) || (value as number) < 0) throw new Error('observed busy count is invalid');
+    observedBusyCounts[key] = value as number;
+  }
+  const dispatchedNewIssues = array(root['dispatchedNewIssues'], 'state.dispatchedNewIssues').map((id) => {
+    const parsed = text(id, 'dispatched issue');
+    if (!issueIdPattern.test(parsed)) throw new Error('dispatched issue identifier is invalid');
+    return parsed;
+  });
+  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts };
+}
+
+export function emptyState(): WatcherState {
+  return { version: 1, processedComments: {}, pendingNewIssues: {}, dispatchedNewIssues: [], observedBusyCounts: {} };
+}
+
+export function parseDuration(raw: string): number {
+  const match = /^(\d+)(s|m|h|d)$/.exec(raw);
+  if (!match) throw new Error('interval must be a positive duration like 5m');
+  const amount = Number(match[1]);
+  const multiplier = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as 's'|'m'|'h'|'d'];
+  const value = amount * multiplier;
+  if (!Number.isSafeInteger(value) || value <= 0 || value > 30 * 86_400_000) throw new Error('interval must be between 1s and 30d');
+  return value;
+}
+
+export async function loadValidatedState(path: string): Promise<WatcherState> {
+  try { return parseState(parseJson(await readFile(path, 'utf8'), 'state')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyState(); throw error; }
+}
+
+export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'dryRun'>): Options {
+  let everyMs: number | undefined;
+  let dryRun = false;
+  const options = { ...defaults };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--every') {
+      const value = argv[++i];
+      if (!value) throw new Error('--every requires an interval');
+      everyMs = parseDuration(value);
+    } else if (arg === '--project-dir') {
+      const value = argv[++i];
+      if (!value) throw new Error('--project-dir requires a path');
+      options.projectDir = value;
+    } else if (arg === '--workspace-dir') {
+      const value = argv[++i];
+      if (!value) throw new Error('--workspace-dir requires a path');
+      options.workspaceDir = value;
+    } else if (arg === '--state-path') {
+      const value = argv[++i];
+      if (!value) throw new Error('--state-path requires a path');
+      options.statePath = value;
+    } else if (arg === '--lock-path') {
+      const value = argv[++i];
+      if (!value) throw new Error('--lock-path requires a path');
+      options.lockPath = value;
+    } else if (arg === '--project-id') {
+      const value = argv[++i];
+      if (!value || !projectIdPattern.test(value)) throw new Error('--project-id must be canonical like P-NIN-22');
+      options.projectId = value;
+    } else if (arg === '--dry-run') {
+      dryRun = true;
+    } else if (arg === '--help' || arg === '-h') {
+      throw new Error('HELP');
+    } else {
+      throw new Error(`unknown argument: ${arg}`);
+    }
+  }
+  return { ...options, ...(everyMs === undefined ? {} : { everyMs }), dryRun };
+}
