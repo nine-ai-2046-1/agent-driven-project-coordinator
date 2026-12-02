@@ -1,7 +1,7 @@
 {
   "version": 1,
   "workspace": "/Users/IMTCRS/Documents/opencode-ai/agent-driven-project-coordinator",
-  "updatedAt": "2026-12-02T04:45:00.000Z",
+  "updatedAt": "2026-12-02T05:10:00.000Z",
   "agents": [
     {
       "projectRef": "derived:NIN-312",
@@ -12,8 +12,8 @@
       "status": "idle",
       "lastType": "FEEDBACK",
       "createdAt": "2026-12-02T00:00:00.000Z",
-      "updatedAt": "2026-12-02T04:45:00.000Z",
-      "note": "Feedback applied to planning: capacity gating, deferred Backlog queue and safe release/no-starvation rules added to NIN-313–NIN-316; no code; awaiting implementation approval"
+      "updatedAt": "2026-12-02T05:10:00.000Z",
+      "note": "NIN-312 implementation complete on dev/automated-flow (3b3ea24, 7261202, 5f54fc0); NIN-313–NIN-316 Done; NIN-312 ReadyForReview; 18/18 tests and security checks passed"
     }
   ]
 }
