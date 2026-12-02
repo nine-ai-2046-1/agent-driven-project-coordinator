@@ -34,10 +34,10 @@
       "sessionId": "ses_dca6eec33ffeKhT07Bq1x2yozS",
       "title": "[P-NIN-22] NIN-317 — ADPC CLI",
       "status": "idle",
-      "lastType": "DESIGN_NIN-331",
+      "lastType": "IMPLEMENT_NIN-332",
       "createdAt": "2026-12-02T07:05:00.000Z",
       "updatedAt": "2026-12-02T07:12:00.000Z",
-      "note": "NIN-331 OpenSpec complete at 1b9baa7; proposal/design/4 specs and NIN-332–334 tasks validated 4/4; NIN-332 implementation remains gated"
+      "note": "NIN-332 complete at 4decdd0; agent-monitor config/fresh reads/P-NIN-24 task exclusion verified; ADPC 45/45, watcher 21/21; NIN-333 remains gated"
     }
   ]
 }
