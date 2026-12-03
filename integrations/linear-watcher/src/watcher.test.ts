@@ -90,3 +90,17 @@ test('idle capacity releases one new issue and does not repeat it', async () => 
     assert.equal((log.match(/CHECK-PROGRESS/g) ?? []).length, 1);
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });
+
+test('missing agent-registry.json (ENOENT) falls back to empty registry without throwing', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await rm(join(f.root, 'agent-registry.json'));
+    await writeFile(f.state, JSON.stringify({ ...emptyState(), processedComments: { 'NIN-9': 'c1' }, dispatchedNewIssues: ['NIN-8'] }));
+    const result = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: true });
+    assert.equal(result.dispatches, 0);
+    assert.equal(result.queued, 0);
+    assert.equal(result.deferred, false);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});

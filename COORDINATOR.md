@@ -76,7 +76,7 @@ For `CHECK-PROGRESS` / `FEEDBACK`, step 3 is different: consider only issues alr
 
 ## 4. Registry
 
-Visible file: `<workspace>/agent-registry.json`.
+Visible file: `<workspace>/agent-registry.json` (git-ignored runtime state; created from `agent-registry.example.json` by `pc-start-coordinator` on first run, or initialized empty on first `NEW-PROJECT` / `NEW-ISSUE` dispatch).
 
 ```json
 {
