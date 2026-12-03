@@ -21,6 +21,7 @@ export async function startWatcher(options: WatcherStartOptions): Promise<{ chan
   if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, paths.canonicalCwd, 'watcher-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: monitor project cannot be started as a task watcher'); }
   await assertProjectPaths(paths);
   await validateProjectAuth(paths.canonicalCwd);
+  await preflightLinear(paths.canonicalCwd);
   return await withLifecycleLock(paths, async () => {
     const existing = await loadWatcher(paths);
     if (existing) {
@@ -119,6 +120,19 @@ export function displayTimestamp(value: string | null, timezone: 'UTC' | 'UTC+8'
 }
 async function loadWatcher(paths: WatcherPaths): Promise<WatcherManifest | null> { if (!await exists(paths.manifestPath)) return null; return parseManifest(await readJson(paths.manifestPath)); }
 async function validateProjectAuth(cwd: string): Promise<void> { const auth = join(cwd, '.linear', 'auth.json'); const item = await lstat(auth).catch(() => null); if (!item?.isFile() || item.isSymbolicLink()) throw new Error(`folder-local Linear auth is required at ${auth}`); }
+async function preflightLinear(cwd: string): Promise<void> {
+  const ok = await new Promise<boolean>((resolvePromise) => {
+    const child = spawn('linear', ['--version'], { cwd, shell: false, stdio: 'ignore' });
+    child.once('error', () => resolvePromise(false));
+    child.once('close', (code) => resolvePromise(code === 0));
+  });
+  if (!ok) {
+    const err = new Error('linear CLI is required on PATH before starting watcher') as Error & { code: number; reason: string };
+    err.code = 5;
+    err.reason = 'MISSING_PREREQUISITE';
+    throw err;
+  }
+}
 async function assertProjectPaths(paths: WatcherPaths): Promise<void> { for (const path of [paths.projectState, paths.ownerPath, paths.statePath, paths.pollLockPath, paths.lifecycleLockPath]) { assertSafeParent(path, [paths.canonicalCwd]); assertOwned(path); } await ensurePrivateDir(paths.projectState); assertSafeParent(paths.manifestPath, [dirname(paths.manifestPath)]); }
 async function withLifecycleLock<T>(paths: WatcherPaths, action: () => Promise<T>): Promise<T> { await ensurePrivateDir(paths.projectState); await writePrivate(paths.lifecycleLockPath, `${process.pid}\n`); try { return await action(); } finally { await rm(paths.lifecycleLockPath, { force: true }); } }
 async function proveOwnership(manifest: WatcherManifest, paths: WatcherPaths): Promise<'owned'|'dead'|'foreign'> {
