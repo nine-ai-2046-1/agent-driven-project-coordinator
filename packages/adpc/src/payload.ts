@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { hashFile, readJson } from './fs.js';
 import { parsePayload } from './validate.js';
 
-const required = ['package.json', 'dist/cli.js'];
+const required = ['package.json', 'dist/cli.js', 'dist/watcher-child.js', 'integrations/linear-watcher/dist/cli.js'];
 
 export function assertArchiveName(name: string): void {
   if (name.includes('..') || name.startsWith('/') || name.startsWith('\\') || name.includes('\0')) throw new Error(`unsafe archive path: ${name}`);
