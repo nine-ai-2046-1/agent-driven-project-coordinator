@@ -158,6 +158,7 @@ vite.config.ts.timestamp-*
 .nx/migrate-runs
 
 # Project Coordinator runtime
+agent-registry.json
 projects/*/
 *.bak
 .DS_Store
