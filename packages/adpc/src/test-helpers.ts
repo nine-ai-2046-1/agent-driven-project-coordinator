@@ -5,8 +5,11 @@ import { join, relative } from 'node:path';
 export async function fixturePayload(root: string, version: string, identity: string, cli = '#!/usr/bin/env node\n'): Promise<string> {
   const payload = join(root, `payload-${version}`);
   await mkdir(join(payload, 'dist'), { recursive: true });
+  await mkdir(join(payload, 'integrations', 'linear-watcher', 'dist'), { recursive: true });
   await writeFile(join(payload, 'package.json'), JSON.stringify({ name: 'adpc-fixture', version }));
   await writeFile(join(payload, 'dist', 'cli.js'), cli, { mode: 0o600 });
+  await writeFile(join(payload, 'dist', 'watcher-child.js'), '// fixture watcher child\n', { mode: 0o600 });
+  await writeFile(join(payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), '// fixture watcher engine\n', { mode: 0o600 });
   const files: Record<string, string> = {};
   for (const file of await walk(payload)) if (file !== 'payload.json') files[file] = hash(await readFile(join(payload, file)));
   await writeFile(join(payload, 'payload.json'), JSON.stringify({ schemaVersion: 1, version, identity, files }));
