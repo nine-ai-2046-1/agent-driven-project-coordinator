@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import { checked } from './process.js';
 import type { LinearComment, LinearIssue, Registry, RegistryAgent, WatcherState } from './types.js';
 
@@ -47,5 +48,16 @@ export function nextNewIssueDispatch(registry: Registry, state: WatcherState, pr
 
 export async function dispatchOpenCode(sessionId: string, dispatch: Dispatch, workspaceDir: string, dryRun: boolean): Promise<void> {
   if (dryRun) return;
+  const rawSessions = await checked('opencode', ['session', 'list', '--format', 'json'], workspaceDir, 'opencode session discovery');
+  let entries: unknown;
+  try { entries = JSON.parse(rawSessions); } catch { throw new Error('opencode session list returned invalid JSON'); }
+  const canonical = await realpath(workspaceDir);
+  const exists = Array.isArray(entries) && entries.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const rec = entry as Record<string, unknown>;
+    if (rec['id'] !== sessionId) return false;
+    return rec['directory'] === undefined || rec['directory'] === canonical;
+  });
+  if (!exists) throw new Error(`OpenCode session ${sessionId} does not exist in ${canonical}; refusing to auto-create`);
   await checked('opencode', ['run', '--session', sessionId, dispatch.message], workspaceDir, 'opencode dispatch');
 }
