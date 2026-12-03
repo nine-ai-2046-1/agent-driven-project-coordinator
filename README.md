@@ -8,7 +8,7 @@ A thin dispatcher plus long-lived per-project workers. The global `adpc` CLI ins
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/agent-driven-project-coordinator/main/install.sh)"
 ```
 
-Node.js 20+, `curl`, and `tar` are required. No administrator privileges are used. Ensure `~/.local/bin` is on `PATH`, then verify:
+Node.js 20+, `curl`, and `tar` are required. No administrator privileges are used. For private forks or mirrors, set `GITHUB_TOKEN` (or `ADPC_GITHUB_TOKEN`) before running the installer. Ensure `~/.local/bin` is on `PATH`, then verify:
 
 ```sh
 adpc version

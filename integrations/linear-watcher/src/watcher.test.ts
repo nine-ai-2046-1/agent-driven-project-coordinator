@@ -29,7 +29,12 @@ else if(a[0]==='comment') console.log(JSON.stringify({comments:[{id:'c1',body:'[
 else console.log('{}');`;
   await writeFile(join(bin, 'linear'), linear, { mode: 0o700 });
   await writeFile(join(bin, 'opencode'), `#!/usr/bin/env node
-require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2))+'\\n');
+const a = process.argv.slice(2);
+if (a[0] === 'session' && a[1] === 'list') {
+  console.log(JSON.stringify([{ id: 'ses_main' }, { id: 'ses_worker' }]));
+  process.exit(0);
+}
+require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(a)+'\\n');
 `, { mode: 0o700 });
   await chmod(join(bin, 'linear'), 0o700); await chmod(join(bin, 'opencode'), 0o700);
   return { root, project, bin, state, lock, log };
@@ -117,5 +122,23 @@ test('fresh workspace initialized from agent-registry.example.json polls cleanly
     await writeFile(f.state, JSON.stringify({ ...emptyState(), processedComments: { 'NIN-9': 'c1' }, dispatchedNewIssues: ['NIN-8'] }));
     const result = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: true });
     assert.equal(result.dispatches, 0);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('dispatchOpenCode fails closed before opencode run when session does not exist', async () => {
+  const f = await fixture(true);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(join(f.bin, 'opencode'), `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'session' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+require('node:fs').appendFileSync(${JSON.stringify(f.log)}, JSON.stringify(a)+'\\n');
+`, { mode: 0o700 });
+    await assert.rejects(
+      poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false }),
+      /does not exist.*refusing to auto-create/
+    );
+    await assert.rejects(readFile(f.log, 'utf8'), { code: 'ENOENT' });
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });
