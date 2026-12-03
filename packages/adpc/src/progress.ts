@@ -155,7 +155,9 @@ export async function runProgress(input: ProgressInput): Promise<{ ok: true; iss
       child.once('close', (code) => resolve({ code: code ?? 1, stderr: Buffer.concat(err).toString('utf8') }));
     });
     if (res.code !== 0) {
-      throw new Error(`linear comment add failed (${res.code}): ${redactSecrets(res.stderr.trim())}`);
+      const err = new Error(`linear comment add failed (${res.code}): ${redactSecrets(res.stderr.trim())}`) as Error & { code: number };
+      err.code = 7;
+      throw err;
     }
     return { ok: true, issue, posted: true, body };
   } finally {

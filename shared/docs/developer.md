@@ -97,7 +97,7 @@ Every Linear progress or delivery comment MUST follow the 5-part format enforced
 4. **未解 / 風險 (Risk)** — explicit unresolved risk or `none`
 5. **下一步 (Next)** — one concrete next step
 
-Ping-style comments (`still working`, `done.`, `milestone verified` without command/exit proof) are rejected (`exit 8`).
+Ping-style comments (`still working`, `done.`, `milestone verified` without command/exit proof) are rejected (`exit 8`). If `linear comment add` fails during posting, `adpc progress` exits with `7` (`LIFECYCLE`) without retrying and removes its temporary body file.
 
 ## Extension points
 
