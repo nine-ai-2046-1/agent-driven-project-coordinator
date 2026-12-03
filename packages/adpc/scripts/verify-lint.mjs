@@ -37,35 +37,31 @@ const rules = [
   },
 ];
 
-function collectConstants(content) {
-  const consts = new Map();
-  // Scalar numeric constants: const/let NAME = 99
-  const scalarRegex = /(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+)\s*(?:[;,\n]|$)/g;
-  let m;
-  while ((m = scalarRegex.exec(content)) !== null) {
-    consts.set(m[1], Number(m[2]));
-  }
-  // Object literal numeric properties: const CODES = { BAD: 99, OK: 0 }
-  const objRegex = /(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\{([^}]*)\}/g;
-  let om;
-  while ((om = objRegex.exec(content)) !== null) {
-    const objName = om[1];
-    const body = om[2];
-    const propRegex = /([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(\d+)\b/g;
-    let pm;
-    while ((pm = propRegex.exec(body)) !== null) {
-      consts.set(`${objName}.${pm[1]}`, Number(pm[2]));
+function stripOuterParens(expr) {
+  let s = expr.trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let wrapsAll = true;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '(') depth++;
+      else if (s[i] === ')') depth--;
+      if (depth === 0 && i < s.length - 1) {
+        wrapsAll = false;
+        break;
+      }
     }
+    if (!wrapsAll || depth !== 0) break;
+    s = s.slice(1, -1).trim();
   }
-  return consts;
+  return s;
 }
 
 function evalSimpleExitExpr(expr, consts) {
-  const trimmed = expr.trim();
+  const trimmed = stripOuterParens(expr);
   if (/^\d+$/.test(trimmed)) return Number(trimmed);
   if (consts.has(trimmed)) return consts.get(trimmed);
-  // Safe arithmetic evaluation of integer literals and known constants (e.g. "90 + 9", "EXIT_A + 1")
-  const tokens = trimmed.split(/(\s*[+\-*]\s*)/).map((t) => t.trim()).filter(Boolean);
+  // Safe arithmetic evaluation of integer literals and known constants (e.g. "90 + 9", "(90) + 9", "EXIT_A + 1")
+  const tokens = trimmed.split(/(\s*[+\-*]\s*)/).map((t) => stripOuterParens(t)).filter(Boolean);
   if (tokens.length >= 3 && tokens.length % 2 === 1) {
     const resolveTok = (tok) => (/^\d+$/.test(tok) ? Number(tok) : consts.has(tok) ? consts.get(tok) : null);
     let acc = resolveTok(tokens[0]);
@@ -80,6 +76,42 @@ function evalSimpleExitExpr(expr, consts) {
       else return null;
     }
     return acc;
+  }
+  return null;
+}
+
+function collectConstants(content) {
+  const consts = new Map();
+  // Object literal numeric properties: const CODES = { BAD: 99, OK: 0 }
+  const objRegex = /(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\{([^}]*)\}/g;
+  let om;
+  while ((om = objRegex.exec(content)) !== null) {
+    const objName = om[1];
+    const body = om[2];
+    const propRegex = /([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(\d+)\b/g;
+    let pm;
+    while ((pm = propRegex.exec(body)) !== null) {
+      consts.set(`${objName}.${pm[1]}`, Number(pm[2]));
+    }
+  }
+  // Scalar numeric or arithmetic constants: const/let A = 90 + 9
+  const scalarRegex = /(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;\n{]+)/g;
+  let m;
+  while ((m = scalarRegex.exec(content)) !== null) {
+    const val = evalSimpleExitExpr(m[2], consts);
+    if (val !== null) consts.set(m[1], val);
+  }
+  return consts;
+}
+
+function extractBalancedCallArg(content, openParenIdx) {
+  let depth = 0;
+  for (let i = openParenIdx; i < content.length; i++) {
+    if (content[i] === '(') depth++;
+    else if (content[i] === ')') {
+      depth--;
+      if (depth === 0) return content.slice(openParenIdx + 1, i);
+    }
   }
   return null;
 }
@@ -111,27 +143,36 @@ export async function scanFile(filePath) {
 
   if (filePath.endsWith('.ts') && !filePath.endsWith('.test.ts')) {
     const consts = collectConstants(content);
-    const exitSites = [
-      /process\.exit\s*\(([^)\n]+)\)/g,
-      /process\.exitCode\s*=\s*([^;\n]+)/g,
-      /err\.code\s*=\s*([^;\n]+)/g,
-      /new\s+AdpcError\s*\(\s*([^,\n)]+)/g,
-    ];
-    for (const siteRegex of exitSites) {
-      let m;
-      while ((m = siteRegex.exec(content)) !== null) {
-        const expr = m[1].trim();
-        const resolved = evalSimpleExitExpr(expr, consts);
-        if (resolved !== null && !CONTRACTED_EXIT_CODES.has(resolved)) {
-          const line = content.slice(0, m.index).split('\n').length;
-          findings.push({
-            file: filePath,
-            line,
-            rule: 'UNDOCUMENTED_EXIT_CODE',
-            message: `exit code ${expr} (=${resolved}) is not in normative 0-8 spec table`,
-            snippet: (lines[line - 1] ?? '').trim(),
-          });
-        }
+    const candidates = [];
+
+    const exitCallRegex = /process\.exit\s*\(/g;
+    let m;
+    while ((m = exitCallRegex.exec(content)) !== null) {
+      const arg = extractBalancedCallArg(content, m.index + m[0].length - 1);
+      if (arg !== null) candidates.push({ index: m.index, expr: arg.trim() });
+    }
+
+    const assignRegex = /(?:process\.exitCode|err\.code)\s*=\s*([^;\n]+)/g;
+    while ((m = assignRegex.exec(content)) !== null) {
+      candidates.push({ index: m.index, expr: m[1].trim() });
+    }
+
+    const adpcErrRegex = /new\s+AdpcError\s*\(\s*([^,\n)]+)/g;
+    while ((m = adpcErrRegex.exec(content)) !== null) {
+      candidates.push({ index: m.index, expr: m[1].trim() });
+    }
+
+    for (const c of candidates) {
+      const resolved = evalSimpleExitExpr(c.expr, consts);
+      if (resolved !== null && !CONTRACTED_EXIT_CODES.has(resolved)) {
+        const line = content.slice(0, c.index).split('\n').length;
+        findings.push({
+          file: filePath,
+          line,
+          rule: 'UNDOCUMENTED_EXIT_CODE',
+          message: `exit code ${c.expr} (=${resolved}) is not in normative 0-8 spec table`,
+          snippet: (lines[line - 1] ?? '').trim(),
+        });
       }
     }
   }
@@ -161,13 +202,13 @@ async function runSelfTest() {
     const mockOnlyAccept = join(dir, 'test-mockonly.sh');
     await writeFile(mockOnlyAccept, '#!/usr/bin/env bash\ncat > "$WORK/bin/linear" <<\'EOF\'\necho "{}"\nEOF\nPATH="$WORK/bin:$PATH" adpc setup --agent-monitor 24\n');
     const badCodeFile = join(dir, 'bad-exit.ts');
-    await writeFile(badCodeFile, 'const CODES = { BAD: 99 };\nconst EXIT_X = 98;\nprocess.exit(CODES.BAD);\nprocess.exit(90 + 9);\nprocess.exit(EXIT_X);\n');
+    await writeFile(badCodeFile, 'const CODES = { BAD: 99 };\nconst A = 90 + 9;\nprocess.exit(CODES.BAD);\nprocess.exit(90 + 9);\nprocess.exit(A);\nprocess.exit((99));\n');
 
     const f1 = await scanFile(reverseFile);
     const f2 = await scanFile(mockShapeFile);
     const f3 = await scanFile(mockOnlyAccept);
     const f4 = await scanFile(badCodeFile);
-    if (f1.length === 0 || f2.length === 0 || f3.length < 2 || f4.length < 3) {
+    if (f1.length === 0 || f2.length === 0 || f3.length < 2 || f4.length < 4) {
       console.error('verify-lint --self-test FAILED: gate missed injected defect (false-green)');
       process.exit(1);
     }

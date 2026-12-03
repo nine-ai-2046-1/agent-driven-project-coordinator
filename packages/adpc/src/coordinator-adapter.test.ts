@@ -35,6 +35,20 @@ test('OpenCode start resumes explicit existing session then delegates watcher st
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('OpenCode start initializes agent-registry.json in an empty workspace when missing', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-adapter-init-reg-'));
+  try {
+    const f = await fixture(root);
+    await rm(join(f.project, 'agent-registry.json'));
+    const report = await startCoordinator({ paths: f.paths, harness: 'opencode', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0', executable: f.bin, watcherPayload: f.payload });
+    assert.equal(report.watcherStatus, 'running');
+    const created = JSON.parse(await readFile(join(f.project, 'agent-registry.json'), 'utf8')) as { version: number; workspace: string; agents: unknown[] };
+    assert.equal(created.version, 1);
+    assert.equal(created.workspace, f.project);
+    assert.deepEqual(created.agents, []);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('watcher failure never claims active coordinator metadata', async () => {
   const root = await mkdtemp(join(tmpdir(), 'adpc-adapter-watcher-fail-'));
   try {

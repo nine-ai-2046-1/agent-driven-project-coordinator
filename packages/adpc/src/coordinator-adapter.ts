@@ -25,6 +25,7 @@ export async function startCoordinator(options: CoordinatorOptions): Promise<Coo
   if (!capability.sessionLifecycle || !capability.startSupported) throw unsupported(options.harness, 'start');
   if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
   const session = await loadExistingSession(options);
+  await ensureAgentRegistry(session.canonicalCwd);
   await resumeOpenCode(options, session.sessionId, '/pc-start-coordinator');
   const watcher = await startWatcher({ paths: options.paths, cwd: session.canonicalCwd, intervalMs: options.intervalMs, projectId: options.projectId, version: options.version, ...(options.watcherPayload ? { payload: options.watcherPayload } : {}), ...(options.monitorConfig ? { monitorConfig: options.monitorConfig } : {}) });
   const active: CoordinatorSession = { ...session, status: 'active', updatedAt: now() };
@@ -76,6 +77,16 @@ async function run(command: string, args: string[], cwd: string): Promise<{ code
   });
 }
 function sessionPath(cwd: string): string { return join(cwd, '.project-coordinator', 'adpc-session.json'); }
+async function ensureAgentRegistry(cwd: string): Promise<void> {
+  const regPath = join(cwd, 'agent-registry.json');
+  assertSafeParent(regPath, [cwd]);
+  const existing = await lstat(regPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (existing?.isSymbolicLink()) throw new Error('agent-registry.json must not be a symlink');
+  if (!existing) await atomicJson(regPath, { version: 1, workspace: cwd, agents: [] });
+}
 function now(): string { return new Date().toISOString(); }
 function redact(value: string): string { return value.replace(/(token|secret|password|authorization)=[^\s]+/gi, '$1=<redacted>').slice(0, 1_000); }
 function unsupported(harness: HarnessName, action: string): Error & { code: number } { const error = new Error(`UNSUPPORTED_CAPABILITY: ${harness} coordinator ${action} is unsupported`) as Error & { code: number }; error.code = 3; return error; }

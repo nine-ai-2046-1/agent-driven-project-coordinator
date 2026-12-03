@@ -143,7 +143,15 @@ async function proveOwnership(manifest: WatcherManifest, paths: WatcherPaths): P
   let owner: WatcherOwner;
   try { owner = parseOwner(await readJson(paths.ownerPath)); } catch { return 'foreign'; }
   if (owner.pid !== manifest.pid || owner.processStartToken !== manifest.processStartToken || owner.projectKey !== paths.projectKey || owner.canonicalCwd !== paths.canonicalCwd) return 'foreign';
-  try { const cwd = await realpath(await currentCwd(manifest.pid)); return cwd === paths.canonicalCwd ? 'owned' : 'foreign'; } catch { return 'foreign'; }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const cwd = await realpath(await currentCwd(manifest.pid));
+      return cwd === paths.canonicalCwd ? 'owned' : 'foreign';
+    } catch {
+      if (attempt < 2) await delay(50);
+    }
+  }
+  return 'foreign';
 }
 async function proveOwnershipForList(manifest: WatcherManifest): Promise<'owned'|'dead'|'foreign'> { if (!manifest.pid) return 'dead'; try { const identity = await processIdentity(manifest.pid); if (identity.startToken !== manifest.processStartToken || !identity.command.includes(manifest.executablePath)) return 'foreign'; return await realpath(await currentCwd(manifest.pid)) === manifest.canonicalCwd ? 'owned' : 'foreign'; } catch { return 'dead'; } }
 async function markDead(manifest: WatcherManifest, paths: WatcherPaths): Promise<void> { await atomicJson(paths.manifestPath, { ...manifest, status: 'stopped', endedAt: now() }); await rm(paths.pollLockPath, { force: true }); }
