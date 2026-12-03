@@ -29,7 +29,7 @@ The package command SHALL write to a destination outside the source tree it copi
 - **THEN** packaging SHALL fail with a documented non-zero code before copying
 
 ### Requirement: Exit codes are contract before tests
-ADPC CLI and installer SHALL follow a published numeric error-code table; tests SHALL assert those codes only after the table is present in specification.
+ADPC CLI and installer SHALL follow this normative numeric error-code contract: `0=SUCCESS`, `1=GENERAL`, `2=USAGE`, `3=UNSUPPORTED`, `4=AUTH`, `5=PREFLIGHT`, `6=INTEGRITY`, `7=LIFECYCLE`, `8=EVIDENCE`. Tests SHALL assert numeric codes only from this table.
 
 #### Scenario: Contracted failure code
 - **WHEN** a documented failure category occurs

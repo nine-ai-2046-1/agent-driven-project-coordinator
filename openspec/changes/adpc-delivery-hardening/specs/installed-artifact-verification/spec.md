@@ -25,8 +25,8 @@ The documented install commands MUST work in a clean HOME without user-only envi
 - **THEN** install SHALL resolve a safe immutable source identity and exit successfully
 
 #### Scenario: Curl installation
-- **WHEN** a user runs the published curl bootstrap command
-- **THEN** the installer SHALL install and validate ADPC without requiring a manually supplied ref
+- **WHEN** a user runs the published curl bootstrap command against a public release or with `GITHUB_TOKEN`/`ADPC_GITHUB_TOKEN` for a private repository
+- **THEN** the installer SHALL install and validate ADPC without requiring a manually supplied ref (unauthenticated remote curl against a private repository is marked NOT VERIFIED until public release assets or token auth are provided)
 
 ### Requirement: Installed smoke path is mandatory
 A release candidate SHALL not be accepted unless installed-artifact checks prove version, doctor, setup, and watcher readiness.

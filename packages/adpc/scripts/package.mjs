@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
-import { cp, lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { cp, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const INTEGRITY_EXIT = 6;
 const USAGE_EXIT = 2;
@@ -9,6 +9,17 @@ const USAGE_EXIT = 2;
 function fail(code, message) {
   console.error(`adpc package: ${message}`);
   process.exit(code);
+}
+
+async function resolveTargetCanonical(candidate) {
+  const abs = resolve(candidate);
+  const parent = dirname(abs);
+  const parentReal = await realpath(parent).catch(() => null);
+  if (parentReal) return join(parentReal, basename(abs));
+  const grand = dirname(parent);
+  const grandReal = await realpath(grand).catch(() => null);
+  if (grandReal) return join(grandReal, basename(parent), basename(abs));
+  return abs;
 }
 
 function isSameOrChild(candidate, parent) {
@@ -19,12 +30,12 @@ function isSameOrChild(candidate, parent) {
 const [output, identity = process.argv[3] ?? 'development'] = process.argv.slice(2);
 if (!output) fail(USAGE_EXIT, 'usage: package.mjs <output> [identity]');
 
-const packageDir = resolve(import.meta.dirname, '..');
-const repoRoot = resolve(packageDir, '..', '..');
+const packageDir = await realpath(resolve(import.meta.dirname, '..'));
+const repoRoot = await realpath(resolve(packageDir, '..', '..'));
 const adpcDist = join(packageDir, 'dist');
 const watcherDir = join(repoRoot, 'integrations', 'linear-watcher');
 const watcherDist = join(watcherDir, 'dist');
-const target = resolve(output);
+const target = await resolveTargetCanonical(output);
 
 if (isSameOrChild(target, adpcDist) || isSameOrChild(target, watcherDist) || isSameOrChild(target, packageDir)) {
   fail(INTEGRITY_EXIT, `output directory must be outside source tree: ${target}`);
