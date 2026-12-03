@@ -13,7 +13,7 @@ printf '%s  adpc.tar.gz\n' "$sum" > "$WORK/SHA256SUMS"
 printf '{"schemaVersion":1,"version":"0.1.0","identity":"%s","artifact":"adpc.tar.gz","integrity":{"algorithm":"sha256","digest":"%s"}}\n' "$(printf '9%.0s' {1..40})" "$sum" > "$WORK/release.json"
 mkdir -p "$WORK/home" "$WORK/p1/.linear" "$WORK/p2/.linear" "$WORK/bin"
 printf '{}\n' > "$WORK/p1/.linear/auth.json"; cp "$WORK/p1/.linear/auth.json" "$WORK/p2/.linear/auth.json"
-printf '{"version":1,"workspace":"%s","agents":[]}\n' "$WORK/p1" > "$WORK/p1/agent-registry.json"
+# Leave p1 without agent-registry.json so pc-start-coordinator must initialize it on first start.
 printf '{"version":1,"workspace":"%s","agents":[]}\n' "$WORK/p2" > "$WORK/p2/agent-registry.json"
 HOME="$WORK/home" ADPC_ALLOW_LOCAL=1 ADPC_ARCHIVE_URL="file://$WORK/adpc.tar.gz" ADPC_CHECKSUM_URL="file://$WORK/SHA256SUMS" ADPC_RELEASE_MANIFEST_URL="file://$WORK/release.json" bash "$ROOT/../../install.sh" >/dev/null
 ADPC="$WORK/home/.local/bin/adpc"
@@ -49,6 +49,8 @@ EOF
 chmod 700 "$WORK/bin/opencode"
 # verify-lint:allow MOCK_ONLY_ACCEPTANCE
 (cd "$WORK/p1"; HOME="$WORK/home" PATH="$WORK/bin:$PATH" "$ADPC" pc-start-coordinator opencode --every 1s --json > "$WORK/start1.json")
+[ -f "$WORK/p1/agent-registry.json" ]
+node -e 'const fs=require("fs"),r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(r.version!==1||!r.workspace||!Array.isArray(r.agents)||r.agents.length!==0) process.exit(1);' "$WORK/p1/agent-registry.json"
 # verify-lint:allow MOCK_ONLY_ACCEPTANCE
 (cd "$WORK/p1"; HOME="$WORK/home" PATH="$WORK/bin:$PATH" "$ADPC" watcher start --every 1s --json > "$WORK/duplicate.json")
 # verify-lint:allow MOCK_ONLY_ACCEPTANCE
@@ -62,5 +64,6 @@ grep -q '+08:00' "$WORK/list.json"
 (cd "$WORK/p2"; HOME="$WORK/home" PATH="$WORK/bin:$PATH" "$ADPC" watcher restart --every 1s --force --json > "$WORK/restart2.json")
 # verify-lint:allow MOCK_ONLY_ACCEPTANCE
 (cd "$WORK/p2"; HOME="$WORK/home" PATH="$WORK/bin:$PATH" "$ADPC" watcher stop --force --json > "$WORK/stop2.json")
-cmp "$WORK/p1/agent-registry.json" <(printf '{"version":1,"workspace":"%s","agents":[]}\n' "$WORK/p1"); cmp "$WORK/p2/agent-registry.json" <(printf '{"version":1,"workspace":"%s","agents":[]}\n' "$WORK/p2")
+node -e 'const fs=require("fs"),r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(r.version!==1||!r.workspace||!Array.isArray(r.agents)||r.agents.length!==0) process.exit(1);' "$WORK/p1/agent-registry.json"
+cmp "$WORK/p2/agent-registry.json" <(printf '{"version":1,"workspace":"%s","agents":[]}\n' "$WORK/p2")
 node -e 'for (const f of process.argv.slice(1)) { const x=JSON.parse(require("fs").readFileSync(f)); if(x.ok===false) process.exit(1) }' "$WORK/start1.json" "$WORK/start2.json" "$WORK/list.json" "$WORK/stop1.json" "$WORK/restart2.json" "$WORK/stop2.json"
