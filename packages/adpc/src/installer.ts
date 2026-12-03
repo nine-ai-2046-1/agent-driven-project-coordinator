@@ -23,7 +23,16 @@ export async function install(options: InstallOptions): Promise<{ changed: boole
     const current = await stagePayload(options.payload, stage);
     const payloadRoot = join(paths.versions, `${current.version}-${current.identity.slice(0, 12)}`);
     if (prior?.activeIdentity === current.identity && !options.force) {
-      await verifyActive(paths, prior, current.version);
+      try {
+        await verifyActive(paths, prior, current.version);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT' && await exists(prior.payloadRoot)) {
+          await activateEntrypoint(paths, prior.payloadRoot);
+          await verifyActive(paths, prior, current.version);
+        } else {
+          throw err;
+        }
+      }
       return { changed: false, version: current.version };
     }
     if (await exists(payloadRoot)) await remove(payloadRoot);

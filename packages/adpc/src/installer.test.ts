@@ -50,6 +50,20 @@ test('existing install lock fails closed', async () => {
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('idempotent install self-heals missing bin symlink when payload is intact', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-heal-bin-'));
+  const paths = testPaths(root);
+  try {
+    const payload = await fixturePayload(root, '0.1.0', 'commit-0001');
+    await install({ paths, payload, sourceType: 'source' });
+    await rm(paths.bin);
+    assert.equal((await doctor(paths)).ok, false);
+    const healed = await install({ paths, payload, sourceType: 'source' });
+    assert.equal(healed.changed, false);
+    assert.equal((await doctor(paths)).ok, true);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('checksum corruption preserves active installation', async () => {
   const root = await mkdtemp(join(tmpdir(), 'adpc-corrupt-'));
   const paths = testPaths(root);
