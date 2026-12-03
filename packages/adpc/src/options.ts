@@ -1,5 +1,5 @@
 export interface CliOptions {
-  command: 'help' | 'version' | 'doctor' | 'upgrade' | 'rollback' | 'uninstall' | 'setup' | 'watcher-start' | 'watcher-stop' | 'watcher-status' | 'watcher-restart' | 'watchers-list' | 'pc-start' | 'pc-stop' | 'progress';
+  command: 'help' | 'version' | 'doctor' | 'upgrade' | 'rollback' | 'uninstall' | 'setup' | 'init' | 'watcher-start' | 'watcher-stop' | 'watcher-status' | 'watcher-restart' | 'watchers-list' | 'pc-start' | 'pc-stop' | 'progress';
   json: boolean;
   check: boolean;
   force: boolean;
@@ -8,6 +8,7 @@ export interface CliOptions {
   payload?: string;
   target?: 'opencode' | 'copilot' | 'cursor';
   harness?: 'opencode' | 'copilot' | 'cursor';
+  sessionId?: string;
   agentMonitor?: string;
   interval: string;
   projectId: string;
@@ -35,7 +36,7 @@ export function parseArgs(args: string[]): CliOptions {
   }
   if (command === 'watcher') { const action = args[1]; if (!action || !['start', 'stop', 'status', 'restart'].includes(action)) throw new Error('watcher requires start, stop, status, or restart'); command = `watcher-${action}`; offset = 2; }
   else if (command === 'watchers' && args[1] === 'list') { command = 'watchers-list'; offset = 2; }
-  if (!['version', 'doctor', 'upgrade', 'rollback', 'uninstall', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(command)) throw new Error(`unknown command: ${command}`);
+  if (!['version', 'doctor', 'upgrade', 'rollback', 'uninstall', 'setup', 'init', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(command)) throw new Error(`unknown command: ${command}`);
   const result: CliOptions = { command: command as CliOptions['command'], json: false, check: false, force: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC+8', ...(harness ? { harness } : {}) };
   for (let index = offset; index < args.length; index++) {
     const item = args[index];
@@ -43,6 +44,8 @@ export function parseArgs(args: string[]): CliOptions {
     else if (item === '--check') result.check = true;
     else if (item === '--force') result.force = true;
     else if (item === '--target') { const value = args[++index]; if (value !== 'opencode' && value !== 'copilot' && value !== 'cursor') throw new Error('--target must be opencode, copilot, or cursor'); result.target = value; }
+    else if (item === '--harness') { const value = args[++index]; if (value !== 'opencode' && value !== 'copilot' && value !== 'cursor') throw new Error('--harness must be opencode, copilot, or cursor'); result.harness = value; }
+    else if (item === '--session') { const value = args[++index]; if (!value) throw new Error('--session requires a session ID'); result.sessionId = value; }
     else if (item === '--agent-monitor') { const value = args[++index]; if (!value) throw new Error('--agent-monitor requires a project number or ID'); result.agentMonitor = value; }
     else if (item === '--payload') { const value = args[++index]; if (!value) throw new Error('--payload requires a directory'); result.payload = value; }
     else if (item === '--source') { const value = args[++index]; if (value !== 'release' && value !== 'source') throw new Error('--source must be release or source'); result.sourceType = value; }

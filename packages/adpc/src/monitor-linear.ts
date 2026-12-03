@@ -21,7 +21,15 @@ export async function resolveMonitorProject(raw: string, cwd: string): Promise<A
   const whoami = await run('linear', ['auth', 'whoami', '--json'], cwd);
   if (whoami.code !== 0) throw new Error(`folder-local Linear identity validation failed (${whoami.code})`);
   const reference = input.projectId ?? input.number!.toString();
-  const result = await run('linear', ['project', 'get', reference, '--json'], cwd);
+  let result = await run('linear', ['project', 'get', reference, '--json'], cwd);
+  if (result.code === 4 && input.number !== undefined) {
+    const teamKey = await discoverDefaultTeamKey(cwd);
+    if (teamKey) {
+      const canonicalCandidate = `P-${teamKey}-${input.number}`;
+      const retry = await run('linear', ['project', 'get', canonicalCandidate, '--json'], cwd);
+      if (retry.code === 0) result = retry;
+    }
+  }
   if (result.code !== 0) throw new Error(`Linear monitor project lookup failed (${result.code}): ${redact(result.stderr)}`);
   const project = parseProject(result.stdout);
   const resolvedIdentifier = deriveCanonicalIdentifier(project, input);
@@ -80,6 +88,19 @@ export function parseProject(raw: string): ResolvedProject {
     : [];
   const name = typeof project.name === 'string' && project.name ? project.name : undefined;
   return { id, uuid, ...(identifier ? { identifier } : {}), ...(slugId ? { slugId } : {}), ...(url ? { url } : {}), teams, ...(name ? { name } : {}) };
+}
+
+async function discoverDefaultTeamKey(cwd: string): Promise<string | null> {
+  const res = await run('linear', ['team', 'list', '--json'], cwd);
+  if (res.code !== 0) return 'NIN';
+  try {
+    const parsed = JSON.parse(res.stdout) as { data?: Array<{ key?: unknown }> | { teams?: Array<{ key?: unknown }> } };
+    const list = Array.isArray(parsed.data) ? parsed.data : Array.isArray(parsed.data?.teams) ? parsed.data.teams : [];
+    const keys = list.map((t) => (typeof t?.key === 'string' ? t.key : '')).filter((k) => /^[A-Z]+$/.test(k));
+    if (keys.length === 1) return keys[0]!;
+    if (keys.includes('NIN')) return 'NIN';
+  } catch { /* ignore */ }
+  return 'NIN';
 }
 
 async function requireLocalAuth(cwd: string): Promise<void> {

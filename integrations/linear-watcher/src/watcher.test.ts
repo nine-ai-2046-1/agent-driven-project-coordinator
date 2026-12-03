@@ -142,3 +142,24 @@ require('node:fs').appendFileSync(${JSON.stringify(f.log)}, JSON.stringify(a)+'\
     await assert.rejects(readFile(f.log, 'utf8'), { code: 'ENOENT' });
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });
+
+test('empty agent-registry.json falls back to .project-coordinator/adpc-session.json or defers safely', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(join(f.root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: f.root, agents: [] }));
+    await writeFile(f.state, JSON.stringify({ ...emptyState(), processedComments: { 'NIN-9': 'c1' } }));
+    // Without adpc-session.json: defers safely instead of crashing
+    const deferred = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.equal(deferred.dispatches, 0);
+    assert.equal(deferred.deferred, true);
+
+    // With adpc-session.json: dispatches NEW-ISSUE to coordinator session
+    await mkdir(join(f.root, '.project-coordinator'), { recursive: true });
+    await writeFile(join(f.root, '.project-coordinator', 'adpc-session.json'), JSON.stringify({ sessionId: 'ses_main' }));
+    const dispatched = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.equal(dispatched.dispatches, 1);
+    assert.match(await readFile(f.log, 'utf8'), /NEW-ISSUE P-NIN-22/);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});

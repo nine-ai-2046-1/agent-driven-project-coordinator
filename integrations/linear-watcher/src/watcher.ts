@@ -1,4 +1,4 @@
-import { realpath } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { commentDispatch, dispatchOpenCode, mainSession, nextNewIssueDispatch, queueNewIssues } from './dispatch.js';
 import { getAssignedIssues, getLatestComment, getViewer, validateProjectAuth } from './linear.js';
@@ -63,10 +63,14 @@ export async function poll(options: Options): Promise<PollResult> {
 
   const event = nextNewIssueDispatch(registry, state, options.projectId);
   if (event?.issueId) {
-    const sessionId = mainSessionForIdle(registry, options.projectId);
-    await dispatchOpenCode(sessionId, event, workspaceDir, options.dryRun);
-    removeDispatched(state, options.projectId, event.issueId);
-    dispatches++;
+    const sessionId = await mainSessionForIdle(registry, options.projectId, workspaceDir);
+    if (sessionId) {
+      await dispatchOpenCode(sessionId, event, workspaceDir, options.dryRun);
+      removeDispatched(state, options.projectId, event.issueId);
+      dispatches++;
+    } else {
+      console.error(`linear-watcher: deferring ${event.issueId} — no coordinator/worker session configured in agent-registry.json or .project-coordinator/adpc-session.json`);
+    }
   }
   await atomicWriteJson(options.statePath, state);
   const result: PollResult = { dispatches, queued: state.pendingNewIssues[options.projectId]?.length ?? 0, deferred: (state.pendingNewIssues[options.projectId]?.length ?? 0) > 0 };
@@ -76,12 +80,17 @@ export async function poll(options: Options): Promise<PollResult> {
   return result;
 }
 
-function mainSessionForIdle(registry: Registry, projectId: string): string {
+async function mainSessionForIdle(registry: Registry, projectId: string, workspaceDir: string): Promise<string | null> {
   try { return mainSession(registry, projectId); }
-  catch (error) {
+  catch {
     const nonDeactivated = registry.agents.filter((agent) => agent.projectId === projectId && agent.status !== 'deactivated');
-    if (nonDeactivated.length !== 1) throw error;
-    return nonDeactivated[0]!.sessionId;
+    if (nonDeactivated.length === 1) return nonDeactivated[0]!.sessionId;
+    if (nonDeactivated.length > 1) throw new Error(`expected one active main session for ${projectId}, found ${nonDeactivated.length}`);
+    try {
+      const raw = JSON.parse(await readFile(join(workspaceDir, '.project-coordinator', 'adpc-session.json'), 'utf8')) as { sessionId?: unknown };
+      if (typeof raw.sessionId === 'string' && raw.sessionId.length > 0) return raw.sessionId;
+    } catch { /* fall through */ }
+    return null;
   }
 }
 
