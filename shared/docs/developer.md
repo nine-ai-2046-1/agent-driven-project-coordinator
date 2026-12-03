@@ -87,6 +87,18 @@ The watcher resolves the existing session ID from the registry. `NEW-ISSUE` uses
 
 Worker final reports are capped at 10 lines. Detail goes to Linear comments or repo files. The dispatcher reads only the registry records it needs and never replays a worker transcript into its own context.
 
+## Comment 標準 (Evidence-first)
+
+Every Linear progress or delivery comment MUST follow the 5-part format enforced by `adpc progress`:
+
+1. **做咗咩 (Changed)** — concise summary + changed files
+2. **點解 (Why / Acceptance)** — linked issue/acceptance criterion
+3. **證據 (Evidence)** — exact command, `exit=<code>`, and at least 3 lines of raw proof output (bounded, secrets redacted)
+4. **未解 / 風險 (Risk)** — explicit unresolved risk or `none`
+5. **下一步 (Next)** — one concrete next step
+
+Ping-style comments (`still working`, `done.`, `milestone verified` without command/exit proof) are rejected (`exit 8`). If `linear comment add` fails during posting, `adpc progress` exits with `7` (`LIFECYCLE`) without retrying and removes its temporary body file.
+
 ## Extension points
 
 - Add a TYPE: create `shared/skills/pc-<type>/SKILL.md`, a command wrapper, update `COORDINATOR.md`, and add a Linear sub-issue.
