@@ -1,0 +1,40 @@
+# Spec Delta
+
+## Purpose
+
+Strengthen the existing install-upgrade contract around default immutable resolution, safe staging, package completeness, and explicit error codes.
+
+## ADDED Requirements
+
+### Requirement: Default installation resolves an immutable identity
+The installer SHALL resolve the repository's supported default branch to an immutable commit before it accepts or installs source payload.
+
+#### Scenario: Default source install
+- **WHEN** no source/ref override is supplied
+- **THEN** the installer SHALL resolve and record an immutable commit identity before downloading or packaging
+
+#### Scenario: Resolution failure
+- **WHEN** the default ref cannot be resolved safely
+- **THEN** install SHALL exit non-zero without activating or replacing the current install
+
+### Requirement: Packaging output cannot nest inside its source
+The package command SHALL write to a destination outside the source tree it copies.
+
+#### Scenario: Valid staging destination
+- **WHEN** packaging receives an output directory outside the package `dist` source
+- **THEN** it SHALL produce a complete payload manifest
+
+#### Scenario: Recursive output rejected
+- **WHEN** output resolves to the source tree or one of its descendants
+- **THEN** packaging SHALL fail with a documented non-zero code before copying
+
+### Requirement: Exit codes are contract before tests
+ADPC CLI and installer SHALL follow a published numeric error-code table; tests SHALL assert those codes only after the table is present in specification.
+
+#### Scenario: Contracted failure code
+- **WHEN** a documented failure category occurs
+- **THEN** the command SHALL exit with that category's contracted numeric code and a stable reason code
+
+#### Scenario: Missing contract
+- **WHEN** a test introduces a numeric code not present in the specification
+- **THEN** verification SHALL fail as an undocumented exit-code assertion
