@@ -133,6 +133,7 @@ test('dispatchOpenCode fails closed before opencode run when session does not ex
     await writeFile(join(f.bin, 'opencode'), `#!/usr/bin/env node
 const a = process.argv.slice(2);
 if (a[0] === 'session' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+if (a[0] === 'session' && a[1] === 'export') { console.error('Session not found'); process.exit(1); }
 require('node:fs').appendFileSync(${JSON.stringify(f.log)}, JSON.stringify(a)+'\\n');
 `, { mode: 0o700 });
     await assert.rejects(
@@ -181,5 +182,23 @@ else console.log('{}');`, { mode: 0o700 });
     const res = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
     assert.equal(res.dispatches, 1);
     assert.match(await readFile(f.log, 'utf8'), /FEEDBACK NIN-371/);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('dispatchOpenCode verifies child subagent session via session export when omitted from session list', async () => {
+  const f = await fixture(true);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(join(f.bin, 'opencode'), `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'session' && a[1] === 'list') { console.log(JSON.stringify([{ id: 'ses_main' }])); process.exit(0); }
+if (a[0] === 'session' && a[1] === 'export' && a[2] === 'ses_worker') { console.log(JSON.stringify({ info: { id: 'ses_worker', parentID: 'ses_main', directory: process.cwd() } })); process.exit(0); }
+if (a[0] === 'session' && a[1] === 'export') { console.error('Session not found'); process.exit(1); }
+require('node:fs').appendFileSync(${JSON.stringify(f.log)}, JSON.stringify(a)+'\\n');
+`, { mode: 0o700 });
+    const res = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.equal(res.dispatches, 1);
+    assert.match(await readFile(f.log, 'utf8'), /CHECK-PROGRESS NIN-9/);
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });
