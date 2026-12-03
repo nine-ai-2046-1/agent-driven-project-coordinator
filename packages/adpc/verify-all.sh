@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+set +e
 node "$ROOT/packages/adpc/scripts/verify-lint.mjs" --self-test
+rc_self=$?
+set -e
+[ "$rc_self" -eq 0 ] || { echo "verify-lint self-test crashed ($rc_self)" >&2; exit 8; }
 node "$ROOT/packages/adpc/scripts/verify-lint.mjs"
 npm --prefix "$ROOT/packages/adpc" run check
 npm --prefix "$ROOT/packages/adpc" audit

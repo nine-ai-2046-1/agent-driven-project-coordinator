@@ -87,6 +87,22 @@ The watcher resolves the existing session ID from the registry. `NEW-ISSUE` uses
 
 Worker final reports are capped at 10 lines. Detail goes to Linear comments or repo files. The dispatcher reads only the registry records it needs and never replays a worker transcript into its own context.
 
+## Exit-code contract
+
+All ADPC CLI commands and installers follow this normative error-code table (`openspec/changes/adpc-delivery-hardening/specs/install-upgrade/spec.md`):
+
+| Code | Name | Meaning |
+|---:|---|---|
+| `0` | `SUCCESS` | Success or idempotent no-op |
+| `1` | `GENERAL` | Generic operational or validation failure |
+| `2` | `USAGE` | Invalid CLI usage or arguments |
+| `3` | `UNSUPPORTED` | Unsupported harness capability |
+| `4` | `AUTH` | Missing or invalid authentication |
+| `5` | `PREFLIGHT` | State, ownership, or missing prerequisite failure |
+| `6` | `INTEGRITY` | Integrity, supply-chain, or packaging failure |
+| `7` | `LIFECYCLE` | External process or lifecycle failure |
+| `8` | `EVIDENCE` | Evidence or verification contract failure |
+
 ## Extension points
 
 - Add a TYPE: create `shared/skills/pc-<type>/SKILL.md`, a command wrapper, update `COORDINATOR.md`, and add a Linear sub-issue.
