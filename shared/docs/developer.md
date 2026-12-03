@@ -89,7 +89,7 @@ Worker final reports are capped at 10 lines. Detail goes to Linear comments or r
 
 ## Exit-code contract
 
-All ADPC CLI commands and installers follow this normative error-code table (`openspec/changes/adpc-delivery-hardening/specs/install-upgrade/spec.md`):
+All ADPC CLI commands and installers follow this normative error-code table (normative OpenSpec table is added in PR #6 `openspec/changes/adpc-delivery-hardening/specs/install-upgrade/spec.md`; merge PR #6 before PR #9):
 
 | Code | Name | Meaning |
 |---:|---|---|
