@@ -54,7 +54,8 @@ export async function poll(options: Options): Promise<PollResult> {
     const comment = await getLatestComment(projectDir, issue.identifier);
     const event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier]);
     if (!event || !comment) continue;
-    const controlSession = registry.agents.find((agent) => agent.projectId === options.projectId && agent.issueIds.includes(issue.identifier) && agent.status !== 'deactivated')?.sessionId;
+    const controlSession = registry.agents.find((agent) => agent.projectId === options.projectId && agent.issueIds.includes(issue.identifier) && agent.status !== 'deactivated')?.sessionId
+      ?? await mainSessionForIdle(registry, options.projectId, workspaceDir);
     if (!controlSession) throw new Error(`no worker session is assigned to ${issue.identifier}`);
     await dispatchOpenCode(controlSession, event, workspaceDir, options.dryRun);
     state.processedComments[issue.identifier] = comment.id;

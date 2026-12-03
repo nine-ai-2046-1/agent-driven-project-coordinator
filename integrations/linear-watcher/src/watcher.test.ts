@@ -163,3 +163,23 @@ test('empty agent-registry.json falls back to .project-coordinator/adpc-session.
     assert.match(await readFile(f.log, 'utf8'), /NEW-ISSUE P-NIN-22/);
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });
+
+test('real linear comment list string author + authorId shape dispatches FEEDBACK via adpc-session fallback', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(join(f.root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: f.root, agents: [] }));
+    await mkdir(join(f.root, '.project-coordinator'), { recursive: true });
+    await writeFile(join(f.root, '.project-coordinator', 'adpc-session.json'), JSON.stringify({ sessionId: 'ses_main' }));
+    await writeFile(join(f.bin, 'linear'), `#!/usr/bin/env node
+const a=process.argv.slice(2);
+if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
+else if(a[0]==='issue') console.log(JSON.stringify({issues:a.includes('Backlog')?[]:[{id:'NIN-371',uuid:'u371',identifier:'NIN-371',title:'t',createdAt:'2026-01-01T00:00:00Z',status:'InProgress',statusType:'started',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:false}}));
+else if(a[0]==='comment') console.log(JSON.stringify({ok:true,data:[{id:'c_real_1',author:'Raymond同學',authorId:'6d2d2449-bf54-4c72-a1ff-ca3598de1155',body:'accepted the result',createdAt:'2026-12-03T09:26:18.640Z'}]}));
+else console.log('{}');`, { mode: 0o700 });
+    const res = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.equal(res.dispatches, 1);
+    assert.match(await readFile(f.log, 'utf8'), /FEEDBACK NIN-371/);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});

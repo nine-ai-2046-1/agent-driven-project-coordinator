@@ -66,12 +66,21 @@ export function parseComments(value: unknown): LinearComment[] {
   const root = record(value, 'comment response');
   return array(root['comments'] ?? root['data'], 'comments').map((entry, index) => {
     const item = record(entry, `comments[${index}]`);
-    const author = record(item['author'], `comments[${index}].author`);
+    let authorId: string;
+    let authorName: string | undefined;
+    if (typeof item['author'] === 'string') {
+      authorName = item['author'];
+      authorId = text(item['authorId'] ?? item['author'], `comments[${index}].authorId`);
+    } else {
+      const author = record(item['author'], `comments[${index}].author`);
+      authorId = text(author['id'], `comments[${index}].author.id`);
+      authorName = optionalText(author['name'], `comments[${index}].author.name`);
+    }
     return {
       id: text(item['id'], `comments[${index}].id`),
       body: text(item['body'] ?? '', `comments[${index}].body`),
       createdAt: timestamp(item['createdAt'], `comments[${index}].createdAt`),
-      author: { id: text(author['id'], `comments[${index}].author.id`), ...((optionalText(author['name'], `comments[${index}].author.name`)) === undefined ? {} : { name: optionalText(author['name'], `comments[${index}].author.name`) as string }) }
+      author: { id: authorId, ...(authorName === undefined ? {} : { name: authorName }) }
     };
   });
 }
