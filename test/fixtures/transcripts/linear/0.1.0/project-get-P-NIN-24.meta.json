@@ -5,6 +5,9 @@
   "command": "linear project get P-NIN-24 --json",
   "expectedExitCode": 0,
   "containsSecrets": false,
+  "fixtureKind": "trimmed-contract-subset",
+  "retainedFields": ["id", "name", "slugId", "summary", "status", "statusType", "priority", "priorityName", "lead", "leadId", "teams", "url"],
+  "driftScope": "retainedFields only",
   "capturedFrom": "NIN-336 / NIN-340 real Linear CLI output",
   "capturedAt": "2026-12-03T00:00:00.000Z"
 }
