@@ -7,7 +7,7 @@
     "adpc": "dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "rm -rf dist && tsc -p tsconfig.json",
     "test": "node --test dist/**/*.test.js",
     "check": "npm run build && npm test"
   },
