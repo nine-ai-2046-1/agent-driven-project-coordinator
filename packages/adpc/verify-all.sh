@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+node "$ROOT/packages/adpc/scripts/verify-lint.mjs" --self-test
+node "$ROOT/packages/adpc/scripts/verify-lint.mjs"
 npm --prefix "$ROOT/packages/adpc" run check
 npm --prefix "$ROOT/packages/adpc" audit
 npm --prefix "$ROOT/integrations/linear-watcher" run check
