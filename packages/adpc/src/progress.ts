@@ -41,7 +41,9 @@ function redactSecrets(text: string): string {
   return text.replace(/(token|secret|password|authorization|api_key)\s*[:=]\s*[^\s"']+/gi, '$1=<redacted>');
 }
 
-export async function readAndValidateEvidence(evidenceFile: string): Promise<string> {
+const TRIVIAL_LINES = new Set(['ok', 'all good', 'good', 'done', 'done.', 'pass', 'passed', 'working', 'still working', 'ping', 'lgtm', 'tested and working']);
+
+export async function readAndValidateEvidence(evidenceFile: string, summary?: string): Promise<string> {
   const info = await lstat(evidenceFile).catch(() => null);
   if (!info || !info.isFile() || info.isSymbolicLink()) {
     throw evidenceError(`evidence file is missing or not a regular file: ${evidenceFile}`);
@@ -56,6 +58,25 @@ export async function readAndValidateEvidence(evidenceFile: string): Promise<str
   }
   if (lines.length < 3) {
     throw evidenceError('evidence file must contain at least 3 non-empty lines (command, exit=<code>, output)');
+  }
+  const substantive = lines.filter((l) => {
+    const t = l.trim();
+    if (/^exit=\d+$/.test(t) || t.startsWith('#')) return false;
+    return !TRIVIAL_LINES.has(t.toLowerCase());
+  });
+  if (substantive.length === 0) {
+    throw evidenceError('evidence file contains only trivial/placeholder lines; include real command and output');
+  }
+  if (summary) {
+    const keywords = summary.toLowerCase().split(/[^a-z0-9_-]+/).filter((w) => w.length >= 4);
+    const joined = substantive.join('\n').toLowerCase();
+    if (keywords.length > 0 && !keywords.some((k) => joined.includes(k))) {
+      // Allow command/test output lines that match standard CLI/test output even if summary uses different words,
+      // as long as there is a real command/output indicator ($, npm, node, adpc, pass, fail, tests, ok)
+      if (!/(\$|npm|node|adpc|linear|tests|pass|fail|exit|error|ok\s+\d+)/i.test(joined)) {
+        throw evidenceError('evidence output lacks concrete command/test proof related to summary');
+      }
+    }
   }
   const bounded = lines.slice(0, 20).join('\n').slice(0, 2000);
   return redactSecrets(bounded);
@@ -110,7 +131,7 @@ export async function runProgress(input: ProgressInput): Promise<{ ok: true; iss
   const risk = requireField(input.risk, 'risk');
   const next = requireField(input.next, 'next');
 
-  const evidence = await readAndValidateEvidence(evidenceFile);
+  const evidence = await readAndValidateEvidence(evidenceFile, summary);
   const body = formatProgressComment({ issue, phase, summary, files, reason, evidence, risk, next });
 
   if (input.dryRun) {
@@ -123,7 +144,7 @@ export async function runProgress(input: ProgressInput): Promise<{ ok: true; iss
   try {
     await writeFile(bodyPath, body, { mode: 0o600 });
     const res = await new Promise<{ code: number; stderr: string }>((resolve, reject) => {
-      const child = spawn('linear', ['comment', 'add', issue, '--body-file', bodyPath], {
+      const child = spawn('linear', ['comment', 'add', '--issue', issue, '--body-file', bodyPath], {
         cwd,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
