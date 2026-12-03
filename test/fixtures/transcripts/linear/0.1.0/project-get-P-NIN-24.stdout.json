@@ -1,0 +1,19 @@
+{
+  "ok": true,
+  "data": {
+    "id": "c4edb311-f863-4ac9-a1d6-09af2cd916f1",
+    "name": "[Internal use] Agent Status",
+    "slugId": "8e55f790152f",
+    "summary": "",
+    "status": "In Progress",
+    "statusType": "started",
+    "priority": 0,
+    "priorityName": "No priority",
+    "lead": null,
+    "leadId": null,
+    "teams": [
+      "NIN"
+    ],
+    "url": "https://linear.app/nineai/project/internal-use-agent-status-8e55f790152f"
+  }
+}

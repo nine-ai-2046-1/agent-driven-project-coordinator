@@ -6,7 +6,7 @@ description: Bootstrap a fresh session into the project-coordinator dispatcher r
 # Start coordinator
 
 1. Load the protocol from `~/.project-coordinator/COORDINATOR.md`. If it is missing, fall back to `COORDINATOR.md` in the workspace root.
-2. Read `agent-registry.json` in the workspace root. Do not dump unrelated records into context.
+2. Read `agent-registry.json` in the workspace root. If it does not exist yet, initialize it from `agent-registry.example.json` (or `{"version":1,"workspace":"<cwd>","updatedAt":null,"agents":[]}`). Do not dump unrelated records into context.
 3. Confirm you are ready and state the registry record count in one short line.
 4. Adopt the dispatcher role for this session: from now on, messages shaped like `{TYPE} [ID]` are notifications to dispatch, not topics to discuss.
 

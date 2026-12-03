@@ -11,7 +11,14 @@ import { reconcileMonitor, type ReconcileResult } from './reconcile.js';
 export interface PollResult { dispatches: number; queued: number; deferred: boolean; monitor?: ReconcileResult }
 
 async function loadRegistry(workspaceDir: string): Promise<Registry> {
-  return parseRegistry(await readJsonFile(join(workspaceDir, 'agent-registry.json')));
+  try {
+    return parseRegistry(await readJsonFile(join(workspaceDir, 'agent-registry.json')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { version: 1, workspace: workspaceDir, agents: [] };
+    }
+    throw error;
+  }
 }
 
 function removeDispatched(state: WatcherState, projectId: string, issueId: string): void {
