@@ -52,12 +52,19 @@ export async function dispatchOpenCode(sessionId: string, dispatch: Dispatch, wo
   let entries: unknown;
   try { entries = JSON.parse(rawSessions); } catch { throw new Error('opencode session list returned invalid JSON'); }
   const canonical = await realpath(workspaceDir);
-  const exists = Array.isArray(entries) && entries.some((entry) => {
-    if (!entry || typeof entry !== 'object') return false;
-    const rec = entry as Record<string, unknown>;
-    if (rec['id'] !== sessionId) return false;
-    return rec['directory'] === undefined || rec['directory'] === canonical;
-  });
+  let exists = false;
+  if (Array.isArray(entries)) {
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      if (rec['id'] !== sessionId) continue;
+      if (rec['directory'] === undefined) { exists = true; break; }
+      if (typeof rec['directory'] === 'string') {
+        const entryDir = await realpath(rec['directory']).catch(() => rec['directory'] as string);
+        if (entryDir === canonical) { exists = true; break; }
+      }
+    }
+  }
   if (!exists) throw new Error(`OpenCode session ${sessionId} does not exist in ${canonical}; refusing to auto-create`);
   await checked('opencode', ['run', '--session', sessionId, dispatch.message], workspaceDir, 'opencode dispatch');
 }

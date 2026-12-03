@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { lstat } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicJson, readJson } from './fs.js';
 import type { AdpcPaths } from './paths.js';
@@ -63,7 +63,21 @@ async function resumeOpenCode(options: CoordinatorOptions, sessionId: string, pr
   if (sessions.code !== 0) throw new Error(`opencode session discovery failed (${sessions.code}): ${redact(sessions.stderr)}`);
   let entries: unknown;
   try { entries = JSON.parse(sessions.stdout); } catch { throw new Error('opencode session list returned invalid JSON'); }
-  if (!Array.isArray(entries) || !entries.some((entry) => entry && typeof entry === 'object' && (entry as Record<string, unknown>).id === sessionId && (entry as Record<string, unknown>).directory === cwd)) throw new Error(`OpenCode session ${sessionId} is not discoverable in this project`);
+  let matchFound = false;
+  if (Array.isArray(entries)) {
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      if (rec.id !== sessionId || typeof rec.directory !== 'string') continue;
+      const entryDir = await realpath(rec.directory).catch(() => rec.directory as string);
+      if (entryDir === cwd) { matchFound = true; break; }
+    }
+  }
+  if (!matchFound) {
+    const err = new Error(`OpenCode session ${sessionId} is not discoverable in this project`) as Error & { code: number };
+    err.code = 5;
+    throw err;
+  }
   const resumed = await run(executable, ['run', '--session', sessionId, prompt], cwd);
   if (resumed.code !== 0) throw new Error(`OpenCode ${prompt} failed (${resumed.code}): ${redact(resumed.stderr)}`);
 }
