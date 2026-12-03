@@ -133,6 +133,7 @@ test('dispatchOpenCode fails closed before opencode run when session does not ex
     await writeFile(join(f.bin, 'opencode'), `#!/usr/bin/env node
 const a = process.argv.slice(2);
 if (a[0] === 'session' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+if (a[0] === 'session' && a[1] === 'export') { console.error('Session not found'); process.exit(1); }
 require('node:fs').appendFileSync(${JSON.stringify(f.log)}, JSON.stringify(a)+'\\n');
 `, { mode: 0o700 });
     await assert.rejects(
@@ -140,5 +141,64 @@ require('node:fs').appendFileSync(${JSON.stringify(f.log)}, JSON.stringify(a)+'\
       /does not exist.*refusing to auto-create/
     );
     await assert.rejects(readFile(f.log, 'utf8'), { code: 'ENOENT' });
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('empty agent-registry.json falls back to .project-coordinator/adpc-session.json or defers safely', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(join(f.root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: f.root, agents: [] }));
+    await writeFile(f.state, JSON.stringify({ ...emptyState(), processedComments: { 'NIN-9': 'c1' } }));
+    // Without adpc-session.json: defers safely instead of crashing
+    const deferred = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.equal(deferred.dispatches, 0);
+    assert.equal(deferred.deferred, true);
+
+    // With adpc-session.json: dispatches NEW-ISSUE to coordinator session
+    await mkdir(join(f.root, '.project-coordinator'), { recursive: true });
+    await writeFile(join(f.root, '.project-coordinator', 'adpc-session.json'), JSON.stringify({ sessionId: 'ses_main' }));
+    const dispatched = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.equal(dispatched.dispatches, 1);
+    assert.match(await readFile(f.log, 'utf8'), /NEW-ISSUE P-NIN-22/);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('real linear comment list string author + authorId shape dispatches FEEDBACK via adpc-session fallback', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(join(f.root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: f.root, agents: [] }));
+    await mkdir(join(f.root, '.project-coordinator'), { recursive: true });
+    await writeFile(join(f.root, '.project-coordinator', 'adpc-session.json'), JSON.stringify({ sessionId: 'ses_main' }));
+    await writeFile(join(f.bin, 'linear'), `#!/usr/bin/env node
+const a=process.argv.slice(2);
+if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
+else if(a[0]==='issue') console.log(JSON.stringify({issues:a.includes('Backlog')?[]:[{id:'NIN-371',uuid:'u371',identifier:'NIN-371',title:'t',createdAt:'2026-01-01T00:00:00Z',status:'InProgress',statusType:'started',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:false}}));
+else if(a[0]==='comment') console.log(JSON.stringify({ok:true,data:[{id:'c_real_1',author:'Raymond同學',authorId:'6d2d2449-bf54-4c72-a1ff-ca3598de1155',body:'accepted the result',createdAt:'2026-12-03T09:26:18.640Z'}]}));
+else console.log('{}');`, { mode: 0o700 });
+    const res = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.equal(res.dispatches, 1);
+    assert.match(await readFile(f.log, 'utf8'), /FEEDBACK NIN-371/);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('dispatchOpenCode verifies child subagent session via session export when omitted from session list', async () => {
+  const f = await fixture(true);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(join(f.bin, 'opencode'), `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'session' && a[1] === 'list') { console.log(JSON.stringify([{ id: 'ses_main' }])); process.exit(0); }
+if (a[0] === 'session' && a[1] === 'export' && a[2] === 'ses_worker') { console.log(JSON.stringify({ info: { id: 'ses_worker', parentID: 'ses_main', directory: process.cwd() } })); process.exit(0); }
+if (a[0] === 'session' && a[1] === 'export') { console.error('Session not found'); process.exit(1); }
+require('node:fs').appendFileSync(${JSON.stringify(f.log)}, JSON.stringify(a)+'\\n');
+`, { mode: 0o700 });
+    const res = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.equal(res.dispatches, 1);
+    assert.match(await readFile(f.log, 'utf8'), /CHECK-PROGRESS NIN-9/);
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });

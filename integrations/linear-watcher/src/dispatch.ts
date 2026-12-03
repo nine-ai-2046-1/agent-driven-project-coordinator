@@ -65,6 +65,20 @@ export async function dispatchOpenCode(sessionId: string, dispatch: Dispatch, wo
       }
     }
   }
+  if (!exists) {
+    try {
+      const exported = await checked('opencode', ['session', 'export', sessionId], workspaceDir, 'opencode session export');
+      const data = JSON.parse(exported) as { info?: { id?: unknown; directory?: unknown } };
+      if (data?.info?.id === sessionId) {
+        if (typeof data.info.directory !== 'string') {
+          exists = true;
+        } else {
+          const entryDir = await realpath(data.info.directory).catch(() => data.info!.directory as string);
+          if (entryDir === canonical) exists = true;
+        }
+      }
+    } catch { /* session export failed -> does not exist */ }
+  }
   if (!exists) throw new Error(`OpenCode session ${sessionId} does not exist in ${canonical}; refusing to auto-create`);
   await checked('opencode', ['run', '--session', sessionId, dispatch.message], workspaceDir, 'opencode dispatch');
 }
