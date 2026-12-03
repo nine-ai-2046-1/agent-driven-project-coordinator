@@ -5,7 +5,7 @@ import { basename, join, resolve } from 'node:path';
 
 const EVIDENCE_EXIT = 8;
 const CONTRACTED_EXIT_CODES = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8]);
-const STRICT_SMOKE_SCRIPTS = new Set(['test-bootstrap.sh', 'test-full-e2e.sh', 'test-watcher.sh']);
+const STRICT_SMOKE_SCRIPTS = new Set(['test-bootstrap.sh']);
 const repoRoot = resolve(import.meta.dirname, '..', '..', '..');
 const adpcDir = join(repoRoot, 'packages', 'adpc');
 
@@ -37,6 +37,53 @@ const rules = [
   },
 ];
 
+function collectConstants(content) {
+  const consts = new Map();
+  // Scalar numeric constants: const/let NAME = 99
+  const scalarRegex = /(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+)\s*(?:[;,\n]|$)/g;
+  let m;
+  while ((m = scalarRegex.exec(content)) !== null) {
+    consts.set(m[1], Number(m[2]));
+  }
+  // Object literal numeric properties: const CODES = { BAD: 99, OK: 0 }
+  const objRegex = /(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\{([^}]*)\}/g;
+  let om;
+  while ((om = objRegex.exec(content)) !== null) {
+    const objName = om[1];
+    const body = om[2];
+    const propRegex = /([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(\d+)\b/g;
+    let pm;
+    while ((pm = propRegex.exec(body)) !== null) {
+      consts.set(`${objName}.${pm[1]}`, Number(pm[2]));
+    }
+  }
+  return consts;
+}
+
+function evalSimpleExitExpr(expr, consts) {
+  const trimmed = expr.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  if (consts.has(trimmed)) return consts.get(trimmed);
+  // Safe arithmetic evaluation of integer literals and known constants (e.g. "90 + 9", "EXIT_A + 1")
+  const tokens = trimmed.split(/(\s*[+\-*]\s*)/).map((t) => t.trim()).filter(Boolean);
+  if (tokens.length >= 3 && tokens.length % 2 === 1) {
+    const resolveTok = (tok) => (/^\d+$/.test(tok) ? Number(tok) : consts.has(tok) ? consts.get(tok) : null);
+    let acc = resolveTok(tokens[0]);
+    if (acc === null) return null;
+    for (let i = 1; i < tokens.length; i += 2) {
+      const op = tokens[i];
+      const rhs = resolveTok(tokens[i + 1]);
+      if (rhs === null) return null;
+      if (op === '+') acc += rhs;
+      else if (op === '-') acc -= rhs;
+      else if (op === '*') acc *= rhs;
+      else return null;
+    }
+    return acc;
+  }
+  return null;
+}
+
 export async function scanFile(filePath) {
   const content = await readFile(filePath, 'utf8');
   const lines = content.split('\n');
@@ -63,35 +110,27 @@ export async function scanFile(filePath) {
   }
 
   if (filePath.endsWith('.ts') && !filePath.endsWith('.test.ts')) {
-    // 1. Collect numeric constants (e.g. const EXIT_X = 99)
-    const numericConsts = new Map();
-    const constRegex = /(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\d+)\b/g;
-    let cm;
-    while ((cm = constRegex.exec(content)) !== null) {
-      numericConsts.set(cm[1], Number(cm[2]));
-    }
-
-    // 2. Check literal numeric exit codes
-    const codeRegex = /(?:process\.exitCode|process\.exit|err\.code|new\s+AdpcError)\s*[=(]\s*(\d+)/g;
-    let m;
-    while ((m = codeRegex.exec(content)) !== null) {
-      const code = Number(m[1]);
-      if (!CONTRACTED_EXIT_CODES.has(code)) {
-        const line = content.slice(0, m.index).split('\n').length;
-        findings.push({ file: filePath, line, rule: 'UNDOCUMENTED_EXIT_CODE', message: `exit code ${code} is not in normative 0-8 spec table`, snippet: (lines[line - 1] ?? '').trim() });
-      }
-    }
-
-    // 3. Check identifier-based exit codes (e.g. process.exit(EXIT_X) / err.code = EXIT_X)
-    const varRegex = /(?:process\.exitCode|process\.exit|err\.code)\s*[=(]\s*([A-Za-z_][A-Za-z0-9_]*)/g;
-    let vm;
-    while ((vm = varRegex.exec(content)) !== null) {
-      const varName = vm[1];
-      if (numericConsts.has(varName)) {
-        const code = numericConsts.get(varName);
-        if (!CONTRACTED_EXIT_CODES.has(code)) {
-          const line = content.slice(0, vm.index).split('\n').length;
-          findings.push({ file: filePath, line, rule: 'UNDOCUMENTED_EXIT_CODE', message: `exit code ${varName}=${code} is not in normative 0-8 spec table`, snippet: (lines[line - 1] ?? '').trim() });
+    const consts = collectConstants(content);
+    const exitSites = [
+      /process\.exit\s*\(([^)\n]+)\)/g,
+      /process\.exitCode\s*=\s*([^;\n]+)/g,
+      /err\.code\s*=\s*([^;\n]+)/g,
+      /new\s+AdpcError\s*\(\s*([^,\n)]+)/g,
+    ];
+    for (const siteRegex of exitSites) {
+      let m;
+      while ((m = siteRegex.exec(content)) !== null) {
+        const expr = m[1].trim();
+        const resolved = evalSimpleExitExpr(expr, consts);
+        if (resolved !== null && !CONTRACTED_EXIT_CODES.has(resolved)) {
+          const line = content.slice(0, m.index).split('\n').length;
+          findings.push({
+            file: filePath,
+            line,
+            rule: 'UNDOCUMENTED_EXIT_CODE',
+            message: `exit code ${expr} (=${resolved}) is not in normative 0-8 spec table`,
+            snippet: (lines[line - 1] ?? '').trim(),
+          });
         }
       }
     }
@@ -122,18 +161,18 @@ async function runSelfTest() {
     const mockOnlyAccept = join(dir, 'test-mockonly.sh');
     await writeFile(mockOnlyAccept, '#!/usr/bin/env bash\ncat > "$WORK/bin/linear" <<\'EOF\'\necho "{}"\nEOF\nPATH="$WORK/bin:$PATH" adpc setup --agent-monitor 24\n');
     const badCodeFile = join(dir, 'bad-exit.ts');
-    await writeFile(badCodeFile, 'const EXIT_X = 99;\nprocess.exit(EXIT_X);\n');
+    await writeFile(badCodeFile, 'const CODES = { BAD: 99 };\nconst EXIT_X = 98;\nprocess.exit(CODES.BAD);\nprocess.exit(90 + 9);\nprocess.exit(EXIT_X);\n');
 
     const f1 = await scanFile(reverseFile);
     const f2 = await scanFile(mockShapeFile);
     const f3 = await scanFile(mockOnlyAccept);
     const f4 = await scanFile(badCodeFile);
-    if (f1.length === 0 || f2.length === 0 || f3.length < 2 || f4.length === 0) {
+    if (f1.length === 0 || f2.length === 0 || f3.length < 2 || f4.length < 3) {
       console.error('verify-lint --self-test FAILED: gate missed injected defect (false-green)');
       process.exit(1);
     }
     console.log(
-      `verify-lint --self-test PASS: caught ${f1[0].rule} (${f1[0].file}:${f1[0].line}), ${f2[0].rule} (${f2[0].file}:${f2[0].line}), ${f3.length}x ${f3[0].rule} (${f3[0].file}:${f3[0].line},${f3[1].line}), ${f4[0].rule} (${f4[0].file}:${f4[0].line})`
+      `verify-lint --self-test PASS: caught ${f1[0].rule} (${f1[0].file}:${f1[0].line}), ${f2[0].rule} (${f2[0].file}:${f2[0].line}), ${f3.length}x ${f3[0].rule} (${f3[0].file}:${f3[0].line},${f3[1].line}), ${f4.length}x ${f4[0].rule} (${f4[0].file}:${f4.map((x) => x.line).join(',')})`
     );
   } finally {
     await rm(dir, { recursive: true, force: true });

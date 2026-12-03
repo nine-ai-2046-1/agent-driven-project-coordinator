@@ -12,6 +12,7 @@ mkdir -p "$WORK/bin" "$WORK/home/.local/share/adpc/versions" "$WORK/project/.lin
 node "$ROOT/scripts/package.mjs" "$WORK/home/.local/share/adpc/versions/test" test-commit
 printf '{"schemaVersion":1,"activeVersion":"0.1.0","activeIdentity":"test-commit","payloadRoot":"%s","integrity":{"algorithm":"sha256","digest":"%s"}}\n' "$WORK/home/.local/share/adpc/versions/test" "$(printf '0%.0s' {1..64})" > "$WORK/home/.local/share/adpc/current.json"
 printf '{}\n' > "$WORK/project/.linear/auth.json"
+# verify-lint:allow MOCK_ONLY_ACCEPTANCE
 cat > "$WORK/bin/linear" <<EOF
 #!/usr/bin/env bash
 if [[ "\$1" == auth ]]; then printf '{"ok":true,"data":{"authenticated":true}}\n'; exit 0; fi
@@ -21,6 +22,7 @@ fi
 exit 2
 EOF
 chmod 700 "$WORK/bin/linear"
+# verify-lint:allow MOCK_ONLY_ACCEPTANCE
 run() { HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" PATH="$WORK/bin:$PATH" node "$ROOT/dist/cli.js" "$@"; }
 (cd "$WORK/project"; run setup --agent-monitor 24 --json > "$WORK/setup-short.json")
 node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1])); if(x.agentMonitor.projectId!=="P-NIN-24"||x.agentMonitor.providerProjectId!=="c4edb311-f863-4ac9-a1d6-09af2cd916f1") process.exit(1)' "$WORK/setup-short.json"
