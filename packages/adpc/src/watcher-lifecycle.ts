@@ -36,6 +36,8 @@ export async function startWatcher(options: WatcherStartOptions): Promise<{ chan
     const childPath = join(payload, 'dist', 'watcher-child.js');
     await requireRegular(childPath); await requireRegular(enginePath);
     await ensurePrivateDir(paths.logDir);
+    await rm(paths.ownerPath, { force: true });
+    await rm(paths.manifestPath, { force: true });
     const log = await open(paths.logPath, 'a', 0o600);
     const placeholder: WatcherManifest = { schemaVersion: 1, projectKey: paths.projectKey, canonicalCwd: paths.canonicalCwd, pid: 0, processStartToken: randomBytes(32).toString('hex'), executablePath: childPath, adpcVersion: options.version, intervalMs: options.intervalMs, startedAt: now(), status: 'starting', heartbeatAt: now(), endedAt: null, logPath: paths.logPath, enginePath, lastError: null };
     const child = spawn(process.execPath, [childPath, '--owner', paths.ownerPath, '--manifest', paths.manifestPath, '--engine', enginePath, '--cwd', paths.canonicalCwd, '--state', paths.statePath, '--lock', paths.pollLockPath, '--monitor-config', options.monitorConfig ?? monitorConfigPath(), '--interval', formatInterval(options.intervalMs), '--project-id', options.projectId], { cwd: paths.canonicalCwd, detached: true, shell: false, stdio: ['ignore', log.fd, log.fd] });
