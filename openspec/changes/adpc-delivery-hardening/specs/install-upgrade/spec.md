@@ -14,8 +14,12 @@ The installer SHALL resolve the repository's supported default branch to an immu
 - **THEN** the installer SHALL resolve and record an immutable commit identity before downloading or packaging
 
 #### Scenario: Resolution failure
-- **WHEN** the default ref cannot be resolved safely
-- **THEN** install SHALL exit non-zero without activating or replacing the current install
+- **WHEN** the default ref (`ADPC_REF=main`) or an explicit ref cannot be resolved/fetched safely (e.g. unauthenticated remote private repo)
+- **THEN** install SHALL exit with contracted code `6` (`INTEGRITY`) without activating or replacing the current install
+
+#### Scenario: Explicit local immutable ref
+- **WHEN** `ADPC_REF=<40-hex sha>` matches the local checkout `HEAD` (including detached git worktrees)
+- **THEN** install SHALL stage from the local checkout and exit with `0` (`SUCCESS`)
 
 ### Requirement: Packaging output cannot nest inside its source
 The package command SHALL write to a destination outside the source tree it copies.

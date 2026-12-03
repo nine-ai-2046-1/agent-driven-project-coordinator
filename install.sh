@@ -45,9 +45,11 @@ fi
 
 IS_LOCAL_GIT=0
 LOCAL_HEAD=""
+LOCAL_ROOT=""
 if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/packages/adpc/package.json" ] && command -v git >/dev/null 2>&1 && git -C "$SCRIPT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
   IS_LOCAL_GIT=1
   LOCAL_HEAD="$(git -C "$SCRIPT_DIR" rev-parse --verify HEAD 2>/dev/null || true)"
+  LOCAL_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
 fi
 
 base_tmp="${TMPDIR:-${HOME_DIR}/.cache}"
@@ -132,10 +134,10 @@ elif [ -n "$SOURCE_URL" ]; then
   build_and_package "$stage/source" "$stage/payload" "$REF"
   source_payload="$stage/payload"
   source_type="source"
-elif [ "$IS_LOCAL_GIT" = 1 ] && [ -n "$LOCAL_HEAD" ] && { [ -z "${ADPC_REF:-}" ] || [ "$REF_INPUT" = "main" ] || [ "$REF_INPUT" = "$LOCAL_HEAD" ]; }; then
+elif [ "$IS_LOCAL_GIT" = 1 ] && [ -n "$LOCAL_HEAD" ] && [ -n "$LOCAL_ROOT" ] && { [ -z "${ADPC_REF:-}" ] || [ "$REF_INPUT" = "main" ] || [ "$REF_INPUT" = "$LOCAL_HEAD" ]; }; then
   REF="$LOCAL_HEAD"
   mkdir -p "$stage/source"
-  tar -C "$SCRIPT_DIR" --exclude='.git' --exclude='node_modules' --exclude='projects' --exclude='.project-coordinator' -cf - . | tar -C "$stage/source" -xf -
+  tar -C "$LOCAL_ROOT" --exclude='.git' --exclude='node_modules' --exclude='projects' --exclude='.project-coordinator' -cf - . | tar -C "$stage/source" -xf -
   build_and_package "$stage/source" "$stage/payload" "$REF"
   source_payload="$stage/payload"
   source_type="source"

@@ -15,10 +15,12 @@ trap cleanup EXIT
 HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse --verify HEAD)"
 
 # 1. Default local-checkout install with NO ADPC_* environment overrides
+echo "[1/6] default clean-HOME install"
 mkdir -p "$WORK/home-default"
-HOME="$WORK/home-default" bash "$REPO_ROOT/install.sh" >/dev/null
+HOME="$WORK/home-default" bash "$REPO_ROOT/install.sh"
 [ -L "$WORK/home-default/.local/bin/adpc" ]
 ver="$(HOME="$WORK/home-default" "$WORK/home-default/.local/bin/adpc" version)"
+echo "adpc version=$ver"
 [ -n "$ver" ]
 HOME="$WORK/home-default" "$WORK/home-default/.local/bin/adpc" doctor --json | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'
 HOME="$WORK/home-default" "$WORK/home-default/.local/bin/adpc" setup --check --json | grep -Eq '"check"[[:space:]]*:[[:space:]]*true'
@@ -26,11 +28,13 @@ payload_root="$(node -e 'const x=JSON.parse(require("fs").readFileSync(process.a
 [ -f "$payload_root/integrations/linear-watcher/dist/cli.js" ]
 
 # 2. Explicit ADPC_REF=<HEAD_SHA> inside local checkout
+echo "[2/6] explicit ADPC_REF=$HEAD_SHA"
 mkdir -p "$WORK/home-ref"
 HOME="$WORK/home-ref" ADPC_REF="$HEAD_SHA" bash "$REPO_ROOT/install.sh" >/dev/null
 HOME="$WORK/home-ref" "$WORK/home-ref/.local/bin/adpc" doctor --json | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'
 
-# 3. Git worktree install (.git is a file, not a directory)
+# 3. Detached git worktree install (.git is a file, not a directory)
+echo "[3/6] detached git worktree install"
 WT_DIR="$WORK/wt"
 git -C "$REPO_ROOT" worktree add --detach "$WT_DIR" HEAD >/dev/null 2>&1
 mkdir -p "$WORK/home-wt"
@@ -38,6 +42,7 @@ HOME="$WORK/home-wt" bash "$WT_DIR/install.sh" >/dev/null
 HOME="$WORK/home-wt" "$WORK/home-wt/.local/bin/adpc" doctor --json | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'
 
 # 4. Release archive install, upgrade, uninstall (preserving workspace state), and checksum failure
+echo "[4/6] release archive, upgrade, checksum fail, uninstall"
 npm --prefix "$ROOT" ci --no-audit --no-fund >/dev/null 2>&1 || true
 npm --prefix "$ROOT" run build >/dev/null
 npm --prefix "$REPO_ROOT/integrations/linear-watcher" ci --no-audit --no-fund >/dev/null 2>&1 || true
@@ -75,6 +80,7 @@ HOME="$WORK/home" "$WORK/home/.local/bin/adpc" doctor --json | grep -Eq '"ok"[[:
 [ -f "$WORK/ws/agent-registry.json" ]
 
 # 5. Falsification: reject recursive output inside source dist even via /tmp symlink (must exit 6)
+echo "[5/6] falsification: /tmp symlink recursive dist output"
 ln -sfn "$ROOT" "$WORK/root-symlink"
 set +e
 node "$ROOT/scripts/package.mjs" "$WORK/root-symlink/dist/payload-bad" "$(printf 'b%.0s' {1..40})" >/dev/null 2>&1
@@ -83,6 +89,7 @@ set -e
 [ "$rc" -eq 6 ]
 
 # 6. Falsification: missing watcher runtime must fail packaging with exit 6
+echo "[6/6] falsification: missing watcher runtime"
 mkdir -p "$WORK/broken-repo"
 tar -C "$REPO_ROOT" --exclude='.git' --exclude='node_modules' --exclude='projects' --exclude='.project-coordinator' -cf - . | tar -C "$WORK/broken-repo" -xf -
 rm -f "$WORK/broken-repo/integrations/linear-watcher/dist/cli.js"
@@ -92,3 +99,4 @@ rc_missing=$?
 set -e
 [ "$rc_missing" -eq 6 ]
 [ ! -e "$WORK/broken-payload/payload.json" ]
+echo "test-bootstrap.sh PASS (rc_symlink=$rc rc_missing=$rc_missing)"
