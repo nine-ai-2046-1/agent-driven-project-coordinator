@@ -80,40 +80,50 @@ and read.
 - **WHEN** the monitor config path is a FIFO or a symbolic link
 - **THEN** the poll fails fast with a message naming the path, and a missing config still means "no monitor"
 
-#### Scenario: Unresponsive filesystem operation
-- **WHEN** any filesystem operation on the poll path does not return — resolving a path (workspace, project directory, folder auth, session directory), reading the registry/state/session/monitor files, writing the state file, or taking and releasing the poll lock
-- **THEN** the tick fails with a deadline error that the loop contains, instead of freezing with the lock held
+#### Scenario: Unresponsive read or resolution
+- **WHEN** a read or path resolution on the poll path does not return — resolving a path (workspace, project
+  directory, folder auth, session directory) or reading the registry/state/session/monitor files
+- **THEN** the tick fails with a deadline error that the loop contains, instead of freezing with the lock held.
+  A deadline bounds waiting; it does not cancel the call, so only operations whose late completion is harmless
+  (reads, `stat`, `realpath`, reads of state) carry one.
+
+#### Scenario: A write that matters is not given a deadline
+- **WHEN** the poll writes watcher state or creates the poll lock
+- **THEN** that write blocks until it completes or throws, because a deadline there cannot cancel the write: a
+  tick that gave up at the deadline while the write landed afterwards would either re-dispatch work already
+  dispatched (stale state read by the next tick) or leave a lock nobody owns
 
 #### Scenario: Path swapped between check and read
 - **WHEN** a path is replaced after being opened
 - **THEN** the type check still applies to the descriptor being read, so the swap cannot reach the poll
 
-### Requirement: The poll lock never strands the watcher
-Lock acquisition SHALL remove a lock file whose recorded pid is no longer alive, SHALL remove a lock left by
-this process itself, SHALL remove an empty lock once it is older than a grace period, SHALL remove the lock file
-if initialisation fails part-way, and SHALL keep refusing a lock held by a live process, one still inside its
-grace period, or one already held or being acquired by this process. Removal SHALL be atomic (a rename the
-contenders race on) so two ticks cannot both conclude the lock was stale.
+### Requirement: The poll lock has one owner at a time
 
-#### Scenario: Lock left by a dead process
-- **WHEN** the lock file records a pid that is not running
-- **THEN** that lock is reclaimed and the tick proceeds
+Lock acquisition SHALL create the lock with an exclusive create, SHALL refuse a lock that already exists or is
+being acquired by this process, and SHALL remove only the file it created itself when initialisation fails.
+It SHALL NOT decide from outside that an existing lock is stale and take it over: "the owner is dead" is
+check-then-act on a file another watcher may be re-creating, and a lock that is taken over while its owner
+still runs produces two concurrent polls and duplicate dispatches. A lock orphaned by a killed watcher
+therefore still requires an operator, exactly as before this change; safe reclamation is out of scope and
+tracked separately (NIN-394). Lock creation is deliberately outside the deadline policy, because a deadline
+there cannot cancel the create and would leave an ownerless lock.
 
-#### Scenario: Empty lock left by a crash
-- **WHEN** the lock file is empty and older than the grace period
-- **THEN** it is reclaimed; while still inside the grace period it is respected
+#### Scenario: Lock already exists
+- **WHEN** the lock file exists, whoever owns it
+- **THEN** acquisition fails with the existing-file error and the tick is skipped; the file is left untouched
 
-#### Scenario: Lock held by a live process
-- **WHEN** the lock file records a running pid
-- **THEN** acquisition fails with the existing-file error and the tick is skipped
+#### Scenario: Two concurrent ticks in one process
+- **WHEN** a second acquire is attempted while this process holds the lock or is between create and write
+- **THEN** it is refused synchronously, without touching the filesystem
 
-#### Scenario: Two ticks reclaim the same stale lock
-- **WHEN** two ticks both see a stale lock
-- **THEN** exactly one rename succeeds and proceeds; the other treats the lock as owned and skips the tick
+#### Scenario: Initialisation fails after the create
+- **WHEN** writing the pid into a lock this process just created fails
+- **THEN** that file is removed (the descriptor is ours, so no live owner can be affected) and the error surfaces
 
-#### Scenario: Lock left by this process's own failed release
-- **WHEN** the lock records this process's pid but is not held by it
-- **THEN** it is reclaimed, so a single release failure cannot stop the watcher polling
+#### Scenario: Lock orphaned by a kill
+- **WHEN** a watcher is killed while holding the lock
+- **THEN** later ticks skip and log the existing-file error; clearing it is an operator action and no automatic
+  takeover is attempted
 
 ### Requirement: Dispatch is bounded in time
 Each `opencode run` dispatch SHALL be terminated when it exceeds the configured dispatch timeout

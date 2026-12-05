@@ -71,20 +71,28 @@ export async function runWithTimeout(command: string, args: string[], cwd: strin
   });
 }
 
+/**
+ * Write the watcher state atomically: temp file, fsync, rename.
+ *
+ * Deliberately *not* deadline-wrapped. A deadline cannot cancel the write, so a tick that gave up while the
+ * rename landed afterwards would let the next tick read pre-dispatch state and dispatch the same issue twice.
+ * Waiting for a local write is cheaper than a duplicate dispatch, and this file has a single writer (the lock
+ * holder), so there is nothing to race.
+ */
 export async function atomicWriteJson(path: string, value: WatcherState): Promise<void> {
-  await fsGuard(mkdir(dirname(path), { recursive: true, mode: 0o700 }), 'mkdir state directory');
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.tmp-${process.pid}-${Date.now()}`;
-  const handle = await fsGuard(open(temporary, 'wx', 0o600), 'open temporary state file');
+  const handle = await open(temporary, 'wx', 0o600);
   let closed = false;
   try {
-    await fsGuard(handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8'), 'write temporary state file');
-    await fsGuard(handle.sync(), 'sync temporary state file');
-    await fsGuard(handle.close(), 'close temporary state file');
+    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
+    await handle.sync();
+    await handle.close();
     closed = true;
-    await fsGuard(rename(temporary, path), 'rename state file');
+    await rename(temporary, path);
   } catch (error) {
-    if (!closed) await fsGuard(handle.close(), 'close temporary state file').catch(() => undefined);
-    await fsGuard(unlink(temporary), 'remove temporary state file').catch(() => undefined);
+    if (!closed) await handle.close().catch(() => undefined);
+    await unlink(temporary).catch(() => undefined);
     throw error;
   }
 }
@@ -102,6 +110,11 @@ const lockReservations = new Set<string>();
  * ownership, so the lock keeps main's semantics: the creator removes it, and a lock orphaned by a crash is an
  * operator problem (NIN-394 tracks a safe reclaim). What stays is the part that needs no filesystem race —
  * a synchronous reservation stops two concurrent ticks of this process from both reaching `open`.
+ *
+ * The create/write/close here carry no deadline on purpose: a deadline cannot cancel them, so a tick that gave
+ * up while the create landed afterwards would leave a lock file nobody owns — every later tick would refuse
+ * it, which is exactly the stranding this ticket is about. A create that never returns leaves no lock behind,
+ * so the worst case is a stuck tick, never two owners.
  */
 export async function acquireLock(path: string): Promise<() => Promise<void>> {
   if (heldLocks.has(path) || lockReservations.has(path)) {
@@ -109,18 +122,18 @@ export async function acquireLock(path: string): Promise<() => Promise<void>> {
   }
   lockReservations.add(path);
   try {
-    await fsGuard(mkdir(dirname(path), { recursive: true, mode: 0o700 }), 'mkdir lock directory');
-    const handle = await fsGuard(open(path, 'wx', 0o600), 'open lock file');
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    const handle = await open(path, 'wx', 0o600);
     try {
-      await fsGuard(handle.writeFile(`${process.pid}\n`, 'utf8'), 'write lock file');
-      await fsGuard(handle.sync(), 'sync lock file');
+      await handle.writeFile(`${process.pid}\n`, 'utf8');
+      await handle.sync();
     } catch (error) {
       // We hold the descriptor, so removing our own half-written lock cannot race anyone else.
-      await fsGuard(handle.close(), 'close lock file').catch(() => undefined);
-      await fsGuard(unlink(path), 'remove uninitialised lock file').catch(() => undefined);
+      await handle.close().catch(() => undefined);
+      await unlink(path).catch(() => undefined);
       throw error;
     }
-    await fsGuard(handle.close(), 'close lock file').catch(() => undefined);
+    await handle.close().catch(() => undefined);
     lockReservations.delete(path);
     heldLocks.add(path);
   } catch (error) {
@@ -128,7 +141,7 @@ export async function acquireLock(path: string): Promise<() => Promise<void>> {
     throw error;
   }
   return async () => {
-    try { await fsGuard(unlink(path), 'release lock file').catch((error) => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }); }
+    try { await unlink(path).catch((error) => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }); }
     finally { heldLocks.delete(path); }
   };
 }

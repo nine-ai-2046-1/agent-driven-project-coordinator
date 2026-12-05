@@ -48,7 +48,7 @@
 - [x] 3.12 Route the monitor config through the same reader with `O_NOFOLLOW`, so a FIFO or a swapped-in symlink cannot reach validation
 - [x] 3.13 Separate idle records from expired `active` records so a live idle agent is always tried first
 - [x] 3.15 Never leave a half-initialised lock behind (unlink the file we just created) and refuse same-process concurrency synchronously; cross-process stale-lock reclaim is deliberately out of scope (NIN-394), because "the owner is dead" cannot be decided without racing that owner
-- [x] 3.14 Bound *all* filesystem operations on the poll path (resolution, reads, state write, lock acquire/release, handle closes) (`realpath`/`stat` in `linear.ts`, `dispatch.ts`) with a deadline; 3.14a workspace with a deadline so an unresponsive mount cannot hold the tick open, and state that a deadline bounds waiting rather than cancelling the syscall
+- [x] 3.14 Bound every *read or resolution* on the poll path (`realpath`/`stat` in `linear.ts`, `dispatch.ts`, registry/state/session/monitor reads, handle closes) with a deadline; 3.14a state in design §10 that a deadline bounds waiting rather than cancelling the call, and that the state write and the lock create are deliberately unbounded because their late completion would duplicate work
 - [x] 3.11 Pass the configured `busyTtlMs` and a single `nowMs` into candidate ordering instead of re-deriving defaults
 - [x] 3.6 Bound every Linear CLI call (`runLinear`, default 120s, `ADPC_LINEAR_TIMEOUT` override) and reuse it in the monitor reconcile; verify a hung `linear me` surfaces `LINEAR_TIMEOUT` instead of freezing the tick
 - [x] 6.3 Run `npm run build` and `npm test` in `integrations/linear-watcher`; verify 60/60 pass

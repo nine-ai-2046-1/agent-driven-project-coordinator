@@ -136,29 +136,33 @@ control. Both are passed into `dispatchCandidates()` instead of being re-derived
 Keeping expired `active` records in the same list as idle records preserved registry order, so without a
 configured coordinator an expired worker could be tried before a live idle agent — the very starvation this
 change removes, just moved one step. Idle and expired records are separate buckets with idle first, and every
-filesystem resolution on the poll path (`realpath`/`stat` for the workspace, the project directory, the folder
-auth file and the opencode session directory) goes through
-`fsGuard()`, a 30s deadline — the same guard wraps the file reads themselves, the state write, and lock
-acquisition and release, and every `close()` (a wedged close must not outlive the deadline that already
-fired). A deadline bounds *waiting*, not the operation: the syscall
-and its worker thread keep running, so after a timeout two operations on the same path can overlap. That is
-fine for reads and for the single-writer state file; where an overlap would be harmful, the design avoids the
-deadline instead of pretending it cancels work (see §11).
+*read or resolution* on the poll path (`realpath`/`stat` for the workspace, the project directory, the folder
+auth file and the opencode session directory, plus the registry/state/session/monitor reads) goes through
+`fsGuard()`, a 30s deadline.
 
-### 11. The lock keeps its ownership semantics
+The line is drawn by whether late completion is harmless. A deadline bounds *waiting*; it does not cancel the
+call, and the work continues after the tick has given up. For reads, `stat` and `realpath` that is exactly what
+is wanted — the answer is either there or the tick moves on. For the state write and the lock create it is
+not: a tick that abandoned the write at the deadline while the rename landed afterwards would let the next
+tick read pre-dispatch state and dispatch the same issue twice, and a create that landed after the deadline
+would leave a lock nobody owns, which every later tick refuses. Those two are therefore unbounded on purpose
+(§11) instead of pretending the deadline cancels them.
 
-Adding a deadline to lock initialisation introduced a new way to strand the watcher: a tick that times out
-between creating the lock file and writing its pid leaves an empty lock that every later tick refuses. So
-acquisition now removes the file it just created when initialisation fails — it holds the descriptor, so that
-unlink cannot race a live owner — and same-process concurrency is refused synchronously by a reservation set,
-which needs no filesystem race at all.
+### 11. The lock has one owner, and ownership is never inferred
 
-Cross-process stale-lock reclaim was built during review and then removed. "The owner is dead" is
-check-then-act over a file another watcher may be re-creating at the same instant, and because a fired
-deadline does not cancel the operation it raced, a reclaim verdict can overlap with the owner it just
-declared dead: two polls at once, duplicate dispatches. That is a different bug from NIN-389 (registry
-capacity, not lock ownership) and is tracked as NIN-394. The cost is stated plainly: a lock orphaned by a
-killed watcher still needs an operator to remove it, exactly as on `main`.
+Lock acquisition is `O_EXCL` plus a synchronous in-process reservation, and removes only the file it created
+itself when initialisation fails. It does not decide from outside that an existing lock is stale.
+
+Cross-process reclamation was built during review and then removed. "The owner is dead" is check-then-act over
+a file another watcher may be re-creating at the same instant, and because a fired deadline does not cancel the
+operation it raced, the verdict could be reached while the owner was still starting up — two polls, duplicate
+dispatches. That is a different bug from NIN-389 (registry capacity, not lock ownership) and is tracked as
+NIN-394. The cost is stated plainly: a lock orphaned by a killed watcher still needs an operator, exactly as on
+`main`.
+
+The create deliberately carries no deadline: a create that never returns leaves no lock behind, so the worst
+case is one stuck tick and a visible `POLL_ERROR`-free hang, never two owners. A deadline that cannot cancel
+the create would trade that for a permanent, ownerless lock.
 
 ## Risks / Trade-offs
 
