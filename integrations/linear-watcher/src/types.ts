@@ -47,6 +47,13 @@ export interface WatcherState {
   observedBusyCounts: Record<string, number>;
 }
 
+export interface LivenessPolicy {
+  /** Registry `active` records older than this are treated as stale instead of blocking dispatch forever. */
+  busyTtlMs: number;
+  /** Upper bound for one `opencode run` dispatch so a wedged agent cannot block every later poll. */
+  dispatchTimeoutMs: number;
+}
+
 export interface Options {
   projectDir: string;
   workspaceDir: string;
@@ -56,4 +63,6 @@ export interface Options {
   projectId: string;
   everyMs?: number;
   dryRun: boolean;
+  busyTtlMs?: number;
+  dispatchTimeoutMs?: number;
 }

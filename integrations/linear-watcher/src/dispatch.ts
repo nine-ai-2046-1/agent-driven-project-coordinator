@@ -1,8 +1,17 @@
 import { realpath } from 'node:fs/promises';
-import { checked } from './process.js';
+import { fsGuard, runWithTimeout } from './process.js';
 import type { LinearComment, LinearIssue, Registry, RegistryAgent, WatcherState } from './types.js';
 
+/** Raised when the resolved session is absent: a stale record must not kill the poll. */
+export class SessionMissingError extends Error {
+  constructor(readonly sessionId: string, message: string) { super(message); this.name = 'SessionMissingError'; }
+}
+
 export interface Dispatch { issueId?: string; projectId: string; message: string; kind: 'new-issue' | 'control' }
+
+/** One job took 9m27s on a real machine; 30m leaves head-room without blocking the queue forever. */
+export const DEFAULT_BUSY_TTL_MS = 30 * 60_000;
+export const DEFAULT_DISPATCH_TIMEOUT_MS = 15 * 60_000;
 
 export function compareIssues(a: LinearIssue, b: LinearIssue): number {
   return Date.parse(a.createdAt) - Date.parse(b.createdAt) || numericIdentifier(a.identifier) - numericIdentifier(b.identifier) || a.identifier.localeCompare(b.identifier);
@@ -12,8 +21,40 @@ function numericIdentifier(id: string): number { return Number(id.split('-').at(
 export function matchingAgents(registry: Registry, projectId: string): RegistryAgent[] {
   return registry.agents.filter((agent) => agent.projectId === projectId);
 }
-export function projectBusy(registry: Registry, projectId: string): boolean {
-  return matchingAgents(registry, projectId).some((agent) => agent.status === 'active');
+
+/**
+ * An `active` record only blocks dispatch while it is fresh. Nothing in code ever clears `active`
+ * — only the agent's own writes do — so an unbounded flag silently starves the project queue.
+ * An unparseable timestamp is treated as stale: a blocking signal must fail open.
+ */
+export const MAX_CLOCK_SKEW_MS = 60_000;
+
+export function isFreshActive(agent: RegistryAgent, nowMs: number, ttlMs: number): boolean {
+  if (agent.status !== 'active') return false;
+  const updatedAt = Date.parse(agent.updatedAt);
+  if (Number.isNaN(updatedAt)) return false;
+  const age = nowMs - updatedAt;
+  // A claim dated in the future is a corrupt clock, not a longer lease: `age` stays negative however much
+  // wall time passes, so accepting it would restore the very starvation this change removes. Allow only the
+  // skew a genuinely concurrent heartbeat can produce.
+  if (age < -MAX_CLOCK_SKEW_MS) return false;
+  return age <= ttlMs;
+}
+
+export function staleActiveAgents(registry: Registry, projectId: string, nowMs: number, ttlMs: number): RegistryAgent[] {
+  return matchingAgents(registry, projectId).filter((agent) => agent.status === 'active' && !isFreshActive(agent, nowMs, ttlMs));
+}
+
+/** Discovery calls live on the dispatch path too: a hung `session list` must not stall the poll. */
+async function bounded(command: string, args: string[], cwd: string, label: string, timeoutMs: number): Promise<string> {
+  const result = await runWithTimeout(command, args, cwd, timeoutMs);
+  if (result.timedOut) throw new Error(`DISPATCH_TIMEOUT: ${label} exceeded ${timeoutMs}ms; child was terminated`);
+  if (result.code !== 0) throw new Error(`${label} failed (${result.code}): ${result.stderr.trim() || 'no diagnostic'}`);
+  return result.stdout;
+}
+
+export function projectBusy(registry: Registry, projectId: string, nowMs: number = Date.now(), ttlMs: number = DEFAULT_BUSY_TTL_MS): boolean {
+  return matchingAgents(registry, projectId).some((agent) => isFreshActive(agent, nowMs, ttlMs));
 }
 export function mainSession(registry: Registry, projectId: string): string {
   const active = matchingAgents(registry, projectId).filter((agent) => agent.status === 'active');
@@ -35,8 +76,8 @@ export function queueNewIssues(state: WatcherState, projectId: string, issues: L
   state.pendingNewIssues[projectId] = [...queued].sort((a, b) => numericIdentifier(a) - numericIdentifier(b));
 }
 
-export function nextNewIssueDispatch(registry: Registry, state: WatcherState, projectId: string): Dispatch | undefined {
-  if (projectBusy(registry, projectId)) {
+export function nextNewIssueDispatch(registry: Registry, state: WatcherState, projectId: string, nowMs: number = Date.now(), ttlMs: number = DEFAULT_BUSY_TTL_MS): Dispatch | undefined {
+  if (projectBusy(registry, projectId, nowMs, ttlMs)) {
     state.observedBusyCounts[projectId] = (state.observedBusyCounts[projectId] ?? 0) + 1;
     return undefined;
   }
@@ -46,12 +87,12 @@ export function nextNewIssueDispatch(registry: Registry, state: WatcherState, pr
   return { projectId, message: `NEW-ISSUE ${projectId}`, kind: 'new-issue', issueId: queue[0]! };
 }
 
-export async function dispatchOpenCode(sessionId: string, dispatch: Dispatch, workspaceDir: string, dryRun: boolean): Promise<void> {
+export async function dispatchOpenCode(sessionId: string, dispatch: Dispatch, workspaceDir: string, dryRun: boolean, timeoutMs: number = DEFAULT_DISPATCH_TIMEOUT_MS): Promise<void> {
   if (dryRun) return;
-  const rawSessions = await checked('opencode', ['session', 'list', '--format', 'json'], workspaceDir, 'opencode session discovery');
+  const rawSessions = await bounded('opencode', ['session', 'list', '--format', 'json'], workspaceDir, 'opencode session discovery', timeoutMs);
   let entries: unknown;
   try { entries = JSON.parse(rawSessions); } catch { throw new Error('opencode session list returned invalid JSON'); }
-  const canonical = await realpath(workspaceDir);
+  const canonical = await fsGuard(realpath(workspaceDir), 'realpath workspace');
   let exists = false;
   if (Array.isArray(entries)) {
     for (const entry of entries) {
@@ -60,25 +101,32 @@ export async function dispatchOpenCode(sessionId: string, dispatch: Dispatch, wo
       if (rec['id'] !== sessionId) continue;
       if (rec['directory'] === undefined) { exists = true; break; }
       if (typeof rec['directory'] === 'string') {
-        const entryDir = await realpath(rec['directory']).catch(() => rec['directory'] as string);
+        const entryDir = await fsGuard(realpath(rec['directory']), 'realpath session directory').catch(() => rec['directory'] as string);
         if (entryDir === canonical) { exists = true; break; }
       }
     }
   }
   if (!exists) {
     try {
-      const exported = await checked('opencode', ['session', 'export', sessionId], workspaceDir, 'opencode session export');
+      const exported = await bounded('opencode', ['session', 'export', sessionId], workspaceDir, 'opencode session export', timeoutMs);
       const data = JSON.parse(exported) as { info?: { id?: unknown; directory?: unknown } };
       if (data?.info?.id === sessionId) {
         if (typeof data.info.directory !== 'string') {
           exists = true;
         } else {
-          const entryDir = await realpath(data.info.directory).catch(() => data.info!.directory as string);
+          const entryDir = await fsGuard(realpath(data.info.directory), 'realpath session directory').catch(() => data.info!.directory as string);
           if (entryDir === canonical) exists = true;
         }
       }
-    } catch { /* session export failed -> does not exist */ }
+    } catch (error) {
+      // A timeout is "we could not find out", not "the session is gone": swallowing it would let the caller
+      // fall through to a stale candidate and dispatch into a session nobody is watching.
+      if (error instanceof Error && error.message.startsWith('DISPATCH_TIMEOUT:')) throw error;
+      /* export failed for any other reason -> treat as not existing */
+    }
   }
-  if (!exists) throw new Error(`OpenCode session ${sessionId} does not exist in ${canonical}; refusing to auto-create`);
-  await checked('opencode', ['run', '--session', sessionId, dispatch.message], workspaceDir, 'opencode dispatch');
+  if (!exists) throw new SessionMissingError(sessionId, `OpenCode session ${sessionId} does not exist in ${canonical}; refusing to auto-create`);
+  const result = await runWithTimeout('opencode', ['run', '--session', sessionId, dispatch.message], workspaceDir, timeoutMs);
+  if (result.timedOut) throw new Error(`DISPATCH_TIMEOUT: opencode dispatch exceeded ${timeoutMs}ms; child was terminated`);
+  if (result.code !== 0) throw new Error(`opencode dispatch failed (${result.code}): ${result.stderr.trim() || 'no diagnostic'}`);
 }

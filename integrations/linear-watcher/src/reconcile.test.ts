@@ -6,8 +6,11 @@ import test from 'node:test';
 import { reconcileMonitor } from './reconcile.js';
 import type { Registry } from './types.js';
 
+/** Live `active` records must be fresh or the TTL liveness policy treats them as stale. */
+const freshStamp = (offsetMs = 0): string => new Date(Date.now() - offsetMs).toISOString();
+
 const boundary = { projectId: 'P-NIN-24', providerProjectId: 'c4edb311-f863-4ac9-a1d6-09af2cd916f1' };
-const registry = (active = false): Registry => ({ version: 1, workspace: '/workspace', agents: active ? [{ projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_w', status: 'active', updatedAt: '2026-01-01T00:00:00Z' }] : [] });
+const registry = (active = false): Registry => ({ version: 1, workspace: '/workspace', agents: active ? [{ projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_w', status: 'active', updatedAt: freshStamp() }] : [] });
 async function fixture(issues: unknown[], failStatus = false) {
   const root = await mkdtemp(join(tmpdir(), 'monitor-reconcile-')); const bin = join(root, 'bin'); const calls = join(root, 'calls'); await mkdir(bin);
   const script = `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2); fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(a)+'\\n'); if(a[0]==='issue'&&a[1]==='list') console.log(JSON.stringify({issues:${JSON.stringify(issues)},pageInfo:{hasNextPage:false}})); ${failStatus ? "else if(a[0]==='issue'&&a[1]==='status') process.exit(9);" : ''}\n`;
@@ -42,4 +45,15 @@ test('zero or multiple assigned tickets and update failures are warnings', async
   }
   const failed = await fixture([issue('Agent-idle')], true); const old = process.env.PATH; process.env.PATH = `${failed.bin}:${old}`;
   try { const result = await reconcileMonitor(failed.root, { id: 'viewer-1' }, boundary, registry(), 'P-NIN-22', 1, false); assert.match(result.warning ?? '', /failed/); assert.equal(result.changed, false); } finally { process.env.PATH = old; await rm(failed.root, { recursive: true, force: true }); }
+});
+
+test('stale active worker converges the monitor back to Agent-idle (NIN-389 regression)', async () => {
+  const f = await fixture([issue('Agent-working')]); const old = process.env.PATH; process.env.PATH = `${f.bin}:${old}`;
+  try {
+    const stale: Registry = { version: 1, workspace: '/workspace', agents: [{ projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_w', status: 'active', updatedAt: freshStamp(45 * 60_000) }] };
+    const result = await reconcileMonitor(f.root, { id: 'viewer-1' }, boundary, stale, 'P-NIN-22', 0, false);
+    assert.equal(result.status, 'Agent-idle');
+    assert.equal(result.changed, true);
+    const args = (await readFile(f.calls, 'utf8')).trim().split('\n').map((x) => JSON.parse(x)); assert.deepEqual(args.at(-1), ['issue','status','NIN-200','Agent-idle','--json']);
+  } finally { process.env.PATH = old; await rm(f.root, { recursive: true, force: true }); }
 });
