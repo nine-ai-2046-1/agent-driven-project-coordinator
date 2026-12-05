@@ -1,4 +1,4 @@
-import type { LinearComment, LinearIssue, LinearViewer, Options, Registry, WatcherState } from './types.js';
+import type { LinearComment, LinearIssue, LinearViewer, Options, Registry, RegistryAgent, WatcherState } from './types.js';
 import { readRegularFile } from './process.js';
 
 const projectIdPattern = /^P-[A-Z]+-\d+$/;
@@ -108,7 +108,20 @@ export function parseRegistry(value: unknown): Registry {
     // An empty string is corrupt rather than fatal: freshness treats it as stale (fail open).
     const updatedAt = item['updatedAt'];
     if (typeof updatedAt !== 'string') throw new Error(`registry.agents[${index}].updatedAt must be a string`);
-    return { projectId, issueIds, sessionId, status: status as 'active' | 'idle' | 'deactivated', updatedAt };
+    // `lastRun` is an audit annotation written by the watcher itself: a malformed one must not fail the
+    // whole registry read (that would turn one bad note into a permanent starve), so it is dropped instead.
+    let lastRun: RegistryAgent['lastRun'];
+    const rawLastRun = item['lastRun'];
+    if (rawLastRun && typeof rawLastRun === 'object' && !Array.isArray(rawLastRun)) {
+      const note = rawLastRun as Record<string, unknown>;
+      const reason = note['reason'];
+      const at = note['at'];
+      const exitCode = note['exitCode'];
+      if ((reason === 'completed' || reason === 'timeout' || reason === 'error') && typeof at === 'string' && (exitCode === undefined || typeof exitCode === 'number')) {
+        lastRun = { reason, ...(exitCode === undefined ? {} : { exitCode }), at };
+      }
+    }
+    return { projectId, issueIds, sessionId, status: status as 'active' | 'idle' | 'deactivated', updatedAt, ...(lastRun ? { lastRun } : {}) };
   });
   return { version: 1, workspace: text(root['workspace'], 'registry.workspace'), agents };
 }
