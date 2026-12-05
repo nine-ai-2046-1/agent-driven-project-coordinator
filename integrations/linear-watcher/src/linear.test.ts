@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -40,4 +40,19 @@ test('missing folder-local auth fails before Linear is run', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
   try { await assert.rejects(() => validateProjectAuth(dir), /folder-local Linear authentication/); }
   finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('preflight gate uses folder-local auth status plus live me and never auth whoami', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
+  const calls = join(dir, 'calls.jsonl');
+  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst fs=require('fs');const a=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(join(dir, 'calls.jsonl'))},JSON.stringify({argv:a,cwd:process.cwd()})+'\\n');if(a[0]==='me')console.log(JSON.stringify({id:'viewer-1'}));else console.log(JSON.stringify({ok:true,data:{authenticated:true}}));`);
+  try {
+    await validateProjectAuth(dir);
+    const recorded = (await readFile(calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
+    assert.deepEqual(recorded.map((item) => item.argv), [['auth', 'status', '--json'], ['me', '--json']]);
+    const canonical = await realpath(dir);
+    assert.ok(recorded.every((item) => item.cwd === canonical));
+    assert.ok(!recorded.some((item) => item.argv.includes('whoami')));
+    assert.ok(!recorded.some((item) => item.argv[0] === 'auth' && item.argv[1] === 'whoami'));
+  } finally { process.env.PATH = old; await rm(dir, { recursive: true, force: true }); }
 });

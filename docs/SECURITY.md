@@ -21,7 +21,7 @@
 
 | Severity | Location | Problem | Impact | Remediation | Status |
 | --- | --- | --- | --- | --- | --- |
-| High | `src/linear.ts` | A missing local auth file could otherwise fall through to global Linear discovery. | Wrong-account polling or dispatch. | Require the repository's `.linear/auth.json`, validate it with `linear auth status` and `whoami`, and exit before poll/dispatch. | Fixed; tested |
+| High | `src/linear.ts` | A missing local auth file could otherwise fall through to global Linear discovery. | Wrong-account polling or dispatch. | Require the repository's `.linear/auth.json`, validate it with `linear auth status` and `linear me`, and exit before poll/dispatch. | Fixed; tested |
 | High | `src/process.ts`, `src/dispatch.ts` | Shell strings could permit identifier/comment command injection. | Arbitrary process execution. | All subprocesses use `spawn` with `shell: false` and fixed argument arrays; exact injection fixture passes. | Fixed; tested |
 | Medium | `src/process.ts` | Concurrent runs or partial state writes could duplicate work/corrupt dedupe state. | Duplicate notifications or hard restart. | Exclusive `O_EXCL` lock plus 0600 temp file, fsync, and atomic rename. | Fixed; tested |
 | Medium | `src/validate.ts` | Poisoned registry/state JSON could route to an arbitrary session/project. | Incorrect or unauthorized OpenCode message. | Strict schema validation for project IDs, issue IDs, session IDs, status, version, dates and arrays. | Fixed; tested |
@@ -285,7 +285,7 @@ No unresolved high or critical findings are known. The monitor project is treate
 
 Controls verified:
 
-- Exact-folder Linear auth/status/whoami and fixed-argv project lookup precede any config write.
+- Exact-folder `linear auth status` plus live `linear me` identity check, and fixed-argv project lookup, precede any config write.
 - Short `24` and canonical `P-NIN-24` normalize to canonical project/provider UUID.
 - Invalid/inaccessible setup preserves prior config; config is schema/owner/symlink checked and atomically replaced.
 - Config content is freshly read by each watcher poll and each coordinator start/stop call.

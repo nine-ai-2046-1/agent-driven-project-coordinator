@@ -17,7 +17,7 @@ export async function validateProjectAuth(projectDir: string): Promise<string> {
   }
   if (!auth.isFile()) throw new Error('folder-local Linear authentication is missing');
   await checked('linear', ['auth', 'status', '--json'], canonical, 'linear auth status');
-  await checked('linear', ['auth', 'whoami', '--json'], canonical, 'linear auth whoami');
+  await checked('linear', ['me', '--json'], canonical, 'linear me');
   return canonical;
 }
 
