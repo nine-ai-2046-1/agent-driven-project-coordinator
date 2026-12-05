@@ -3,8 +3,11 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { poll } from './watcher.js';
+import { dispatchCandidates, poll } from './watcher.js';
 import { emptyState } from './validate.js';
+
+/** Live `active` records must be fresh or the TTL liveness policy treats them as stale. */
+const freshStamp = (offsetMs = 0): string => new Date(Date.now() - offsetMs).toISOString();
 
 async function fixture(active: boolean, monitorMixed = false) {
   const root = await mkdtemp(join(tmpdir(), 'watcher-e2e-'));
@@ -17,13 +20,13 @@ async function fixture(active: boolean, monitorMixed = false) {
   await mkdir(bin);
   await writeFile(join(project, '.linear', 'auth.json'), '{}');
   await writeFile(join(root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: root, agents: [
-    { projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_worker', status: active ? 'active' : 'idle', updatedAt: '2026-01-01T00:00:00Z' }
+    { projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_worker', status: active ? 'active' : 'idle', updatedAt: active ? freshStamp() : '2026-01-01T00:00:00Z' }
   ] }));
   const backlog = [{ id: 'NIN-8', uuid: 'u8', identifier: 'NIN-8', title: 'new', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-22', project: 'P' }];
   if (monitorMixed) backlog.push({ id: 'NIN-24', uuid: 'u24', identifier: 'NIN-24', title: 'monitor', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-24', project: 'Monitor' });
   const linear = `#!/usr/bin/env node
 const a=process.argv.slice(2);
-if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
+if(a[0]==='auth'&&a[1]==='whoami') console.log(JSON.stringify({ok:true,data:{account:{id:'me',name:'me'},workspace:{id:'ws',name:'NineAI',urlKey:'nineai'}}}));
 else if(a[0]==='issue') console.log(JSON.stringify({issues:a.includes('Backlog')?${JSON.stringify(backlog)}:[{id:'NIN-9',uuid:'u9',identifier:'NIN-9',title:'working',createdAt:'2026-01-01T00:00:00Z',status:'InProgress',statusType:'started',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:false}}));
 else if(a[0]==='comment') console.log(JSON.stringify({comments:[{id:'c1',body:'[CHECK-PROGRESS]',createdAt:'2026-01-02T00:00:00Z',author:{id:'stakeholder'}}]}));
 else console.log('{}');`;
@@ -125,7 +128,7 @@ test('fresh workspace initialized from agent-registry.example.json polls cleanly
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });
 
-test('dispatchOpenCode fails closed before opencode run when session does not exist', async () => {
+test('a missing session defers instead of throwing, and never auto-creates one (NIN-389)', async () => {
   const f = await fixture(true);
   const oldPath = process.env.PATH;
   process.env.PATH = `${f.bin}:${oldPath}`;
@@ -136,11 +139,15 @@ if (a[0] === 'session' && a[1] === 'list') { console.log('[]'); process.exit(0);
 if (a[0] === 'session' && a[1] === 'export') { console.error('Session not found'); process.exit(1); }
 require('node:fs').appendFileSync(${JSON.stringify(f.log)}, JSON.stringify(a)+'\\n');
 `, { mode: 0o700 });
-    await assert.rejects(
-      poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false }),
-      /does not exist.*refusing to auto-create/
-    );
-    await assert.rejects(readFile(f.log, 'utf8'), { code: 'ENOENT' });
+    const diagnostics: string[] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => { diagnostics.push(args.map(String).join(' ')); };
+    let result;
+    try { result = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false }); }
+    finally { console.error = originalError; }
+    assert.equal(result.dispatches, 0, 'a missing session must not kill the poll');
+    assert.match(diagnostics.join('\n'), /SESSION_MISSING/, 'the skip is reported, not silent');
+    await assert.rejects(readFile(f.log, 'utf8'), { code: 'ENOENT' }, 'opencode run is never invoked for an absent session');
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });
 
@@ -175,7 +182,7 @@ test('real linear comment list string author + authorId shape dispatches FEEDBAC
     await writeFile(join(f.root, '.project-coordinator', 'adpc-session.json'), JSON.stringify({ sessionId: 'ses_main' }));
     await writeFile(join(f.bin, 'linear'), `#!/usr/bin/env node
 const a=process.argv.slice(2);
-if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
+if(a[0]==='auth'&&a[1]==='whoami') console.log(JSON.stringify({ok:true,data:{account:{id:'me',name:'me'},workspace:{id:'ws',name:'NineAI',urlKey:'nineai'}}}));
 else if(a[0]==='issue') console.log(JSON.stringify({issues:a.includes('Backlog')?[]:[{id:'NIN-371',uuid:'u371',identifier:'NIN-371',title:'t',createdAt:'2026-01-01T00:00:00Z',status:'InProgress',statusType:'started',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:false}}));
 else if(a[0]==='comment') console.log(JSON.stringify({ok:true,data:[{id:'c_real_1',author:'Raymond同學',authorId:'6d2d2449-bf54-4c72-a1ff-ca3598de1155',body:'accepted the result',createdAt:'2026-12-03T09:26:18.640Z'}]}));
 else console.log('{}');`, { mode: 0o700 });
@@ -201,4 +208,166 @@ require('node:fs').appendFileSync(${JSON.stringify(f.log)}, JSON.stringify(a)+'\
     assert.equal(res.dispatches, 1);
     assert.match(await readFile(f.log, 'utf8'), /CHECK-PROGRESS NIN-9/);
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('stale active registry still dispatches queued new work (NIN-389 regression)', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(join(f.root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: f.root, agents: [
+      { projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_worker', status: 'active', updatedAt: freshStamp(45 * 60_000) }
+    ] }));
+    // Exactly the live shape: the issue was queued while the worker looked busy, then went stale.
+    await writeFile(f.state, JSON.stringify({ ...emptyState(), pendingNewIssues: { 'P-NIN-22': ['NIN-8'] } }));
+    const options = { projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false };
+    await poll(options);
+    const log = () => readFile(f.log, 'utf8');
+    const newIssueCount = async (): Promise<number> => ((await log()).match(/NEW-ISSUE P-NIN-22/g) ?? []).length;
+    assert.equal(await newIssueCount(), 1, 'a stale active record must not starve the queue forever');
+    const saved = JSON.parse(await readFile(f.state, 'utf8'));
+    assert.deepEqual(saved.dispatchedNewIssues, ['NIN-8']);
+    await poll(options);
+    assert.equal(await newIssueCount(), 1, 'the delivered issue must not be dispatched twice');
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('corrupt registry timestamp does not abort the poll or starve the queue (NIN-389 regression)', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(join(f.root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: f.root, agents: [
+      { projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_worker', status: 'active', updatedAt: 'garbage-timestamp' }
+    ] }));
+    await writeFile(f.state, JSON.stringify({ ...emptyState(), pendingNewIssues: { 'P-NIN-22': ['NIN-8'] }, observedBusyCounts: {} }));
+    const options = { projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false };
+    const diagnostics: string[] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => { diagnostics.push(args.map(String).join(' ')); };
+    try { await poll(options); } finally { console.error = originalError; }
+    assert.match(diagnostics.join('\n'), /REGISTRY_STALE/, 'an unusable freshness signal is reported, not swallowed');
+    assert.match(await readFile(f.log, 'utf8'), /NEW-ISSUE P-NIN-22/, 'the poll still dispatches instead of failing the whole tick');
+    assert.deepEqual(JSON.parse(await readFile(f.state, 'utf8')).dispatchedNewIssues, ['NIN-8']);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('stale active record with a dead session falls back to the configured coordinator (NIN-389)', async () => {
+  const f = await fixture(true);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await mkdir(join(f.root, '.project-coordinator'), { recursive: true });
+    await writeFile(join(f.root, '.project-coordinator', 'adpc-session.json'), JSON.stringify({ sessionId: 'ses_main' }));
+    await writeFile(join(f.root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: f.root, agents: [
+      { projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_worker', status: 'active', updatedAt: '2026-01-01T00:00:00Z' }
+    ] }));
+    await writeFile(join(f.state), JSON.stringify({ ...emptyState(), pendingNewIssues: { 'P-NIN-22': ['NIN-8'] }, observedBusyCounts: {} }));
+    // Only ses_main exists: the stale record points at a session that is gone.
+    await writeFile(join(f.bin, 'opencode'), `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'session' && a[1] === 'list') { console.log(JSON.stringify([{ id: 'ses_main' }])); process.exit(0); }
+if (a[0] === 'session' && a[1] === 'export') { console.error('Session not found'); process.exit(1); }
+require('node:fs').appendFileSync(${JSON.stringify(f.log)}, JSON.stringify(a)+'\\n');
+`, { mode: 0o700 });
+    await chmod(join(f.bin, 'opencode'), 0o700);
+    const result = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.ok(result.dispatches >= 1, 'the poll must reach the live configured session');
+    const log = await readFile(f.log, 'utf8');
+    assert.match(log, /"ses_main","NEW-ISSUE P-NIN-22"/, 'dispatch is routed to the coordinator, not the dead worker');
+    assert.doesNotMatch(log, /"ses_worker"/);
+    assert.deepEqual(JSON.parse(await readFile(f.state, 'utf8')).dispatchedNewIssues, ['NIN-8']);
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('a non-regular agent-registry.json is rejected instead of blocking the poll', async () => {
+  const f = await fixture(false);
+  const { execFile } = await import('node:child_process');
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await rm(join(f.root, 'agent-registry.json'));
+    await new Promise<void>((resolve, reject) => execFile('mkfifo', [join(f.root, 'agent-registry.json')], (error) => (error ? reject(error) : resolve())));
+    const started = Date.now();
+    await assert.rejects(
+      poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false }),
+      /is not a regular file/
+    );
+    assert.ok(Date.now() - started < 10_000, 'a FIFO must not block the read');
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('the busy TTL used for ordering is the configured one, not the default (NIN-389 review F13)', async () => {
+  const f = await fixture(false);
+  try {
+    await mkdir(join(f.root, '.project-coordinator'), { recursive: true });
+    await writeFile(join(f.root, '.project-coordinator', 'adpc-session.json'), JSON.stringify({ sessionId: 'ses_main' }));
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60_000).toISOString();
+    const registry = { version: 1, workspace: f.root, agents: [
+      { projectId: 'P-NIN-22', issueIds: ['NIN-8'], sessionId: 'ses_worker', status: 'active' as const, updatedAt: tenMinutesAgo }
+    ] };
+    const now = Date.now();
+    // Default 30m TTL: the record is still a capacity claim, so the owner keeps the work.
+    assert.deepEqual(await dispatchCandidates(registry, 'P-NIN-22', f.root, 'NIN-8', now, 30 * 60_000), ['ses_worker', 'ses_main']);
+    // A 1m TTL makes the same record stale, so the configured coordinator is tried first.
+    assert.deepEqual(await dispatchCandidates(registry, 'P-NIN-22', f.root, 'NIN-8', now, 60_000), ['ses_main', 'ses_worker']);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('a FIFO at the state path fails fast instead of parking the poll under the lock', async () => {
+  const f = await fixture(false);
+  const { execFile } = await import('node:child_process');
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await new Promise<void>((resolve, reject) => execFile('mkfifo', [f.state], (error) => (error ? reject(error) : resolve())));
+    const started = Date.now();
+    await assert.rejects(
+      poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false }),
+      /is not a regular file/
+    );
+    assert.ok(Date.now() - started < 10_000, 'the poll must not block on a FIFO state file');
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('a FIFO at adpc-session.json is ignored and the poll still finishes', async () => {
+  const f = await fixture(false);
+  const { execFile } = await import('node:child_process');
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await mkdir(join(f.root, '.project-coordinator'), { recursive: true });
+    await new Promise<void>((resolve, reject) => execFile('mkfifo', [join(f.root, '.project-coordinator', 'adpc-session.json')], (error) => (error ? reject(error) : resolve())));
+    const started = Date.now();
+    // The unreadable session file must simply drop out of the candidate list: the work still moves
+    // (to the registry worker here) instead of the poll hanging on the FIFO or throwing.
+    const result = await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.ok(result.dispatches + result.queued >= 1, 'work is still accounted for');
+    assert.ok(Date.now() - started < 10_000, 'the poll must not block on a FIFO coordinator session file');
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('an idle record is tried before an expired active one (NIN-389 review F17)', async () => {
+  const f = await fixture(false);
+  try {
+    const longAgo = '2026-01-01T00:00:00Z';
+    // Registry order deliberately puts the expired claim first.
+    const registry = { version: 1, workspace: f.root, agents: [
+      { projectId: 'P-NIN-22', issueIds: ['NIN-8'], sessionId: 'ses_stale', status: 'active' as const, updatedAt: longAgo },
+      { projectId: 'P-NIN-22', issueIds: [], sessionId: 'ses_idle', status: 'idle' as const, updatedAt: longAgo }
+    ] };
+    const ordered = await dispatchCandidates(registry, 'P-NIN-22', f.root, 'NIN-8', Date.now(), 30 * 60_000);
+    assert.deepEqual(ordered, ['ses_idle', 'ses_stale'], 'a live idle agent outranks an expired claim');
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('a workspace path that never resolves fails with a deadline instead of freezing the tick', async () => {
+  const { withDeadline } = await import('./process.js');
+  const started = Date.now();
+  // The deadline timer is deliberately unref'd, so the test keeps the loop alive itself.
+  const keepAlive = setTimeout(() => {}, 1_000);
+  try {
+    await assert.rejects(withDeadline(new Promise<never>(() => {}), 50, 'realpath workspace'), /did not finish within 50ms/);
+    assert.ok(Date.now() - started < 2_000);
+  } finally { clearTimeout(keepAlive); }
 });

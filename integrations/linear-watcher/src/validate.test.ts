@@ -28,3 +28,11 @@ test('validates registry records and rejects ambiguous data', () => {
   assert.equal(parseRegistry(valid).agents.length, 1);
   assert.throws(() => parseRegistry({ ...valid, agents: [{ ...valid.agents[0], sessionId: '$(bad)' }] }));
 });
+
+test('registry accepts a non-ISO updatedAt so freshness can fail open at read time', () => {
+  const parsed = parseRegistry({ version: 1, workspace: '/workspace', agents: [{ projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_ok-1', status: 'active', updatedAt: 'garbage-timestamp' }] });
+  assert.equal(parsed.agents[0]?.updatedAt, 'garbage-timestamp');
+  const empty = parseRegistry({ version: 1, workspace: '/workspace', agents: [{ projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_ok-1', status: 'active', updatedAt: '' }] });
+  assert.equal(empty.agents[0]?.updatedAt, '', 'empty is corrupt, not fatal: freshness decides, and it fails open');
+  assert.throws(() => parseRegistry({ version: 1, workspace: '/workspace', agents: [{ projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_ok-1', status: 'active', updatedAt: 42 }] }), /updatedAt must be a string/);
+});

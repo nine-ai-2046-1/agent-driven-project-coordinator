@@ -1,15 +1,23 @@
-import { readFile, lstat } from 'node:fs/promises';
 import type { LinearIssue } from './types.js';
+import { readRegularFile } from './process.js';
 
 export interface MonitorBoundary { projectId: string; providerProjectId: string }
 export class MonitorRouteError extends Error { constructor(message: string) { super(`MONITOR_CONTROL_TICKET: ${message}`); } }
 
 export async function loadMonitorBoundary(path: string): Promise<MonitorBoundary | null> {
-  let info;
-  try { info = await lstat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
-  if (!info.isFile() || info.isSymbolicLink()) throw new Error(`monitor config is not a regular file: ${path}`);
+  // The same descriptor-checked, non-blocking, no-follow read as the rest of the poll path: a FIFO cannot
+  // park the poll under its lock, and a link cannot be swapped in between a check and the read.
+  let raw: string;
+  try {
+    raw = await readRegularFile(path, { noFollow: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    if (code === 'ELOOP') throw new Error(`monitor config is not a regular file: ${path}`);
+    throw error;
+  }
   let value: unknown;
-  try { value = JSON.parse(await readFile(path, 'utf8')); } catch (error) { if (error instanceof SyntaxError) throw new Error('monitor config contains invalid JSON'); throw error; }
+  try { value = JSON.parse(raw); } catch (error) { if (error instanceof SyntaxError) throw new Error('monitor config contains invalid JSON'); throw error; }
   const root = record(value, 'ADPC config');
   if (root.schemaVersion !== 1) throw new Error('unsupported ADPC config schema');
   if (root.agentMonitor === undefined) return null;

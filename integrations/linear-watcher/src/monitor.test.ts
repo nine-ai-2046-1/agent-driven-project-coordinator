@@ -28,3 +28,21 @@ test('monitor config is strict and direct monitor routes fail', async () => {
     assert.throws(() => assertMonitorIssueAllowed(issue('NIN-24', 'P-NIN-24'), { projectId: 'P-NIN-24', providerProjectId: 'uuid' }), MonitorRouteError);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('a FIFO monitor config fails fast and a symlinked one is refused', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'monitor-safe-'));
+  const fifo = join(root, 'fifo.json');
+  const real = join(root, 'real.json');
+  const link = join(root, 'link.json');
+  const { execFile } = await import('node:child_process');
+  const { symlink } = await import('node:fs/promises');
+  try {
+    await new Promise<void>((resolve, reject) => execFile('mkfifo', [fifo], (error) => (error ? reject(error) : resolve())));
+    const started = Date.now();
+    await assert.rejects(loadMonitorBoundary(fifo), /is not a regular file/);
+    assert.ok(Date.now() - started < 5_000, 'a FIFO config must not block');
+    await writeFile(real, JSON.stringify({ schemaVersion: 1, agentMonitor: { projectId: 'P-NIN-24', providerProjectId: 'c4edb311-f863-4ac9-a1d6-09af2cd916f1', displayTimezone: 'UTC+8' } }));
+    await symlink(real, link);
+    await assert.rejects(loadMonitorBoundary(link), /is not a regular file/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

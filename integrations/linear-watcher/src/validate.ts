@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises';
 import type { LinearComment, LinearIssue, LinearViewer, Options, Registry, WatcherState } from './types.js';
+import { readRegularFile } from './process.js';
 
 const projectIdPattern = /^P-[A-Z]+-\d+$/;
 const issueIdPattern = /^[A-Z]+-\d+$/;
@@ -102,7 +102,13 @@ export function parseRegistry(value: unknown): Registry {
       if (!issueIdPattern.test(parsed)) throw new Error(`registry.agents[${index}].issueIds[${i}] is invalid`);
       return parsed;
     });
-    return { projectId, issueIds, sessionId, status: status as 'active' | 'idle' | 'deactivated', updatedAt: timestamp(item['updatedAt'], `registry.agents[${index}].updatedAt`) };
+    // Freshness is a liveness signal, not a schema invariant: `isFreshActive` treats an unparseable
+    // value as stale, so rejecting the whole registry here would turn one bad timestamp into a
+    // permanent starve (the NIN-389 failure mode). Keep the non-empty-string check only.
+    // An empty string is corrupt rather than fatal: freshness treats it as stale (fail open).
+    const updatedAt = item['updatedAt'];
+    if (typeof updatedAt !== 'string') throw new Error(`registry.agents[${index}].updatedAt must be a string`);
+    return { projectId, issueIds, sessionId, status: status as 'active' | 'idle' | 'deactivated', updatedAt };
   });
   return { version: 1, workspace: text(root['workspace'], 'registry.workspace'), agents };
 }
@@ -155,13 +161,15 @@ export function parseDuration(raw: string): number {
 }
 
 export async function loadValidatedState(path: string): Promise<WatcherState> {
-  try { return parseState(parseJson(await readFile(path, 'utf8'), 'state')); }
+  try { return parseState(parseJson(await readRegularFile(path), 'state')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyState(); throw error; }
 }
 
-export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'dryRun'>): Options {
+export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'dryRun' | 'busyTtlMs' | 'dispatchTimeoutMs'>): Options {
   let everyMs: number | undefined;
   let dryRun = false;
+  let busyTtlMs = envDuration('ADPC_BUSY_TTL');
+  let dispatchTimeoutMs = envDuration('ADPC_DISPATCH_TIMEOUT');
   const options = { ...defaults };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -169,6 +177,14 @@ export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'd
       const value = argv[++i];
       if (!value) throw new Error('--every requires an interval');
       everyMs = parseDuration(value);
+    } else if (arg === '--busy-ttl') {
+      const value = argv[++i];
+      if (!value) throw new Error('--busy-ttl requires a duration');
+      busyTtlMs = parseDuration(value);
+    } else if (arg === '--dispatch-timeout') {
+      const value = argv[++i];
+      if (!value) throw new Error('--dispatch-timeout requires a duration');
+      dispatchTimeoutMs = parseDuration(value);
     } else if (arg === '--project-dir') {
       const value = argv[++i];
       if (!value) throw new Error('--project-dir requires a path');
@@ -201,5 +217,11 @@ export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'd
       throw new Error(`unknown argument: ${arg}`);
     }
   }
-  return { ...options, ...(everyMs === undefined ? {} : { everyMs }), dryRun };
+  return { ...options, ...(everyMs === undefined ? {} : { everyMs }), ...(busyTtlMs === undefined ? {} : { busyTtlMs }), ...(dispatchTimeoutMs === undefined ? {} : { dispatchTimeoutMs }), dryRun };
+}
+
+function envDuration(name: string): number | undefined {
+  const raw = process.env[name];
+  if (!raw) return undefined;
+  return parseDuration(raw);
 }

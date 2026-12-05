@@ -3,7 +3,7 @@ import { chmod, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:f
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { getAssignedIssues, getLatestComment, validateProjectAuth } from './linear.js';
+import { getAssignedIssues, getLatestComment, runLinear, validateProjectAuth } from './linear.js';
 
 async function fakeLinear(projectDir: string, body: string): Promise<string> {
   const bin = join(projectDir, 'bin');
@@ -20,7 +20,7 @@ async function fakeLinear(projectDir: string, body: string): Promise<string> {
 
 test('auth and issue polling paginate using the target folder', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
-  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst a=process.argv.slice(2);\nif(a[0]==='issue'){const next=a.includes('--cursor')?'':',C2'; console.log(JSON.stringify({issues:[{id:'NIN-'+(next?'2':'1'),uuid:'u',identifier:'NIN-'+(next?'2':'1'),title:'x',createdAt:'2026-01-01T00:00:00Z',status:'Backlog',statusType:'backlog',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:!!next,endCursor:next||null}}));} else console.log('{}');`);
+  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst a=process.argv.slice(2);\nif(a[0]==='issue'){const next=a.includes('--cursor')?'':',C2'; console.log(JSON.stringify({issues:[{id:'NIN-'+(next?'2':'1'),uuid:'u',identifier:'NIN-'+(next?'2':'1'),title:'x',createdAt:'2026-01-01T00:00:00Z',status:'Backlog',statusType:'backlog',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:!!next,endCursor:next||null}}));} else if(a[0]==='auth'&&a[1]==='whoami'){console.log(JSON.stringify({ok:true,data:{account:{id:'v',name:'v'},workspace:{id:'ws',name:'NineAI',urlKey:'nineai'}}}));} else console.log('{}');`);
   try {
     await validateProjectAuth(dir);
     const result = await getAssignedIssues(dir, 'P-NIN-22');
@@ -42,17 +42,97 @@ test('missing folder-local auth fails before Linear is run', async () => {
   finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('preflight gate uses folder-local auth status plus live me and never auth whoami', async () => {
+test('preflight gate is a single folder-scoped auth whoami call (NIN-391)', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
   const calls = join(dir, 'calls.jsonl');
-  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst fs=require('fs');const a=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(join(dir, 'calls.jsonl'))},JSON.stringify({argv:a,cwd:process.cwd()})+'\\n');if(a[0]==='me')console.log(JSON.stringify({id:'viewer-1'}));else console.log(JSON.stringify({ok:true,data:{authenticated:true}}));`);
+  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst fs=require('fs');const a=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(join(dir, 'calls.jsonl'))},JSON.stringify({argv:a,cwd:process.cwd()})+'\\n');console.log(JSON.stringify({ok:true,data:{account:{id:'viewer-1',name:'Viewer One'},workspace:{id:'ws-1',name:'NineAI',urlKey:'nineai'}}}));`);
   try {
-    await validateProjectAuth(dir);
+    const identity = await validateProjectAuth(dir);
     const recorded = (await readFile(calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
-    assert.deepEqual(recorded.map((item) => item.argv), [['auth', 'status', '--json'], ['me', '--json']]);
+    assert.deepEqual(recorded.map((item) => item.argv), [['auth', 'whoami', '--json']], 'exactly one Linear call, and it is whoami');
+    assert.ok(!recorded.some((item) => item.argv[0] === 'me'));
+    assert.ok(!recorded.some((item) => item.argv[1] === 'status'));
     const canonical = await realpath(dir);
-    assert.ok(recorded.every((item) => item.cwd === canonical));
-    assert.ok(!recorded.some((item) => item.argv.includes('whoami')));
-    assert.ok(!recorded.some((item) => item.argv[0] === 'auth' && item.argv[1] === 'whoami'));
+    assert.equal(identity.dir, canonical);
+    assert.equal(identity.viewer.id, 'viewer-1');
+    assert.equal(identity.workspace.urlKey, 'nineai');
   } finally { process.env.PATH = old; await rm(dir, { recursive: true, force: true }); }
+});
+
+test('the gate fails fast when the folder binding is missing or the workspace does not match', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
+  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst a=process.argv.slice(2);if(a.includes('--expect-workspace')){console.error(JSON.stringify({ok:false,error:{code:'FORBIDDEN',exitCode:3,message:'workspace mismatch'}}));process.exit(3);}console.error(JSON.stringify({ok:false,error:{code:'AUTH_REQUIRED',exitCode:2,message:'no auth'}}));process.exit(2);`);
+  try {
+    await assert.rejects(validateProjectAuth(dir), /folder-local Linear authentication is missing/);
+    await assert.rejects(validateProjectAuth(dir, { workspace: 'nineai' }), /does not match the expected workspace/);
+  } finally { process.env.PATH = old; await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a hung Linear CLI call is bounded instead of freezing the poll', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'watcher-linear-timeout-'));
+  try {
+    const bin = join(dir, 'bin'); await mkdir(bin);
+    await writeFile(join(bin, 'linear'), '#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n', { mode: 0o700 });
+    await chmod(join(bin, 'linear'), 0o700);
+    await writeFile(join(dir, '.linear-placeholder'), '');
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath}`;
+    process.env.ADPC_LINEAR_TIMEOUT = '1s';
+    try {
+      const started = Date.now();
+      await assert.rejects(
+        () => runLinear(dir, ['me', '--json'], 'linear me'),
+        /LINEAR_TIMEOUT: linear me/,
+        'a hung linear child must surface as a timeout, not an endless await'
+      );
+      assert.ok(Date.now() - started < 20_000);
+    } finally { process.env.PATH = oldPath; delete process.env.ADPC_LINEAR_TIMEOUT; }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a perpetually advancing cursor fails at the page ceiling instead of looping forever', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'watcher-cursor-cap-'));
+  try {
+    const script = `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'issue') {
+  const i = a.indexOf('--cursor');
+  const next = i === -1 ? 1 : Number(a[i + 1]) + 1;
+  console.log(JSON.stringify({ issues: [], pageInfo: { hasNextPage: true, endCursor: String(next) } }));
+} else console.log('{}');`;
+    const project = join(dir, 'project');
+    await mkdir(project, { recursive: true });
+    await mkdir(join(project, '.linear'), { recursive: true });
+    await writeFile(join(project, '.linear', 'auth.json'), '{}');
+    const bin = join(dir, 'bin'); await mkdir(bin);
+    await writeFile(join(bin, 'linear'), script, { mode: 0o700 });
+    await chmod(join(bin, 'linear'), 0o700);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath}`;
+    try {
+      await assert.rejects(() => getAssignedIssues(project, 'P-NIN-22'), /pagination exceeded/);
+    } finally { process.env.PATH = oldPath; }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a repeating pagination cursor fails instead of looping forever', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'watcher-cursor-'));
+  try {
+    const script = `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'issue') console.log(JSON.stringify({ issues: [], pageInfo: { hasNextPage: true, endCursor: 'C1' } }));
+else console.log('{}');`;
+    const project = join(dir, 'project');
+    await mkdir(project, { recursive: true });
+    await mkdir(join(project, '.linear'), { recursive: true });
+    await writeFile(join(project, '.linear', 'auth.json'), '{}');
+    const bin = join(dir, 'bin'); await mkdir(bin);
+    await writeFile(join(bin, 'linear'), script, { mode: 0o700 });
+    await chmod(join(bin, 'linear'), 0o700);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath}`;
+    try {
+      await assert.rejects(() => getAssignedIssues(project, 'P-NIN-22'), /repeated pagination cursor/);
+    } finally { process.env.PATH = oldPath; }
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
