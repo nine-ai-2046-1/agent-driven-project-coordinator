@@ -164,6 +164,26 @@ The create deliberately carries no deadline: a create that never returns leaves 
 case is one stuck tick and a visible `POLL_ERROR`-free hang, never two owners. A deadline that cannot cancel
 the create would trade that for a permanent, ownerless lock.
 
+### 12. At-most-once dispatch, and a clock that cannot lease forever
+
+Two failure modes only appear once dispatch is time-bounded, and both were found by review rather than by the
+original repro.
+
+A timeout is not proof that nothing happened. `opencode run` may have delivered the work before the deadline
+killed it; throwing would leave the issue pending and the next tick would deliver it a second time. So a
+`DISPATCH_TIMEOUT` on the dispatch child is recorded as a dispatch and logged as `DISPATCH_UNCONFIRMED`. The
+choice is deliberate and stated: at-most-once, because a duplicate runs a worker against an issue that is
+already being handled, while an unconfirmed dispatch is visible in the log and on the issue.
+
+Session discovery is different: `session export` timing out means "we could not find out", so it propagates
+instead of being swallowed as "no such session" — otherwise a slow CLI would route the work to a stale
+candidate.
+
+Finally, freshness is bounded on both sides. `nowMs - updatedAt <= ttlMs` alone accepts a timestamp dated in
+the future, whose age stays negative however much wall time passes: a corrupt clock would restore the exact
+starvation this change removes. Claims more than `MAX_CLOCK_SKEW_MS` (60s) ahead are treated as stale, which
+still tolerates a concurrent heartbeat written by a machine whose clock is slightly ahead.
+
 ## Risks / Trade-offs
 
 - **A worker that legitimately runs longer than the TTL loses its capacity claim.** It must touch the

@@ -27,11 +27,18 @@ export function matchingAgents(registry: Registry, projectId: string): RegistryA
  * — only the agent's own writes do — so an unbounded flag silently starves the project queue.
  * An unparseable timestamp is treated as stale: a blocking signal must fail open.
  */
+export const MAX_CLOCK_SKEW_MS = 60_000;
+
 export function isFreshActive(agent: RegistryAgent, nowMs: number, ttlMs: number): boolean {
   if (agent.status !== 'active') return false;
   const updatedAt = Date.parse(agent.updatedAt);
   if (Number.isNaN(updatedAt)) return false;
-  return nowMs - updatedAt <= ttlMs;
+  const age = nowMs - updatedAt;
+  // A claim dated in the future is a corrupt clock, not a longer lease: `age` stays negative however much
+  // wall time passes, so accepting it would restore the very starvation this change removes. Allow only the
+  // skew a genuinely concurrent heartbeat can produce.
+  if (age < -MAX_CLOCK_SKEW_MS) return false;
+  return age <= ttlMs;
 }
 
 export function staleActiveAgents(registry: Registry, projectId: string, nowMs: number, ttlMs: number): RegistryAgent[] {
@@ -111,7 +118,12 @@ export async function dispatchOpenCode(sessionId: string, dispatch: Dispatch, wo
           if (entryDir === canonical) exists = true;
         }
       }
-    } catch { /* session export failed -> does not exist */ }
+    } catch (error) {
+      // A timeout is "we could not find out", not "the session is gone": swallowing it would let the caller
+      // fall through to a stale candidate and dispatch into a session nobody is watching.
+      if (error instanceof Error && error.message.startsWith('DISPATCH_TIMEOUT:')) throw error;
+      /* export failed for any other reason -> treat as not existing */
+    }
   }
   if (!exists) throw new SessionMissingError(sessionId, `OpenCode session ${sessionId} does not exist in ${canonical}; refusing to auto-create`);
   const result = await runWithTimeout('opencode', ['run', '--session', sessionId, dispatch.message], workspaceDir, timeoutMs);

@@ -26,7 +26,7 @@ async function fixture(active: boolean, monitorMixed = false) {
   if (monitorMixed) backlog.push({ id: 'NIN-24', uuid: 'u24', identifier: 'NIN-24', title: 'monitor', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-24', project: 'Monitor' });
   const linear = `#!/usr/bin/env node
 const a=process.argv.slice(2);
-if(a[0]==='auth'&&a[1]==='whoami') console.log(JSON.stringify({ok:true,data:{account:{id:'me',name:'me'},workspace:{id:'ws',name:'NineAI',urlKey:'nineai'}}}));
+if(a[0]==='auth'&&a[1]==='whoami') console.log(JSON.stringify({ok:true,data:{account:{id:'me',name:'me'},workspace:{id:'ws',name:'NineAI',urlKey:'nineai'}}}));else if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
 else if(a[0]==='issue') console.log(JSON.stringify({issues:a.includes('Backlog')?${JSON.stringify(backlog)}:[{id:'NIN-9',uuid:'u9',identifier:'NIN-9',title:'working',createdAt:'2026-01-01T00:00:00Z',status:'InProgress',statusType:'started',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:false}}));
 else if(a[0]==='comment') console.log(JSON.stringify({comments:[{id:'c1',body:'[CHECK-PROGRESS]',createdAt:'2026-01-02T00:00:00Z',author:{id:'stakeholder'}}]}));
 else console.log('{}');`;
@@ -182,7 +182,7 @@ test('real linear comment list string author + authorId shape dispatches FEEDBAC
     await writeFile(join(f.root, '.project-coordinator', 'adpc-session.json'), JSON.stringify({ sessionId: 'ses_main' }));
     await writeFile(join(f.bin, 'linear'), `#!/usr/bin/env node
 const a=process.argv.slice(2);
-if(a[0]==='auth'&&a[1]==='whoami') console.log(JSON.stringify({ok:true,data:{account:{id:'me',name:'me'},workspace:{id:'ws',name:'NineAI',urlKey:'nineai'}}}));
+if(a[0]==='auth'&&a[1]==='whoami') console.log(JSON.stringify({ok:true,data:{account:{id:'me',name:'me'},workspace:{id:'ws',name:'NineAI',urlKey:'nineai'}}}));else if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
 else if(a[0]==='issue') console.log(JSON.stringify({issues:a.includes('Backlog')?[]:[{id:'NIN-371',uuid:'u371',identifier:'NIN-371',title:'t',createdAt:'2026-01-01T00:00:00Z',status:'InProgress',statusType:'started',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:false}}));
 else if(a[0]==='comment') console.log(JSON.stringify({ok:true,data:[{id:'c_real_1',author:'Raymond同學',authorId:'6d2d2449-bf54-4c72-a1ff-ca3598de1155',body:'accepted the result',createdAt:'2026-12-03T09:26:18.640Z'}]}));
 else console.log('{}');`, { mode: 0o700 });
@@ -370,4 +370,29 @@ test('a workspace path that never resolves fails with a deadline instead of free
     await assert.rejects(withDeadline(new Promise<never>(() => {}), 50, 'realpath workspace'), /did not finish within 50ms/);
     assert.ok(Date.now() - started < 2_000);
   } finally { clearTimeout(keepAlive); }
+});
+
+test('a dispatch that times out counts as dispatched, so the next tick cannot deliver it twice (NIN-389 review)', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  await writeFile(join(f.bin, 'opencode'), `#!/usr/bin/env node
+const a=process.argv.slice(2);
+if(a[0]==='session'&&a[1]==='list'){console.log(JSON.stringify([{id:'ses_main'},{id:'ses_worker'}]));process.exit(0);}
+if(a[0]==='session'&&a[1]==='export'){console.log(JSON.stringify({info:{id:a[2],parentID:'ses_main',directory:process.cwd()},messages:[]}));process.exit(0);}
+require('node:fs').appendFileSync(${JSON.stringify(f.log)},JSON.stringify(a)+'\\n');
+setTimeout(()=>process.exit(0), 5000);
+`, { mode: 0o700 });
+  await chmod(join(f.bin, 'opencode'), 0o700);
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    const options = { projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false, dispatchTimeoutMs: 300 };
+    const first = await poll(options);
+    // Two dispatches timed out here (the NIN-9 feedback and the queued NIN-8); both are recorded, not thrown.
+    assert.equal(first.dispatches, 2, 'a timeout is recorded as a dispatch, not a failure');
+    const state = JSON.parse(await readFile(f.state, 'utf8'));
+    assert.deepEqual(state.pendingNewIssues['P-NIN-22'], [], 'the queue moves on, so a retry cannot re-run it');
+    await poll(options);
+    const runs = (await readFile(f.log, 'utf8')).trim().split('\n').filter(Boolean).length;
+    assert.equal(runs, 2, 'the second tick must not dispatch either issue again');
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });

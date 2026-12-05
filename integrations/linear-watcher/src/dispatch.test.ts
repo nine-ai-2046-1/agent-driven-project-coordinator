@@ -10,6 +10,16 @@ const freshStamp = (offsetMs = 0): string => new Date(Date.now() - offsetMs).toI
 const registry: Registry = { version: 1, workspace: '/w', agents: [{ projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_main-1', status: 'active', updatedAt: freshStamp() }] };
 const issue = (id: string, createdAt: string): LinearIssue => ({ id, uuid: id, identifier: id, title: id, createdAt, status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-22', project: 'Project' });
 
+test('a claim dated in the future is corrupt, not fresh (NIN-389 review)', async () => {
+  const { isFreshActive, MAX_CLOCK_SKEW_MS } = await import('./dispatch.js');
+  const now = Date.parse('2026-12-05T00:00:00Z');
+  const agent = (updatedAt: string) => ({ projectId: 'P', issueIds: [], sessionId: 's', status: 'active' as const, updatedAt });
+  assert.equal(isFreshActive(agent(new Date(now).toISOString()), now, 60_000), true);
+  assert.equal(isFreshActive(agent(new Date(now + MAX_CLOCK_SKEW_MS).toISOString()), now, 60_000), true, 'small skew is a concurrent heartbeat');
+  assert.equal(isFreshActive(agent(new Date(now + MAX_CLOCK_SKEW_MS + 1).toISOString()), now, 60_000), false, 'a far-future date must not lease capacity forever');
+  assert.equal(isFreshActive(agent(new Date(now + 86_400_000).toISOString()), now, 30 * 60_000), false);
+});
+
 test('new issue capacity gate queues while active and releases oldest once idle', () => {
   const state = emptyState();
   queueNewIssues(state, 'P-NIN-22', [issue('NIN-2', '2026-01-02T00:00:00Z'), issue('NIN-1', '2026-01-01T00:00:00Z')]);

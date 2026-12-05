@@ -128,9 +128,17 @@ export async function acquireLock(path: string): Promise<() => Promise<void>> {
       await handle.writeFile(`${process.pid}\n`, 'utf8');
       await handle.sync();
     } catch (error) {
-      // We hold the descriptor, so removing our own half-written lock cannot race anyone else.
+      // We hold the descriptor, so removing our own half-written lock cannot race anyone else. If even that
+      // fails, say so loudly: a stray lock refuses every later tick, and silently swallowing the cleanup error
+      // is how a running watcher stops polling without anyone noticing.
       await handle.close().catch(() => undefined);
-      await unlink(path).catch(() => undefined);
+      try {
+        await unlink(path);
+      } catch (cleanupError) {
+        const first = error instanceof Error ? error.message : String(error);
+        const second = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+        throw new Error(`lock ${path} could not be initialised (${first}) and the stray lock could not be removed (${second}); delete it before the next tick`);
+      }
       throw error;
     }
     await handle.close().catch(() => undefined);

@@ -16,6 +16,11 @@ block new-work dispatch.
 - **WHEN** a poll finds a pending new issue and the only matching record is `active` with an `updatedAt` older than the TTL
 - **THEN** the watcher dispatches at most the oldest pending `NEW-ISSUE` and SHALL NOT queue behind that record
 
+#### Scenario: Claim dated in the future
+- **WHEN** an `active` record's `updatedAt` is more than a minute ahead of the poll's clock
+- **THEN** the record is treated as stale and logged as `REGISTRY_STALE`, because its age can never grow and it
+  would otherwise hold capacity forever
+
 #### Scenario: Fresh active record still blocks
 - **WHEN** the matching record is `active` and its `updatedAt` is within the TTL
 - **THEN** the watcher queues the issue as pending and sends no `NEW-ISSUE`
@@ -124,6 +129,16 @@ there cannot cancel the create and would leave an ownerless lock.
 - **WHEN** a watcher is killed while holding the lock
 - **THEN** later ticks skip and log the existing-file error; clearing it is an operator action and no automatic
   takeover is attempted
+
+#### Scenario: A dispatch that times out after starting
+- **WHEN** `opencode run` is terminated for exceeding the dispatch timeout
+- **THEN** the issue is recorded as dispatched, `DISPATCH_UNCONFIRMED` is logged, and the next tick does not run
+  it again; the alternative — leaving it pending — delivers the same work twice
+
+#### Scenario: Session discovery times out
+- **WHEN** `session export` exceeds the dispatch timeout while checking whether a candidate exists
+- **THEN** the timeout propagates instead of being read as "the session does not exist", so the poll cannot fall
+  through to a stale candidate
 
 ### Requirement: Dispatch is bounded in time
 Each `opencode run` dispatch SHALL be terminated when it exceeds the configured dispatch timeout

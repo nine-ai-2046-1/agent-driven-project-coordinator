@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, commentDispatch, dispatchOpenCode, isFreshActive, nextNewIssueDispatch, queueNewIssues, staleActiveAgents } from './dispatch.js';
+import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, commentDispatch, dispatchOpenCode, isFreshActive, nextNewIssueDispatch, queueNewIssues, staleActiveAgents, type Dispatch } from './dispatch.js';
 import { getAssignedIssues, getLatestComment, validateProjectAuth } from './linear.js';
 import { acquireLock, atomicWriteJson, readJsonFile, readRegularFile, withDeadline } from './process.js';
 import type { Options, Registry, WatcherState } from './types.js';
@@ -27,6 +27,29 @@ async function loadRegistry(workspaceDir: string): Promise<Registry> {
 function removeDispatched(state: WatcherState, projectId: string, issueId: string): void {
   state.pendingNewIssues[projectId] = (state.pendingNewIssues[projectId] ?? []).filter((id) => id !== issueId);
   if (!state.dispatchedNewIssues.includes(issueId)) state.dispatchedNewIssues.push(issueId);
+}
+
+/**
+ * A dispatch child that times out has already been started, so it may well have delivered the work before the
+ * deadline killed it. Retrying on the next tick would then run the same issue twice, which is the failure mode
+ * that matters to an operator. So a `DISPATCH_TIMEOUT` on `opencode run` counts as dispatched and is logged as
+ * unconfirmed; every other failure still propagates and leaves the state untouched.
+ */
+async function dispatchOrRecordUnconfirmed(
+  candidates: string[],
+  event: Dispatch,
+  workspaceDir: string,
+  dryRun: boolean,
+  dispatchTimeoutMs: number
+): Promise<boolean> {
+  try {
+    return await dispatchToFirstLiveSession(candidates, event, workspaceDir, dryRun, dispatchTimeoutMs) !== null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/^DISPATCH_TIMEOUT: opencode dispatch/.test(message)) throw error;
+    console.error(`linear-watcher: DISPATCH_UNCONFIRMED ${event.issueId ?? event.projectId} — ${message}; recorded as dispatched so the next tick does not run it twice`);
+    return true;
+  }
 }
 
 export async function poll(options: Options): Promise<PollResult> {
@@ -68,7 +91,7 @@ export async function poll(options: Options): Promise<PollResult> {
     if (!event || !comment) continue;
     const candidates = await dispatchCandidates(registry, options.projectId, workspaceDir, issue.identifier, nowMs, busyTtlMs);
     if (candidates.length === 0) throw new Error(`no worker session is assigned to ${issue.identifier}`);
-    if (await dispatchToFirstLiveSession(candidates, event, workspaceDir, options.dryRun, dispatchTimeoutMs) !== null) {
+    if (await dispatchOrRecordUnconfirmed(candidates, event, workspaceDir, options.dryRun, dispatchTimeoutMs)) {
       state.processedComments[issue.identifier] = comment.id;
       dispatches++;
     }
@@ -77,7 +100,7 @@ export async function poll(options: Options): Promise<PollResult> {
   const event = nextNewIssueDispatch(registry, state, options.projectId, nowMs, busyTtlMs);
   if (event?.issueId) {
     const candidates = await dispatchCandidates(registry, options.projectId, workspaceDir, undefined, nowMs, busyTtlMs);
-    if (await dispatchToFirstLiveSession(candidates, event, workspaceDir, options.dryRun, dispatchTimeoutMs) !== null) {
+    if (await dispatchOrRecordUnconfirmed(candidates, event, workspaceDir, options.dryRun, dispatchTimeoutMs)) {
       removeDispatched(state, options.projectId, event.issueId);
       dispatches++;
     } else {

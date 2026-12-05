@@ -54,3 +54,6 @@
 - [x] 6.3 Run `npm run build` and `npm test` in `integrations/linear-watcher`; verify 60/60 pass
 - [x] 6.4 Run `openspec validate --all --strict`; verify the change validates
 - [x] 6.5 Collect ten independent reviews from ten distinct models over the diff, tests, and repro transcript, recording each verdict with its evidence
+- [x] 7.4 Record a timed-out dispatch as dispatched (`DISPATCH_UNCONFIRMED`) so the next tick cannot deliver it twice; test with two polls over a sleeping `opencode run`
+- [x] 7.5 Propagate a `session export` timeout instead of reading it as a missing session
+- [x] 7.6 Treat a claim dated more than 60s in the future as stale, with a boundary test
