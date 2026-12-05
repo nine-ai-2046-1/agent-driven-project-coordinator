@@ -83,7 +83,7 @@ export async function runWithTimeout(command: string, args: string[], cwd: strin
  * Waiting for a local write is cheaper than a duplicate dispatch, and this file has a single writer (the lock
  * holder), so there is nothing to race.
  */
-export async function atomicWriteJson(path: string, value: WatcherState): Promise<void> {
+export async function atomicWriteJson(path: string, value: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.tmp-${process.pid}-${Date.now()}`;
   const handle = await open(temporary, 'wx', 0o600);

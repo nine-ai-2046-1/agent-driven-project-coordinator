@@ -6,6 +6,8 @@ export interface RegistryAgent {
   sessionId: string;
   status: RegistryStatus;
   updatedAt: string;
+  /** Written by the watcher when a dispatch run ends; audit trail only, never used for liveness. */
+  lastRun?: { reason: 'completed' | 'timeout' | 'error'; exitCode?: number; at: string };
 }
 
 export interface Registry {

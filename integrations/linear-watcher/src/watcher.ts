@@ -5,6 +5,7 @@ import { getAssignedIssues, getLatestComment, validateProjectAuth } from './line
 import { acquireLock, atomicWriteJson, readJsonFile, readRegularFile, withDeadline } from './process.js';
 import type { Options, Registry, WatcherState } from './types.js';
 import { loadValidatedState, parseRegistry } from './validate.js';
+import { releaseClaim } from './release.js';
 import { filterMonitorIssues, loadMonitorBoundary } from './monitor.js';
 import { reconcileMonitor, type ReconcileResult } from './reconcile.js';
 
@@ -169,15 +170,25 @@ async function readCoordinatorSession(workspaceDir: string): Promise<string | un
 }
 
 async function dispatchToFirstLiveSession(candidates: string[], event: ReturnType<typeof nextNewIssueDispatch>, workspaceDir: string, dryRun: boolean, timeoutMs: number): Promise<string | null> {
+  if (!event) return null;
+  const dispatchEvent: NonNullable<ReturnType<typeof nextNewIssueDispatch>> = event;
   for (const sessionId of candidates) {
+    // The claim this run owns is released the moment the run ends, so the next tick can move immediately
+    // instead of waiting out the whole busy TTL. The agent's own heartbeat still wins: the release is a CAS
+    // that only touches a claim written at or after this run started.
+    const runStartedAtMs = Date.now();
     try {
-      await dispatchOpenCode(sessionId, event as NonNullable<typeof event>, workspaceDir, dryRun, timeoutMs);
+      const exitCode = await dispatchOpenCode(sessionId, dispatchEvent, workspaceDir, dryRun, timeoutMs);
+      await releaseClaim(workspaceDir, dispatchEvent.projectId, sessionId, runStartedAtMs, { kind: 'completed', exitCode }, dispatchEvent.issueId);
       return sessionId;
     } catch (error) {
       if (error instanceof SessionMissingError) {
         console.error(`linear-watcher: SESSION_MISSING ${error.sessionId} — trying the next candidate`);
         continue;
       }
+      const message = error instanceof Error ? error.message : String(error);
+      const timedOut = message.startsWith('DISPATCH_TIMEOUT:');
+      await releaseClaim(workspaceDir, dispatchEvent.projectId, sessionId, runStartedAtMs, timedOut ? { kind: 'timeout', exitCode: 124 } : { kind: 'error' }, dispatchEvent.issueId);
       throw error;
     }
   }
