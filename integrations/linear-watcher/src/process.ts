@@ -145,7 +145,15 @@ export async function acquireLock(path: string): Promise<() => Promise<void>> {
       }
       throw error;
     }
-    await handle.close().catch(() => undefined);
+    // A close that fails after the pid was written still leaves a lock; say so instead of swallowing it,
+    // because a silent failure here is how a watcher stops polling with nobody noticing.
+    try {
+      await handle.close();
+    } catch (closeError) {
+      lockReservations.delete(path);
+      const why = closeError instanceof Error ? closeError.message : String(closeError);
+      throw new Error(`lock ${path} was written but its descriptor could not be closed (${why}); delete it before the next tick`);
+    }
     lockReservations.delete(path);
     heldLocks.add(path);
   } catch (error) {
