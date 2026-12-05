@@ -145,8 +145,26 @@ call, and the work continues after the tick has given up. For reads, `stat` and 
 is wanted — the answer is either there or the tick moves on. For the state write and the lock create it is
 not: a tick that abandoned the write at the deadline while the rename landed afterwards would let the next
 tick read pre-dispatch state and dispatch the same issue twice, and a create that landed after the deadline
-would leave a lock nobody owns, which every later tick refuses. Those two are therefore unbounded on purpose
-(§11) instead of pretending the deadline cancels them.
+would leave a lock nobody owns, which every later tick refuses. Those three are therefore unbounded on purpose
+(§11) instead of pretending the deadline cancels them. Exhaustively, the unbounded set is:
+
+1. the state write (`atomicWriteJson`: temp write, fsync, rename);
+2. lock acquisition (`acquireLock`: create, write, close, and the cleanup unlink of the file just created);
+3. lock release (`unlink` in the poll's `finally`).
+
+Release is unbounded for the same reason as the other two: a deadline cannot cancel the call, and an abandoned
+release would leave a lock every later tick refuses, which is the strand this change exists to avoid. A release
+that is merely late is harmless — the file is gone either way — but a release that is *stuck* holds the tick,
+and that is the price of never stranding.
+
+Two residuals are accepted rather than fixed, and are stated here so no reader assumes they are handled:
+
+- A descendant that calls `setsid` leaves the child's process group and therefore survives `kill(-pgid)`. The
+  tick still records that dispatch as unconfirmed and does not deliver it again, so the symptom is a delegate
+  finishing late, not a duplicate dispatch.
+- `fsGuard` bounds waiting, not the syscall, so a read left running after its deadline can occupy a libuv
+  thread-pool slot that a later write waits on. The lock is released in `finally` and reads are idempotent, so
+  the next tick's work is delayed, not corrupted.
 
 ### 11. The lock has one owner, and ownership is never inferred
 
