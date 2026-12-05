@@ -1,7 +1,7 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { commentDispatch, dispatchOpenCode, mainSession, nextNewIssueDispatch, queueNewIssues } from './dispatch.js';
-import { getAssignedIssues, getLatestComment, getViewer, validateProjectAuth } from './linear.js';
+import { getAssignedIssues, getLatestComment, validateProjectAuth } from './linear.js';
 import { acquireLock, atomicWriteJson, readJsonFile } from './process.js';
 import type { Options, Registry, WatcherState } from './types.js';
 import { loadValidatedState, parseRegistry } from './validate.js';
@@ -27,9 +27,10 @@ function removeDispatched(state: WatcherState, projectId: string, issueId: strin
 }
 
 export async function poll(options: Options): Promise<PollResult> {
-  const projectDir = await validateProjectAuth(options.projectDir);
+  const auth = await validateProjectAuth(options.projectDir);
+  const projectDir = auth.dir;
   const workspaceDir = await realpath(options.workspaceDir);
-  const viewer = await getViewer(projectDir);
+  const viewer = auth.viewer;
   const registry = await loadRegistry(workspaceDir);
   const state = await loadValidatedState(options.statePath);
   const assigned = await getAssignedIssues(projectDir, options.projectId);
