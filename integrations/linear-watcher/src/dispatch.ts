@@ -87,8 +87,8 @@ export function nextNewIssueDispatch(registry: Registry, state: WatcherState, pr
   return { projectId, message: `NEW-ISSUE ${projectId}`, kind: 'new-issue', issueId: queue[0]! };
 }
 
-export async function dispatchOpenCode(sessionId: string, dispatch: Dispatch, workspaceDir: string, dryRun: boolean, timeoutMs: number = DEFAULT_DISPATCH_TIMEOUT_MS): Promise<void> {
-  if (dryRun) return;
+export async function dispatchOpenCode(sessionId: string, dispatch: Dispatch, workspaceDir: string, dryRun: boolean, timeoutMs: number = DEFAULT_DISPATCH_TIMEOUT_MS): Promise<number> {
+  if (dryRun) return 0;
   const rawSessions = await bounded('opencode', ['session', 'list', '--format', 'json'], workspaceDir, 'opencode session discovery', timeoutMs);
   let entries: unknown;
   try { entries = JSON.parse(rawSessions); } catch { throw new Error('opencode session list returned invalid JSON'); }
@@ -129,4 +129,5 @@ export async function dispatchOpenCode(sessionId: string, dispatch: Dispatch, wo
   const result = await runWithTimeout('opencode', ['run', '--session', sessionId, dispatch.message], workspaceDir, timeoutMs);
   if (result.timedOut) throw new Error(`DISPATCH_TIMEOUT: opencode dispatch exceeded ${timeoutMs}ms; child was terminated`);
   if (result.code !== 0) throw new Error(`opencode dispatch failed (${result.code}): ${result.stderr.trim() || 'no diagnostic'}`);
+  return result.code;
 }

@@ -178,8 +178,8 @@ async function dispatchToFirstLiveSession(candidates: string[], event: ReturnTyp
     // that only touches a claim written at or after this run started.
     const runStartedAtMs = Date.now();
     try {
-      await dispatchOpenCode(sessionId, dispatchEvent, workspaceDir, dryRun, timeoutMs);
-      await releaseClaim(workspaceDir, dispatchEvent.projectId, sessionId, runStartedAtMs, { kind: 'completed' }, dispatchEvent.issueId);
+      const exitCode = await dispatchOpenCode(sessionId, dispatchEvent, workspaceDir, dryRun, timeoutMs);
+      await releaseClaim(workspaceDir, dispatchEvent.projectId, sessionId, runStartedAtMs, { kind: 'completed', exitCode }, dispatchEvent.issueId);
       return sessionId;
     } catch (error) {
       if (error instanceof SessionMissingError) {
