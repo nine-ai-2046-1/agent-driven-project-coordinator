@@ -16,6 +16,7 @@ printf '{}\n' > "$WORK/project/.linear/auth.json"
 cat > "$WORK/bin/linear" <<EOF
 #!/usr/bin/env bash
 if [[ "\$1" == auth ]]; then printf '{"ok":true,"data":{"authenticated":true}}\n'; exit 0; fi
+if [[ "\$1" == me ]]; then printf '{"id":"u_bot","name":"test-bot"}\n'; exit 0; fi
 if [[ "\$1" == project && "\$2" == get ]]; then
   case "\$3" in 24|P-NIN-24) cat "$FIXTURE"; exit 0;; *) exit 4;; esac
 fi

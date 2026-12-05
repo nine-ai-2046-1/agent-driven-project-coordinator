@@ -18,8 +18,8 @@ export async function resolveMonitorProject(raw: string, cwd: string): Promise<A
   await requireLocalAuth(cwd);
   const auth = await run('linear', ['auth', 'status', '--json'], cwd);
   if (auth.code !== 0) throw new Error(`folder-local Linear auth validation failed (${auth.code})`);
-  const whoami = await run('linear', ['auth', 'whoami', '--json'], cwd);
-  if (whoami.code !== 0) throw new Error(`folder-local Linear identity validation failed (${whoami.code})`);
+  const viewer = await run('linear', ['me', '--json'], cwd);
+  if (viewer.code !== 0) throw new Error(`folder-local Linear identity validation failed (${viewer.code})`);
   const reference = input.projectId ?? input.number!.toString();
   let result = await run('linear', ['project', 'get', reference, '--json'], cwd);
   if (result.code === 4 && input.number !== undefined) {

@@ -27,7 +27,7 @@ The core uses strict TypeScript compiled to dependency-free JavaScript and Node'
 Linear and OpenCode commands use `spawn`/`spawnSync` with argument arrays, fixed executables, inherited environment limited to normal operation, and an explicit validated CWD. Shell execution is disabled. JSON is parsed and shape-checked before decisions. This prevents identifiers/comments from becoming command injection input.
 
 ### Local auth gate before any state or dispatch work
-`linear auth status --json` and `linear auth whoami --json` run in the target project folder. The optional `--project-dir` must be an existing directory, is resolved canonically, and must contain the local `.linear/auth.json`; no `linear --cwd` fallback or parent traversal is used. Any failure exits before runtime state changes or OpenCode calls.
+`linear auth status --json` and `linear me --json` run in the target project folder. The optional `--project-dir` must be an existing directory, is resolved canonically, and must contain the local `.linear/auth.json`; no `linear --cwd` fallback or parent traversal is used. Any failure exits before runtime state changes or OpenCode calls.
 
 ### Versioned atomic watcher state
 State is stored outside tracked source in a configurable runtime path, defaulting under the target coordinator workspace's `.project-coordinator/` data location rather than `agent-registry.json`. It contains schema version, processed comment IDs, queued pending project issues, and last dispatch timestamps. Writes use temp-file fsync, rename, and restrictive permissions. Corrupt/unknown state is a hard stop.

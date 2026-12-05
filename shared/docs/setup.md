@@ -61,5 +61,5 @@ ADPC verifies the ID in the exact OpenCode project session list and resumes with
 - `adpc watcher status --json`: inspect exact-project process identity and heartbeat.
 - `adpc watchers list --json`: inspect all known inventories, stale state, logs, and UTC+8 display times.
 - Stale lifecycle/install/setup lock: verify no process is active before manual removal; automatic takeover is intentionally disabled.
-- Wrong-account auth: run `linear auth login` in the exact project, then verify `linear auth whoami --json` there.
+- Wrong-account auth: run `linear auth login` in the exact project, then verify `linear me --json` there.
 - Copilot/Cursor coordinator command: unsupported by design; use static setup only until a documented session API exists.
