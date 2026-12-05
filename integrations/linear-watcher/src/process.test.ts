@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -80,4 +80,17 @@ test('the poll lock is exclusive and a foreign holder is never silently taken ov
     await assert.rejects(acquireLock(path), (error: NodeJS.ErrnoException) => error.code === 'EEXIST');
     assert.equal((await readFile(path, 'utf8')).trim(), '2147483640', 'the foreign lock is left untouched');
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a SIGTERM-ignoring descendant is hard-killed even when the direct child exits first', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'watcher-descendant-'));
+  const marker = join(dir, 'late.txt');
+  try {
+    // The outer shell dies on SIGTERM; the inner one ignores it, sleeps past the tick, then writes.
+    const result = await runWithTimeout('/bin/sh', ['-c', `trap '' TERM; (trap '' TERM; sleep 2; echo late > ${JSON.stringify(marker)}) & sleep 30`], dir, 300, 300, 200);
+    assert.equal(result.timedOut, true);
+    assert.equal(result.code, 124);
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await assert.rejects(() => access(marker), 'the group must be killed when the direct child closes after SIGTERM');
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

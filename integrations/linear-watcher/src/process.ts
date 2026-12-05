@@ -51,6 +51,10 @@ export async function runWithTimeout(command: string, args: string[], cwd: strin
     const resolveOnce = (code: number | null) => {
       if (settled) return;
       settled = true;
+      // `close` only means our direct child's stdio closed: a descendant that ignored SIGTERM can
+      // still be running in the group. On a timeout the group gets the hard kill regardless, so the
+      // tick never proceeds while a delegate it gave up on is still alive to write.
+      if (timedOut) signal('SIGKILL');
       for (const item of timers) clearTimeout(item);
       child.stdout?.destroy();
       child.stderr?.destroy();

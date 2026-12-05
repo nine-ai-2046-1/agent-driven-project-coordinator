@@ -20,7 +20,7 @@ async function fakeLinear(projectDir: string, body: string): Promise<string> {
 
 test('auth and issue polling paginate using the target folder', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
-  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst a=process.argv.slice(2);\nif(a[0]==='issue'){const next=a.includes('--cursor')?'':',C2'; console.log(JSON.stringify({issues:[{id:'NIN-'+(next?'2':'1'),uuid:'u',identifier:'NIN-'+(next?'2':'1'),title:'x',createdAt:'2026-01-01T00:00:00Z',status:'Backlog',statusType:'backlog',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:!!next,endCursor:next||null}}));} else if(a[0]==='auth'&&a[1]==='whoami'){console.log(JSON.stringify({ok:true,data:{account:{id:'v',name:'v'},workspace:{id:'ws',name:'P',urlKey:'p'}}}));} else console.log('{}');`);
+  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst a=process.argv.slice(2);\nif(a[0]==='issue'){const next=a.includes('--cursor')?'':',C2'; console.log(JSON.stringify({issues:[{id:'NIN-'+(next?'2':'1'),uuid:'u',identifier:'NIN-'+(next?'2':'1'),title:'x',createdAt:'2026-01-01T00:00:00Z',status:'Backlog',statusType:'backlog',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:!!next,endCursor:next||null}}));} else if(a[0]==='auth'&&a[1]==='whoami'){console.log(JSON.stringify({ok:true,data:{account:{id:'v',name:'v'},workspace:{id:'ws-1',name:'W',urlKey:'nineai'}}}));} else console.log('{}');`);
   try {
     await validateProjectAuth(dir);
     const result = await getAssignedIssues(dir, 'P-NIN-22');
