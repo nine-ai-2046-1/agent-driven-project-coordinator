@@ -165,6 +165,9 @@ Two residuals are accepted rather than fixed, and are stated here so no reader a
 - `fsGuard` bounds waiting, not the syscall, so a read left running after its deadline can occupy a libuv
   thread-pool slot that a later write waits on. The lock is released in `finally` and reads are idempotent, so
   the next tick's work is delayed, not corrupted.
+- External Linear writes (`issue status`, done by a bounded child) can land after the tick that gave up on
+  them, so the monitor may briefly show a status one tick behind. The next tick re-derives it from the
+  registry, so the correction is a tick away, not permanent.
 
 ### 11. The lock has one owner, and ownership is never inferred
 
