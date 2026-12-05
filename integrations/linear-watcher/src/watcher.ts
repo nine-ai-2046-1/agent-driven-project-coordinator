@@ -179,7 +179,7 @@ async function dispatchToFirstLiveSession(candidates: string[], event: ReturnTyp
     const runStartedAtMs = Date.now();
     try {
       await dispatchOpenCode(sessionId, dispatchEvent, workspaceDir, dryRun, timeoutMs);
-      await releaseClaim(workspaceDir, dispatchEvent.projectId, sessionId, runStartedAtMs, { kind: 'completed' });
+      await releaseClaim(workspaceDir, dispatchEvent.projectId, sessionId, runStartedAtMs, { kind: 'completed' }, dispatchEvent.issueId);
       return sessionId;
     } catch (error) {
       if (error instanceof SessionMissingError) {
@@ -188,7 +188,7 @@ async function dispatchToFirstLiveSession(candidates: string[], event: ReturnTyp
       }
       const message = error instanceof Error ? error.message : String(error);
       const timedOut = message.startsWith('DISPATCH_TIMEOUT:');
-      await releaseClaim(workspaceDir, dispatchEvent.projectId, sessionId, runStartedAtMs, timedOut ? { kind: 'timeout', exitCode: 124 } : { kind: 'error' });
+      await releaseClaim(workspaceDir, dispatchEvent.projectId, sessionId, runStartedAtMs, timedOut ? { kind: 'timeout', exitCode: 124 } : { kind: 'error' }, dispatchEvent.issueId);
       throw error;
     }
   }

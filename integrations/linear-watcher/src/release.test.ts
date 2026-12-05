@@ -43,3 +43,25 @@ test('timeout releases with exit code 124', () => {
   assert.equal(next?.agents[0]!.lastRun?.reason, 'timeout');
   assert.equal(next?.agents[0]!.lastRun?.exitCode, 124);
 });
+
+test('releases the record that covers this issue even when a different session holds it', () => {
+  // Real shape: the watcher dispatches into adpc-session, while the blocking record was appended by the worker.
+  const next = releaseClaimInRegistry(
+    registryWith({ sessionId: 'ses_worker', issueIds: ['NIN-397', 'NIN-398'], updatedAt: '2026-12-05T11:00:20.000Z' }),
+    'P-NIN-27',
+    'ses_coordinator',
+    runStartedAtMs,
+    { kind: 'completed', exitCode: 0 },
+    nowMs,
+    'NIN-397'
+  );
+  assert.equal(next?.agents[0]!.status, 'idle');
+  assert.equal(next?.agents[0]!.lastRun?.reason, 'completed');
+});
+
+test('issue anchoring does not release a record covering a different issue', () => {
+  assert.equal(
+    releaseClaimInRegistry(registryWith({ sessionId: 'ses_worker', issueIds: ['NIN-399'] }), 'P-NIN-27', 'ses_coordinator', runStartedAtMs, { kind: 'completed' }, nowMs, 'NIN-397'),
+    null
+  );
+});

@@ -25,15 +25,27 @@ export function registryPath(workspaceDir: string): string {
  * claim from that run. A newer claim (a later run in the same session) is left alone, so a late release can
  * never free a slot another dispatch is using.
  */
+/** A record blocks this issue when it is the one dispatched (same session) or the one covering this issue. */
+function ownsRun(agent: RegistryAgent, projectId: string, sessionId: string, issueId: string | undefined): boolean {
+  if (agent.projectId !== projectId) return false;
+  if (agent.sessionId === sessionId) return true;
+  return issueId !== undefined && agent.issueIds.includes(issueId);
+}
+
 export function releaseClaimInRegistry(
   registry: Registry,
   projectId: string,
   sessionId: string,
   runStartedAtMs: number,
   outcome: RunOutcome,
-  nowMs: number
+  nowMs: number,
+  issueId?: string
 ): Registry | null {
-  const index = registry.agents.findIndex((agent) => agent.projectId === projectId && agent.sessionId === sessionId);
+  // The registry is written by the agent side, so the session that holds the claim is often not the
+  // session the watcher dispatched into (`adpc-session.json` vs the worker that appended a record). The
+  // issue id is the stable anchor: releasing the record that covers this issue is still evidence-backed,
+  // because this run is the one that just serviced it.
+  const index = registry.agents.findIndex((agent) => agent.status === 'active' && ownsRun(agent, projectId, sessionId, issueId));
   if (index < 0) return null;
   const agent = registry.agents[index]!;
   if (agent.status !== 'active') return null;
@@ -57,7 +69,8 @@ export async function releaseClaim(
   projectId: string,
   sessionId: string,
   runStartedAtMs: number,
-  outcome: RunOutcome
+  outcome: RunOutcome,
+  issueId?: string
 ): Promise<'released' | 'skipped'> {
   const path = registryPath(workspaceDir);
   let registry: Registry;
@@ -68,12 +81,12 @@ export async function releaseClaim(
     console.error(`linear-watcher: RELEASE_SKIPPED session=${sessionId} reason=registry-unreadable code=${code ?? 'unknown'}`);
     return 'skipped';
   }
-  const next = releaseClaimInRegistry(registry, projectId, sessionId, runStartedAtMs, outcome, Date.now());
+  const next = releaseClaimInRegistry(registry, projectId, sessionId, runStartedAtMs, outcome, Date.now(), issueId);
   if (!next) {
-    console.error(`linear-watcher: RELEASE_SKIPPED session=${sessionId} reason=claim-changed kind=${outcome.kind}`);
+    console.error(`linear-watcher: RELEASE_SKIPPED session=${sessionId} issue=${issueId ?? 'n/a'} reason=claim-changed kind=${outcome.kind}`);
     return 'skipped';
   }
   await atomicWriteJson(path, next);
-  console.error(`linear-watcher: REGISTRY_RELEASED session=${sessionId} kind=${outcome.kind} exit=${outcome.exitCode ?? 'n/a'}`);
+  console.error(`linear-watcher: REGISTRY_RELEASED session=${sessionId} issue=${issueId ?? 'n/a'} kind=${outcome.kind} exit=${outcome.exitCode ?? 'n/a'}`);
   return 'released';
 }
