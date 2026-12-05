@@ -95,6 +95,33 @@ progressing" signal beyond the monitor's `STALE_WORKING_ALERT` warning.
 **Workaround.** Post `[CHECK-PROGRESS]` on the card; the warning threshold is 10 minutes
 (`DEFAULT_STALE_WARN_MS`) and advisory only — it never changes a registry state.
 
+## Verdict — what we decided *not* to build, and why
+
+**Cross-issue dependencies are not a watcher concern. Do not build a "wait for the blocker" gate.**
+
+- The release condition for such a gate would be `Done`, and `Done` is human-set by design (a worker may only
+  reach `ReadyForReview`). An automatic gate therefore waits on a signal that may never arrive, which is
+  starvation of exactly the class NIN-389 fixed. Any blocking signal in a poll loop must fail open; a *gate*
+  cannot, so we do not add one.
+- Ordering is already the dispatching agent's job in practice: the dispatch message is `NEW-ISSUE <projectId>`
+  — **no issue identifier** — so the worker scans `Backlog` and chooses the card itself. Prompt discipline
+  ("read `blockedBy` first; if blocked, comment `BLOCKED: <id>` and take the next card; never report a blocked
+  card as done") covers the requirement with no code.
+- **But prompt-only has a real trap:** the watcher marks `queue[0]` as dispatched after the run regardless of
+  which card the agent actually worked on (G3). So if the worker skips `queue[0]`, that identifier is burned
+  silently and never dispatched again. A prompt-level skip is therefore only safe once G3 is fixed.
+- Human gate that works today: keep dependent cards in `Todo` (or unassigned), move the blocker to `Done`, then
+  set the dependent card to `Backlog` and assign the watcher's viewer. Next tick picks it up.
+
+**What is worth doing first: G3, not G2.** G3 is ~10 lines on data the poll has already fetched (prune
+`pendingNewIssues` against the live `Backlog` list, key `dispatchedNewIssues` on `identifier + updatedAt`), and
+it removes the "cancel does not cancel / re-run is impossible / skip burns the card" footgun. G2's *skip* filter
+is a reasonable follow-up on top of that; the *wait* gate is not.
+
+**Ordering / priority / concurrency in the watcher: out of scope.** Adding them reopens the single-claim model
+that keeps dispatch safe, and there is no evidence yet that the queue depth justifies the risk. Serial,
+FIFO, one at a time is the accepted behaviour for now.
+
 ## If any of this is to be closed
 
 Order by risk, cheapest first:
