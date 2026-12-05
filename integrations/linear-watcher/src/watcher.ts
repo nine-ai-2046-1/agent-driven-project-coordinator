@@ -94,6 +94,10 @@ export async function poll(options: Options): Promise<PollResult> {
     if (await dispatchOrRecordUnconfirmed(candidates, event, workspaceDir, options.dryRun, dispatchTimeoutMs)) {
       state.processedComments[issue.identifier] = comment.id;
       dispatches++;
+      // Persist immediately: a later failure in this poll (comment fetch, monitor
+      // reconcile) must not lose the record of a dispatch that already happened,
+      // or the next tick will deliver the same issue twice.
+      await atomicWriteJson(options.statePath, state);
     }
   }
 
@@ -103,6 +107,7 @@ export async function poll(options: Options): Promise<PollResult> {
     if (await dispatchOrRecordUnconfirmed(candidates, event, workspaceDir, options.dryRun, dispatchTimeoutMs)) {
       removeDispatched(state, options.projectId, event.issueId);
       dispatches++;
+      await atomicWriteJson(options.statePath, state);
     } else {
       console.error(`linear-watcher: deferring ${event.issueId} — no live coordinator/worker session in agent-registry.json or .project-coordinator/adpc-session.json`);
     }

@@ -50,12 +50,15 @@ test('preflight gate is a single folder-scoped auth whoami call (NIN-391)', asyn
     const identity = await validateProjectAuth(dir);
     const recorded = (await readFile(calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
     assert.deepEqual(recorded.map((item) => item.argv), [['auth', 'whoami', '--json']], 'exactly one Linear call, and it is whoami');
+    assert.ok(recorded.every((item) => typeof item.cwd === 'string'));
     assert.ok(!recorded.some((item) => item.argv[0] === 'me'));
     assert.ok(!recorded.some((item) => item.argv[1] === 'status'));
     const canonical = await realpath(dir);
+    assert.ok(recorded.every((item) => item.cwd === canonical), 'every Linear call runs in the folder');
     assert.equal(identity.dir, canonical);
     assert.equal(identity.viewer.id, 'viewer-1');
-    assert.equal(identity.workspace.urlKey, 'nineai');
+    assert.equal(identity.viewer.name, 'Viewer One');
+    assert.deepEqual(identity.workspace, { id: 'ws-1', name: 'NineAI', urlKey: 'nineai' });
   } finally { process.env.PATH = old; await rm(dir, { recursive: true, force: true }); }
 });
 
