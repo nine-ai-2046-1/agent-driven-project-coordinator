@@ -63,35 +63,21 @@ test('runWithTimeout kills descendants that hold the pipes open (group signal + 
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('a lock left by a dead pid is reclaimed, a live one is respected (NIN-389 review F22)', async () => {
-  const { acquireLock } = await import('./process.js');
-  const root = await mkdtemp(join(tmpdir(), 'lock-reclaim-'));
+test('the poll lock is exclusive and a foreign holder is never silently taken over (NIN-389)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lock-excl-'));
   const path = join(root, 'watch.lock');
   try {
-    await writeFile(path, '2147483640\n');
     const release = await acquireLock(path);
-    assert.equal((await readFile(path, 'utf8')).trim(), String(process.pid), 'the dead pid lock is replaced by ours');
+    assert.equal((await readFile(path, 'utf8')).trim(), String(process.pid), 'the lock records its owner');
+    await assert.rejects(acquireLock(path), (error: NodeJS.ErrnoException) => error.code === 'EEXIST');
     await release();
     await assert.rejects(readFile(path, 'utf8'), 'releasing removes the lock');
 
-    // In-process contention is refused even though the pid looks like our own.
-    const held = await acquireLock(path);
+    // Another process owns this lock. Taking it over would mean deciding "it is stale" from outside, which is
+    // check-then-act on a file the owner may be re-creating: two polls at once means duplicate dispatches.
+    // Safe reclaim is NIN-394; here the lock simply stays refused.
+    await writeFile(path, '2147483640\n');
     await assert.rejects(acquireLock(path), (error: NodeJS.ErrnoException) => error.code === 'EEXIST');
-    await held();
-
-    // A lock carrying our own pid but not held by us is a leftover from a failed release: reclaimed.
-    await writeFile(path, `${process.pid}\n`);
-    const recovered = await acquireLock(path);
-    await recovered();
-
-    // An empty lock is only reclaimed once it is old enough that no live process can still be writing it.
-    await writeFile(path, '');
-    await assert.rejects(acquireLock(path), (error: NodeJS.ErrnoException) => error.code === 'EEXIST');
-    const old = new Date(Date.now() - 600_000);
-    const { utimes } = await import('node:fs/promises');
-    await utimes(path, old, old);
-    const release2 = await acquireLock(path);
-    assert.equal((await readFile(path, 'utf8')).trim(), String(process.pid));
-    await release2();
+    assert.equal((await readFile(path, 'utf8')).trim(), '2147483640', 'the foreign lock is left untouched');
   } finally { await rm(root, { recursive: true, force: true }); }
 });

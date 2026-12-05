@@ -16,7 +16,9 @@ That rules out "expire the record in place", so freshness has to be evaluated at
 - A stale `active` record must never starve the new-work queue.
 - A stale `active` record must not keep the monitor stuck on `Agent-working`.
 - No single poll failure may end the process.
-- No dispatch may hang a poll indefinitely.
+- No dispatch may hold a poll open indefinitely: the poll stops waiting at a deadline and the child is
+  signalled. (A deadline bounds waiting, not the kernel call, so this is a liveness guarantee for the loop,
+  not a claim that every syscall returns.)
 - Every guarantee must be provable by a test that fails on the pre-fix commit.
 
 ## Non-Goals
@@ -138,18 +140,25 @@ filesystem resolution on the poll path (`realpath`/`stat` for the workspace, the
 auth file and the opencode session directory) goes through
 `fsGuard()`, a 30s deadline — the same guard wraps the file reads themselves, the state write, and lock
 acquisition and release, and every `close()` (a wedged close must not outlive the deadline that already
-fired), so an unresponsive
-mount cannot hold the tick.
+fired). A deadline bounds *waiting*, not the operation: the syscall
+and its worker thread keep running, so after a timeout two operations on the same path can overlap. That is
+fine for reads and for the single-writer state file; where an overlap would be harmful, the design avoids the
+deadline instead of pretending it cancels work (see §11).
 
-### 11. A bounded lock must also be a reclaimable lock
+### 11. The lock keeps its ownership semantics
 
 Adding a deadline to lock initialisation introduced a new way to strand the watcher: a tick that times out
-between creating the lock file and writing its pid would leave an empty lock that every later tick refuses,
-so the loop would keep running while never polling — the original symptom, one layer down. Acquisition now
-removes a lock whose pid is dead, removes the file it just created if initialisation fails, and reclaims a
-lock carrying its own pid that it no longer holds (a failed release must not stop it polling). Reclamation is
-a rename the contenders race on, so exactly one proceeds and the rest treat the lock as owned — reclaiming by
-"stat then unlink" would let two ticks both start polling, which is worse than skipping a tick.
+between creating the lock file and writing its pid leaves an empty lock that every later tick refuses. So
+acquisition now removes the file it just created when initialisation fails — it holds the descriptor, so that
+unlink cannot race a live owner — and same-process concurrency is refused synchronously by a reservation set,
+which needs no filesystem race at all.
+
+Cross-process stale-lock reclaim was built during review and then removed. "The owner is dead" is
+check-then-act over a file another watcher may be re-creating at the same instant, and because a fired
+deadline does not cancel the operation it raced, a reclaim verdict can overlap with the owner it just
+declared dead: two polls at once, duplicate dispatches. That is a different bug from NIN-389 (registry
+capacity, not lock ownership) and is tracked as NIN-394. The cost is stated plainly: a lock orphaned by a
+killed watcher still needs an operator to remove it, exactly as on `main`.
 
 ## Risks / Trade-offs
 

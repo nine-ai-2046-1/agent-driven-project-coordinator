@@ -89,67 +89,33 @@ export async function atomicWriteJson(path: string, value: WatcherState): Promis
   }
 }
 
-function pidAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
-}
-
-const EMPTY_LOCK_GRACE_MS = 60_000;
-
 /** Locks this process currently holds, and attempts in flight (a reservation guards the create window). */
 const heldLocks = new Set<string>();
 const lockReservations = new Set<string>();
 
 /**
- * Decide whether an existing lock belongs to nobody, and if so remove it *atomically*.
+ * Take the poll lock with `O_EXCL`.
  *
- * Reclamation renames the lock away before anything is re-created: `rename` succeeds for exactly one
- * contender, so two ticks cannot both conclude "it was stale" and then both start polling. A contender that
- * loses the race gets ENOENT, treats the lock as owned, and simply skips this tick.
- *
- * A lock recording our own pid is also reclaimed: that can only be left by our own failed release, and
- * refusing it would strand this process forever.
+ * Cross-process stale-lock reclamation is deliberately *not* attempted. "This lock is stale" is a
+ * check-then-act over a file that another watcher may be re-creating at the same instant, and a wrong verdict
+ * runs two polls at once, which duplicates dispatches. NIN-389 is about registry capacity, not lock
+ * ownership, so the lock keeps main's semantics: the creator removes it, and a lock orphaned by a crash is an
+ * operator problem (NIN-394 tracks a safe reclaim). What stays is the part that needs no filesystem race —
+ * a synchronous reservation stops two concurrent ticks of this process from both reaching `open`.
  */
-async function reclaimStaleLock(path: string): Promise<boolean> {
-  let raw: string;
-  let mtimeMs: number;
-  try {
-    mtimeMs = (await fsGuard(stat(path), 'stat lock file')).mtimeMs;
-    raw = await fsGuard(readRegularFile(path), 'read lock file');
-  } catch { return false; }
-  const pid = Number.parseInt(raw.trim(), 10);
-  const stale = Number.isInteger(pid) && pid > 0
-    ? (pid === process.pid && !heldLocks.has(path)) || !pidAlive(pid)
-    : Date.now() - mtimeMs > EMPTY_LOCK_GRACE_MS;
-  if (!stale) return false;
-  const claimed = `${path}.reclaim-${process.pid}-${Date.now()}`;
-  try {
-    await fsGuard(rename(path, claimed), 'reclaim stale lock file');
-  } catch { return false; }
-  await fsGuard(unlink(claimed), 'remove reclaimed lock file').catch(() => undefined);
-  return true;
-}
-
 export async function acquireLock(path: string): Promise<() => Promise<void>> {
-  // Reserve synchronously: two concurrent ticks in this process must never both reach `open`, and the
-  // reservation is what tells stale-lock reclamation that a pid matching ours is genuinely in use.
   if (heldLocks.has(path) || lockReservations.has(path)) {
     throw Object.assign(new Error(`lock ${path} is already held by this process`), { code: 'EEXIST' });
   }
   lockReservations.add(path);
   try {
     await fsGuard(mkdir(dirname(path), { recursive: true, mode: 0o700 }), 'mkdir lock directory');
-    let handle;
-    try {
-      handle = await fsGuard(open(path, 'wx', 0o600), 'open lock file');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !(await reclaimStaleLock(path))) throw error;
-      handle = await fsGuard(open(path, 'wx', 0o600), 'open lock file');
-    }
+    const handle = await fsGuard(open(path, 'wx', 0o600), 'open lock file');
     try {
       await fsGuard(handle.writeFile(`${process.pid}\n`, 'utf8'), 'write lock file');
       await fsGuard(handle.sync(), 'sync lock file');
     } catch (error) {
-      // Never leave a half-initialised lock behind: it would strand every later poll.
+      // We hold the descriptor, so removing our own half-written lock cannot race anyone else.
       await fsGuard(handle.close(), 'close lock file').catch(() => undefined);
       await fsGuard(unlink(path), 'remove uninitialised lock file').catch(() => undefined);
       throw error;
