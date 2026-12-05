@@ -1,0 +1,110 @@
+# Known gaps — Linear watcher dispatch semantics
+
+Written 2026-12-05 against `main` @ `6178637` (release-on-exit, `stable/v3`). These are **observed, reproducible
+limitations**, not bugs with a pending fix. Each entry records what the code actually does, what it costs an
+operator, the workaround that works today, and the cheapest candidate fix if we ever want to close it.
+
+Scope: `integrations/linear-watcher` — the poll loop (`watcher.ts`), candidate selection (`dispatch.ts`) and the
+Linear read layer (`linear.ts`).
+
+## G1 — The watcher only sees two states: `Backlog` and `InProgress`
+
+`getAssignedIssues()` issues exactly two `linear issue list` queries — `--status Backlog` and `--status
+InProgress` — both scoped to `--assignee me --project <id>`. Nothing else is read.
+
+| Issue state | Watcher reacts? |
+| --- | --- |
+| `Backlog` (assigned to the configured viewer, non-monitor card) | yes — queued, dispatched as `NEW-ISSUE` |
+| `InProgress` | only on a new comment by someone other than the viewer (`FEEDBACK` / `CHECK-PROGRESS` / `CHECK-AGENTS`) |
+| `Todo` | no — invisible |
+| `ReadyForReview` / `InReview` | no — invisible |
+| `Done`, `Canceled`, `Duplicate` | no — invisible |
+
+**Cost.** `shared/agents/project-coordinator.md` instructs every worker to end at `ReadyForReview` (never `Done`,
+because only an independent verifier may accept). So *every* finished card automatically leaves the watcher's
+field of view. Observed on NIN-397 and NIN-399: the run ended, the card sat at `ReadyForReview`, and nothing
+watched it again — not a watcher crash, just a state the watcher cannot see.
+
+**Workaround.** A human accepts and moves the card to `Done`. Anything else needs a new comment on an
+`InProgress` card.
+
+**Candidate fix.** A second, non-dispatch read of `ReadyForReview` cards that only nudges (comment on the card
+or a monitor line) and never dispatches work. Risk is low; the value is "no silent dead ends", not throughput.
+
+## G2 — No dependency awareness: ordering is FIFO by creation time
+
+`compareIssues()` sorts on `createdAt`, then the numeric suffix of the identifier, then the identifier string. The
+queue is drained one entry per tick (`nextNewIssueDispatch()` returns `queue[0]`), and a poll dispatches only
+when no registry claim is fresh.
+
+There is **no** read of Linear's `blockedBy` / `relatesTo` relations, **no** `priority`, **no** `dueDate`, and
+**no** "wait until issue A is Done" gate. Consequently:
+
+- If B is `blockedBy` A and both are `Backlog` + assigned to the viewer, both are queued. If B was created first,
+  **B is dispatched first** and the dependency is violated.
+- Sub-issues are the only ordering the system understands, and it understands them inside a *worker run*
+  (`project-coordinator` reads the parent plus every sub-issue and works them oldest-first). That is one run per
+  parent, not a cross-issue scheduler.
+- A dependency cycle (A blocks B, B blocks A) is simply not detected — both run.
+
+**Workaround (works today, zero code).** Keep dependent cards out of the watcher's field of view until the
+blocker is accepted: leave B in `Todo`, or do not assign B to the watcher's Linear viewer. Move B to `Backlog`
+and assign it only after A is `Done`. The watcher picks it up on the next tick (≤ 5 min with the default
+`--interval`).
+
+**Why we did not build the gate now.** A "wait for the blocker" gate inside the poll is a new starvation vector
+of exactly the class NIN-389 fixed: a relation that is never cleared (`Done` is human-set) would park the
+queue forever, and a blocking signal must fail open. A *skip* filter is much cheaper than a *wait* gate —
+see G4.
+
+## G3 — Once queued, an issue cannot be cancelled by changing its state
+
+`queueNewIssues()` only ever appends identifiers; `nextNewIssueDispatch()` never re-reads the issue's current
+state. So the queue is built from a snapshot and drained later:
+
+- Set a queued issue to `Todo`, `Done` or `Canceled` while the project is busy and it is **still dispatched**
+  when the claim frees up.
+- Once dispatched, the identifier is appended to `dispatchedNewIssues` and is **never dispatched again** — even
+  if the card is reopened and reassigned. A re-run needs a new card.
+- The dispatch message is `NEW-ISSUE <projectId>` — no issue identifier. The worker is expected to find the
+  work itself, so if it picks a *different* card than `queue[0]`, the queued identifier is still marked
+  dispatched and silently consumed.
+
+**Workaround.** To cancel: `adpc watcher stop`, or let the run finish. To re-run: open a new card.
+
+**Candidate fix (cheap).** Prune `pendingNewIssues` against the live `Backlog` list every tick — the poll already
+fetched that list, so the check is free — and key `dispatchedNewIssues` on `identifier + updatedAt` instead of the
+bare identifier so an edited/reopened card can be dispatched again. ~10 lines plus tests.
+
+## G4 — Queue throughput is one issue per tick, serially
+
+One card per poll, and a card only frees the slot when its `opencode run` exits (the claim release). A tick costs
+a full round of Linear reads, so N queued cards ≈ N × (run time + up to one interval of phase).
+
+There is no concurrency, no priority override and no way to jump the queue.
+
+**Workaround.** Feed the queue one card at a time; a genuinely urgent card means stopping the watcher, running it,
+then starting again.
+
+## G5 — A new comment is the only follow-up channel on `InProgress`
+
+`commentDispatch()` treats the latest non-viewer comment as a control dispatch, with the whole body mapped to
+`FEEDBACK` unless it is exactly `[CHECK-PROGRESS]` / `[CHECK-AGENTS]`. There is no "is the work actually
+progressing" signal beyond the monitor's `STALE_WORKING_ALERT` warning.
+
+**Workaround.** Post `[CHECK-PROGRESS]` on the card; the warning threshold is 10 minutes
+(`DEFAULT_STALE_WARN_MS`) and advisory only — it never changes a registry state.
+
+## If any of this is to be closed
+
+Order by risk, cheapest first:
+
+1. **G3 prune** — free (data already fetched), removes a real footgun. Low risk.
+2. **G1 `ReadyForReview` visibility** — read-only pass, nudge only. Low risk.
+3. **G2 dependency *skip*** — only for candidate cards, never block the queue; log `BLOCKED_SKIPPED` and take
+   the next entry. ~40–60 lines plus tests. Medium risk: one extra relation read per candidate per tick, and the
+   failure mode is "a card never runs", which is visible in the log.
+4. **G4 concurrency** — out of scope; it reopens the single-claim model.
+
+Everything above is deliberately not implemented: the operating rule for this project is "use it first, optimise
+to the backlog", and each item is tracked as a Linear card rather than silently absorbed into a branch.

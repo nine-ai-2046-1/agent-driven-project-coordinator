@@ -41,6 +41,9 @@ Lists session IDs, project and issue references, status and last update. Optiona
 
 ## Non-goals
 
+See `known-gaps.md` for the observed limits of the watcher's status and ordering semantics (which Linear states
+it can see, FIFO-only ordering, no `blockedBy` awareness, and the queue's non-cancellable snapshot).
+
 - The dispatcher never implements project work.
 - Workers never edit the dispatcher's registry or protocol files.
 - Workers do not spawn further sub-agents (nesting depth is 1).
