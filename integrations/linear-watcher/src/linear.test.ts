@@ -20,7 +20,7 @@ async function fakeLinear(projectDir: string, body: string): Promise<string> {
 
 test('auth and issue polling paginate using the target folder', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
-  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst a=process.argv.slice(2);\nif(a[0]==='issue'){const next=a.includes('--cursor')?'':',C2'; console.log(JSON.stringify({issues:[{id:'NIN-'+(next?'2':'1'),uuid:'u',identifier:'NIN-'+(next?'2':'1'),title:'x',createdAt:'2026-01-01T00:00:00Z',status:'Backlog',statusType:'backlog',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:!!next,endCursor:next||null}}));} else if(a[0]==='auth'&&a[1]==='whoami'){console.log(JSON.stringify({ok:true,data:{account:{id:'v',name:'v'},workspace:{id:'ws',name:'NineAI',urlKey:'nineai'}}}));} else console.log('{}');`);
+  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst a=process.argv.slice(2);\nif(a[0]==='issue'){const next=a.includes('--cursor')?'':',C2'; console.log(JSON.stringify({issues:[{id:'NIN-'+(next?'2':'1'),uuid:'u',identifier:'NIN-'+(next?'2':'1'),title:'x',createdAt:'2026-01-01T00:00:00Z',status:'Backlog',statusType:'backlog',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:!!next,endCursor:next||null}}));} else if(a[0]==='auth'&&a[1]==='whoami'){console.log(JSON.stringify({ok:true,data:{account:{id:'v',name:'v'},workspace:{id:'ws',name:'P',urlKey:'p'}}}));} else console.log('{}');`);
   try {
     await validateProjectAuth(dir);
     const result = await getAssignedIssues(dir, 'P-NIN-22');
@@ -45,7 +45,7 @@ test('missing folder-local auth fails before Linear is run', async () => {
 test('preflight gate is a single folder-scoped auth whoami call (NIN-391)', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
   const calls = join(dir, 'calls.jsonl');
-  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst fs=require('fs');const a=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(join(dir, 'calls.jsonl'))},JSON.stringify({argv:a,cwd:process.cwd()})+'\\n');console.log(JSON.stringify({ok:true,data:{account:{id:'viewer-1',name:'Viewer One'},workspace:{id:'ws-1',name:'NineAI',urlKey:'nineai'}}}));`);
+  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst fs=require('fs');const a=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(join(dir, 'calls.jsonl'))},JSON.stringify({argv:a,cwd:process.cwd()})+'\\n');console.log(JSON.stringify({ok:true,data:{account:{id:'viewer-1',name:'Raymond同學'},workspace:{id:'ws-1',name:'nineai',urlKey:'nineai'}}}));`);
   try {
     const identity = await validateProjectAuth(dir);
     const recorded = (await readFile(calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
@@ -57,9 +57,16 @@ test('preflight gate is a single folder-scoped auth whoami call (NIN-391)', asyn
     assert.ok(recorded.every((item) => item.cwd === canonical), 'every Linear call runs in the folder');
     assert.equal(identity.dir, canonical);
     assert.equal(identity.viewer.id, 'viewer-1');
-    assert.equal(identity.viewer.name, 'Viewer One');
-    assert.deepEqual(identity.workspace, { id: 'ws-1', name: 'NineAI', urlKey: 'nineai' });
+    assert.equal(identity.viewer.name, 'Raymond同學');
+    assert.deepEqual(identity.workspace, { id: 'ws-1', name: 'nineai', urlKey: 'nineai' });
   } finally { process.env.PATH = old; await rm(dir, { recursive: true, force: true }); }
+});
+
+test('preflight gate maps exit 2 to missing folder-local authentication', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
+  const old = await fakeLinear(dir, `#!/usr/bin/env node\nprocess.exit(2);`);
+  try { await assert.rejects(() => validateProjectAuth(dir), /folder-local Linear authentication is missing/); }
+  finally { process.env.PATH = old; await rm(dir, { recursive: true, force: true }); }
 });
 
 test('the gate fails fast when the folder binding is missing or the workspace does not match', async () => {
@@ -143,7 +150,7 @@ else console.log('{}');`;
 test('preflight gate forwards expectations and maps exit 3 to an identity mismatch', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
   const calls = join(dir, 'calls.jsonl');
-  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst fs=require('fs');const a=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(join(dir, 'calls.jsonl'))},JSON.stringify(a)+'\\n');if(a.includes('--expect-user')&&a[a.indexOf('--expect-user')+1]==='nope')process.exit(3);console.log(JSON.stringify({ok:true,data:{account:{id:'viewer-1',name:'V'},workspace:{id:'ws-1',name:'nineai',urlKey:'nineai'}}}));`);
+  const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst fs=require('fs');const a=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(join(dir, 'calls.jsonl'))},JSON.stringify(a)+'\\n');if(a.includes('--expect-user')&&a[a.indexOf('--expect-user')+1]==='nope')process.exit(3);console.log(JSON.stringify({ok:true,data:{account:{id:'viewer-1',name:'V'},workspace:{id:'ws-1',name:'nineai',urlKey:'p'}}}));`);
   try {
     const identity = await validateProjectAuth(dir, { workspace: 'nineai', user: 'viewer-1' });
     assert.equal(identity.viewer.id, 'viewer-1');
