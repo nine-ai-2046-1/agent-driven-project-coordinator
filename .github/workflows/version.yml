@@ -1,0 +1,75 @@
+name: version
+
+# Keeps `adpc version` meaningful without anyone remembering to bump:
+#   - if the PR already bumped packages/adpc/package.json, nothing happens
+#   - if it did not, the bot bumps the patch, commits and pushes to the PR branch
+#     (same-repo PRs only), so the merge to main always lands a new number
+# Opt out with the `skip-version-bump` label (docs / CI-only changes).
+# Bump kind can be forced with the `version:minor` / `version:major` labels.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: version-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  ensure:
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'skip-version-bump') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ensure the version is bumped
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+          guard() { node packages/adpc/scripts/version-guard.mjs --base "$BASE_SHA" --json; }
+
+          if guard; then
+            echo "### Version already bumped" >> "$GITHUB_STEP_SUMMARY"
+            guard >> "$GITHUB_STEP_SUMMARY" || true
+            exit 0
+          fi
+
+          if [ "$SAME_REPO" != "true" ]; then
+            echo "::error::Fork PR: the bot cannot push a bump commit. Run: node packages/adpc/scripts/bump-version.mjs"
+            exit 1
+          fi
+
+          kind=patch
+          case ",$LABELS," in
+            *,version:major,*) kind=major ;;
+            *,version:minor,*) kind=minor ;;
+          esac
+          echo "No bump found — applying: $kind"
+          node packages/adpc/scripts/bump-version.mjs "$kind"
+
+          new_version="$(node -p "require('./packages/adpc/package.json').version")"
+          git config user.name "adpc-version-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packages/adpc/package.json packages/adpc/package-lock.json
+          git commit -m "chore(release): bump adpc to ${new_version}"
+          git push origin "HEAD:${GITHUB_HEAD_REF}"
+
+          guard
+          {
+            echo "### Auto-bumped to ${new_version}"
+            echo '```'
+            guard
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

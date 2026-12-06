@@ -4,15 +4,31 @@
 
 ## Rule
 
-**Every pull request that changes shipped code bumps the patch number.**
+**Every pull request that changes shipped code ends up with a higher patch number.** You do not have to remember it — CI does it for you.
 
-- `0.1.0` → `0.1.1` → `0.1.2` … no gaps, no reuse.
-- Merge to `main` **is** the release. No git tags, no release branches, no changelog gate. There are no official consumers, so the only requirement is that numbers are monotonic and traceable.
-- Docs-only or CI-only PRs may skip the bump by adding the `skip-version-bump` label. Anything under `packages/`, `integrations/`, or `install.sh` counts as shipped code.
+- `0.1.0` → `0.1.1` → `0.1.2` … monotonic, no reuse.
+- Merge to `main` **is** the release. No git tags, no release branches, no changelog gate.
 
-The `version-guard` workflow fails any PR whose version is not strictly greater than the base branch, and enforces plain `X.Y.Z`.
+### What the `version` workflow does
 
-## How
+On every PR to `main`:
+
+1. Compare `packages/adpc/package.json` against the **base commit** (`version-guard.mjs` → exit 0 means already bumped).
+2. If the PR already bumped it: nothing happens.
+3. If not: the bot runs `bump-version.mjs patch`, commits `chore(release): bump adpc to X.Y.Z`, and pushes to the **PR branch**. The merge then carries the new number.
+4. The same job re-runs the guard, so the check that gates the merge is the post-bump state.
+
+Labels:
+
+| Label | Effect |
+|---|---|
+| `skip-version-bump` | Job is skipped entirely (docs-only / CI-only changes) |
+| `version:minor` | Bot bumps minor instead of patch |
+| `version:major` | Bot bumps major |
+
+Constraints baked into the job: pushes use `GITHUB_TOKEN`, so the bot's own commit does **not** retrigger workflows (no loops); pushes only happen for same-repo PRs — a fork PR fails the check with the manual command in the error. Prerequisite: the repository must allow Actions to write (`Settings → Actions → General → Workflow permissions`), which the workflow requests with `permissions: contents: write`.
+
+## Doing it by hand (optional)
 
 ```sh
 node packages/adpc/scripts/bump-version.mjs          # patch: 0.1.0 -> 0.1.1
@@ -20,7 +36,11 @@ node packages/adpc/scripts/bump-version.mjs minor    # 0.1.1 -> 0.2.0
 node packages/adpc/scripts/bump-version.mjs 0.3.7    # explicit, must be greater
 ```
 
-It updates `package.json` and `package-lock.json` together. Commit the bump in the same PR as the change.
+It updates `package.json` and `package-lock.json` together. Committing it yourself is fine — the bot then has nothing to do. Check any PR or branch with:
+
+```sh
+node packages/adpc/scripts/version-guard.mjs --base origin/main --json
+```
 
 ## Checking what an instance runs
 
