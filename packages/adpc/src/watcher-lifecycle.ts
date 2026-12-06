@@ -65,7 +65,18 @@ export async function stopWatcher(options: WatcherStopOptions): Promise<WatcherM
   return await withLifecycleLock(paths, async () => {
     const manifest = await loadWatcher(paths);
     if (!manifest) throw new Error('no watcher is recorded for this project');
-    if (await proveOwnership(manifest, paths) !== 'owned') throw new Error('watcher ownership cannot be verified; refusing to signal');
+    const proof = await proveOwnership(manifest, paths);
+    // A record whose process is already gone must not need a human with `kill`:
+    // close it out so the next start/stop is clean. Terminal records are returned
+    // untouched (idempotent), and a live but unverifiable process is still refused.
+    if (proof === 'dead') {
+      await rm(paths.pollLockPath, { force: true });
+      if (['stopped', 'failed', 'stale'].includes(manifest.status)) return manifest;
+      const closed = { ...manifest, status: 'stopped' as const, endedAt: manifest.endedAt ?? now(), heartbeatAt: now() };
+      await atomicJson(paths.manifestPath, closed);
+      return closed;
+    }
+    if (proof !== 'owned') throw new Error('watcher ownership cannot be verified; refusing to signal');
     const stopping = { ...manifest, status: 'stopping' as const, heartbeatAt: now() };
     await atomicJson(paths.manifestPath, stopping);
     process.kill(manifest.pid, 'SIGTERM');

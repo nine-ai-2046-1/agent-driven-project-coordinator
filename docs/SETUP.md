@@ -107,4 +107,5 @@ Agents should store the existing dispatcher session ID, call the command from th
 - `refusing symlinked installation path`: inspect and replace the named symlink; do not force installation through it.
 - `install.lock` exists: verify no installer process is running before removing the stale global lock.
 - `no previous ADPC version`: no rollback point is available; reinstall a known immutable payload.
+- `watcher ownership cannot be verified` while a watcher is recorded: the record and the process disagree. If the process is already gone, `adpc watcher stop` now closes the record out; if it is still running (typical after upgrading ADPC while a watcher was up), `kill <pid>` it and run `adpc watcher stop` again.
 - `entrypoint ownership drift`: back up the user file at `~/.local/bin/adpc`; uninstall intentionally leaves it untouched.

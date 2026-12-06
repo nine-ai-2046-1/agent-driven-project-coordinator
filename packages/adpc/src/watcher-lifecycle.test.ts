@@ -86,3 +86,35 @@ test('restart produces new PID and records stopped history', { timeout: 20_000 }
     await stopWatcher({ paths: f.paths, cwd: project, force: true });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('stop closes out a watcher whose process is already gone', { timeout: 10_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-dead-stop-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const wp = watcherPaths(f.paths, project);
+    await mkdir(wp.projectState, { recursive: true });
+    await mkdir(join(f.paths.state, 'watchers'), { recursive: true });
+    const crashed = { schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: 999_999, processStartToken: '0'.repeat(64), executablePath: join(f.payload, 'dist', 'watcher-child.js'), adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: new Date().toISOString(), status: 'running', heartbeatAt: null, endedAt: null, logPath: wp.logPath, enginePath: join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), lastError: null };
+    await writeFile(wp.manifestPath, JSON.stringify(crashed));
+    assert.equal((await watcherStatus(f.paths, project) as { status: string }).status, 'stale');
+
+    const closed = await stopWatcher({ paths: f.paths, cwd: project });
+    assert.equal(closed.status, 'stopped');
+    assert.ok(closed.endedAt);
+    const again = await stopWatcher({ paths: f.paths, cwd: project });
+    assert.equal(again.status, 'stopped');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('stop still refuses a live process it does not own', { timeout: 10_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-foreign-stop-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const wp = watcherPaths(f.paths, project);
+    await mkdir(wp.projectState, { recursive: true });
+    await mkdir(join(f.paths.state, 'watchers'), { recursive: true });
+    const foreign = { schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: join(f.payload, 'dist', 'watcher-child.js'), adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: new Date().toISOString(), status: 'running', heartbeatAt: null, endedAt: null, logPath: wp.logPath, enginePath: join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), lastError: null };
+    await writeFile(wp.manifestPath, JSON.stringify(foreign));
+    await assert.rejects(stopWatcher({ paths: f.paths, cwd: project }), /ownership cannot be verified/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
