@@ -68,6 +68,6 @@ export function parseArgs(args: string[]): CliOptions {
   if (result.command !== 'upgrade' && (result.payload || result.sourceType !== 'release')) throw new Error('upgrade-only option supplied');
   if (result.command !== 'setup' && (result.target || result.check || result.agentMonitor)) throw new Error('--target/--check/--agent-monitor are setup-only');
   if (result.force && !['upgrade', 'setup', 'watcher-stop', 'watcher-restart', 'pc-stop'].includes(result.command)) throw new Error('--force is supported only by setup, upgrade, watcher stop/restart, or pc-stop');
-  if (result.json && !['doctor', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(result.command)) throw new Error('--json is unsupported for this command');
+  if (result.json && !['version', 'doctor', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(result.command)) throw new Error('--json is unsupported for this command');
   return result;
 }

@@ -8,10 +8,11 @@ A thin dispatcher plus long-lived per-project workers. The global `adpc` CLI ins
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/nine-ai-2046-1/agent-driven-project-coordinator/main/install.sh)"
 ```
 
-Node.js 20+, `curl`, `tar`, and the `linear` CLI on `PATH` (required by `adpc watcher start` and `adpc setup --agent-monitor`) are required. No administrator privileges are used. For supply-chain pinning, set `ADPC_REF=<40-hex-commit-sha>` before installing; for private forks or mirrors, set `GITHUB_TOKEN` (or `ADPC_GITHUB_TOKEN`). Ensure `~/.local/bin` is on `PATH`, then verify:
+Node.js 20+, `curl`, `tar`, and the `linear` CLI on `PATH` (required by `adpc watcher start` and `adpc setup --agent-monitor`) are required. No administrator privileges are used. For supply-chain pinning, set `ADPC_REF=<40-hex-commit-sha>` before installing; for private forks or mirrors, set `GITHUB_TOKEN` (or `ADPC_GITHUB_TOKEN`). Ensure `~/.local/bin` is on `PATH`, then verify (the number is bumped on every merge to `main` — see [docs/VERSIONING.md](docs/VERSIONING.md)):
 
 ```sh
-adpc version
+adpc version          # 0.1.1
+adpc version --json   # version + commit identity + payload root
 adpc doctor --json
 ```
 
