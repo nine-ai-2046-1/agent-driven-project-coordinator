@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { atomicJson, ensurePrivateDir, exists, hashFile, readJson, remove, writePrivate, writeTextAtomic } from './fs.js';
 import { assertOwned, assertSafeParent, isWithin, type AdpcPaths, getPaths } from './paths.js';
 import { verifyPayload } from './payload.js';
+import { ensureShellPath, removeShellPath, shellPathStatus } from './shell-path.js';
 import { parseCurrent, parseInstall } from './validate.js';
 import type { CurrentManifest, InstallManifest } from './types.js';
 
@@ -50,6 +51,14 @@ export async function install(options: InstallOptions): Promise<{ changed: boole
       else await removeActive(paths);
       throw error;
     }
+    // Best effort: a read-only or symlinked rc file must not undo an otherwise valid installation. The shim is
+    // already active, so the worst case is the pre-fix behaviour (`adpc` needs an explicit path).
+    try {
+      await ensureShellPath(paths.home, process.env.XDG_CONFIG_HOME);
+    } catch (error) {
+      console.error(`adpc installer: could not add ~/.local/bin to your shell PATH — ${safeError(error)}`);
+      console.error('adpc installer: run `adpc doctor` to check, or add ~/.local/bin to PATH yourself');
+    }
     return { changed: true, version: current.version };
   } finally {
     await remove(stage);
@@ -79,7 +88,17 @@ export async function doctor(paths = getPaths()): Promise<Record<string, unknown
   if (!install) return { ok: false, installed: false, error: 'ADPC is not installed' };
   try {
     await verifyActive(paths, install, install.activeVersion);
-    return { ok: true, installed: true, version: install.activeVersion, identity: install.activeIdentity, payloadRoot: install.payloadRoot };
+    const shell = await shellPathStatus(paths.home, process.env.XDG_CONFIG_HOME).catch(() => null);
+    return {
+      ok: true,
+      installed: true,
+      version: install.activeVersion,
+      identity: install.activeIdentity,
+      payloadRoot: install.payloadRoot,
+      shellPath: shell
+        ? { envFile: shell.envFile, present: shell.present, sourcedIn: shell.sourcedIn, onPath: shell.present && shell.sourcedIn.length > 0 }
+        : { onPath: false, error: 'shell PATH status unavailable' }
+    };
   } catch (error) {
     return { ok: false, installed: true, version: install.activeVersion, error: safeError(error) };
   }
@@ -93,6 +112,9 @@ export async function uninstall(paths = getPaths()): Promise<void> {
   await verifyActive(paths, install, install.activeVersion);
   const link = await readlink(paths.bin).catch(() => '');
   if (link !== join(install.payloadRoot, 'dist', 'cli.js')) throw new Error('entrypoint ownership drift; uninstall refused');
+  // Remove exactly the blocks we added; a failure here must not strand the install in a half-removed state.
+  try { await removeShellPath(paths.home, process.env.XDG_CONFIG_HOME); }
+  catch (error) { console.error(`adpc installer: could not remove the shell PATH block — ${safeError(error)}`); }
   await rm(paths.bin, { force: true });
   await rm(paths.current, { force: true });
   await rm(paths.install, { force: true });
