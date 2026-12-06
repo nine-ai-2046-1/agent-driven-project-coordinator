@@ -67,7 +67,7 @@ test('missing auth and stale foreign PID fail before duplicate takeover', { time
     await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /folder-local Linear auth/);
     await writeFile(join(project, '.linear', 'auth.json'), '{}');
     const wp = watcherPaths(f.paths, project); await mkdir(join(f.paths.state, 'watchers'), { recursive: true }); await mkdir(wp.projectState, { recursive: true });
-    const foreign = { schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: join(f.payload, 'dist', 'watcher-child.js'), adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: new Date().toISOString(), status: 'running', heartbeatAt: null, endedAt: null, logPath: wp.logPath, enginePath: join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), lastError: null };
+    const foreign = { schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: process.execPath, adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: new Date().toISOString(), status: 'running', heartbeatAt: null, endedAt: null, logPath: wp.logPath, enginePath: join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), lastError: null };
     await writeFile(wp.manifestPath, JSON.stringify(foreign));
     await writeFile(wp.ownerPath, JSON.stringify({ schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: foreign.executablePath, adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: foreign.startedAt }));
     await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /ownership|refusing|verified/i);
@@ -113,8 +113,27 @@ test('stop still refuses a live process it does not own', { timeout: 10_000 }, a
     const wp = watcherPaths(f.paths, project);
     await mkdir(wp.projectState, { recursive: true });
     await mkdir(join(f.paths.state, 'watchers'), { recursive: true });
-    const foreign = { schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: join(f.payload, 'dist', 'watcher-child.js'), adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: new Date().toISOString(), status: 'running', heartbeatAt: null, endedAt: null, logPath: wp.logPath, enginePath: join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), lastError: null };
+    const foreign = { schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: process.execPath, adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: new Date().toISOString(), status: 'running', heartbeatAt: null, endedAt: null, logPath: wp.logPath, enginePath: join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), lastError: null };
     await writeFile(wp.manifestPath, JSON.stringify(foreign));
     await assert.rejects(stopWatcher({ paths: f.paths, cwd: project }), /ownership cannot be verified/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a recorded PID reused by an unrelated process does not block cleanup', { timeout: 10_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-pid-reuse-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const wp = watcherPaths(f.paths, project);
+    await mkdir(wp.projectState, { recursive: true });
+    await mkdir(join(f.paths.state, 'watchers'), { recursive: true });
+    // The recorded PID is alive, but it is the test runner, not our watcher binary.
+    const reused = { schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: join(f.payload, 'dist', 'watcher-child.js'), adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: new Date().toISOString(), status: 'running', heartbeatAt: null, endedAt: null, logPath: wp.logPath, enginePath: join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), lastError: null };
+    await writeFile(wp.manifestPath, JSON.stringify(reused));
+
+    const closed = await stopWatcher({ paths: f.paths, cwd: project });
+    assert.equal(closed.status, 'stopped');
+    const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    assert.equal(started.changed, true);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
