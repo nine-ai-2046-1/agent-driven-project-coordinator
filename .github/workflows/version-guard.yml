@@ -1,0 +1,46 @@
+name: version-guard
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  version-bumped:
+    # Opt out with the `skip-version-bump` label (docs-only / CI-only changes).
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'skip-version-bump') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compare packages/adpc/package.json version against base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          path=packages/adpc/package.json
+          base_version="$(git show "${BASE_SHA}:${path}" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version))")"
+          head_version="$(node -e "console.log(require('./${path}').version)")"
+          echo "base=${base_version} head=${head_version}"
+
+          if ! node -e "process.exit(/^[0-9]+\.[0-9]+\.[0-9]+$/.test(process.argv[1]) ? 0 : 1)" "${head_version}"; then
+            echo "::error::${head_version} is not a plain semver version (X.Y.Z)"
+            exit 1
+          fi
+
+          if node -e "
+            const a = process.argv[1].split('.').map(Number);
+            const b = process.argv[2].split('.').map(Number);
+            for (let i = 0; i < 3; i++) { if (b[i] > a[i]) process.exit(0); if (b[i] < a[i]) process.exit(1); }
+            process.exit(1);
+          " "${base_version}" "${head_version}"; then
+            echo "OK: version bumped ${base_version} -> ${head_version}"
+          else
+            echo "::error::Bump packages/adpc/package.json (currently ${base_version}) before merging. Run: node packages/adpc/scripts/bump-version.mjs patch"
+            exit 1
+          fi
