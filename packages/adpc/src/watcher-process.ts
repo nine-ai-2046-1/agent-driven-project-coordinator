@@ -1,9 +1,33 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readlink } from 'node:fs/promises';
+import { readFile, readlink } from 'node:fs/promises';
 import type { ProcessIdentity } from './watcher-types.js';
 
 export async function processIdentity(pid: number): Promise<ProcessIdentity> {
+  if (process.platform === 'linux') return await linuxIdentity(pid);
+  return await psIdentity(pid);
+}
+
+// Linux: derive the identity from kernel counters, never from a wall-clock
+// rendering. `ps -o lstart` is formatted in the ambient timezone and shifts when
+// the system clock is stepped (typical on a fresh VM right after boot), which
+// used to turn a live watcher into an unverifiable "foreign" process that
+// `adpc watcher stop` refused to signal.
+async function linuxIdentity(pid: number): Promise<ProcessIdentity> {
+  const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => { throw new Error(`process ${pid} is not running`); });
+  const close = stat.lastIndexOf(')');
+  if (close === -1) throw new Error(`cannot parse process identity for ${pid}`);
+  const fields = stat.slice(close + 2).trim().split(/\s+/);
+  const starttime = fields[19];
+  if (!starttime || !/^\d+$/.test(starttime)) throw new Error(`cannot parse process start time for ${pid}`);
+  const cmdline = await readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => '');
+  const command = cmdline.split('\0').filter(Boolean).join(' ').trim();
+  const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8').catch(() => '')).trim();
+  const startToken = createHash('sha256').update(`linux\n${bootId}\n${pid}\n${starttime}`).digest('hex');
+  return { pid, command, startToken };
+}
+
+async function psIdentity(pid: number): Promise<ProcessIdentity> {
   const result = await run('ps', ['-p', String(pid), '-o', 'lstart=', '-o', 'command=']);
   if (result.code !== 0 || !result.stdout.trim()) throw new Error(`process ${pid} is not running`);
   const raw = result.stdout.trim();
