@@ -92,3 +92,21 @@ Each worker is a real session. Open `/sessions` in the OpenCode TUI (Ctrl+A to i
 ```
 
 Worker sessions are left running; only this dispatcher stops.
+
+## Upgrading a machine that already runs a watcher
+
+`adpc upgrade` swaps the payload pointer; it does not touch the running process. Do not expect a bare upgrade to move
+the watcher to the new version, and never run `adpc watcher start` straight after an upgrade on a machine whose record
+might be out of date — as of 0.1.6 that is safe (it terminates the stale process first, and refuses rather than
+doubling up), but `restart` is still the shortest correct path:
+
+```
+adpc upgrade --payload <dir>
+adpc watcher restart --every 5m
+adpc watcher status --json     # adpcVersion must equal `adpc version --json`
+pgrep -af "linear-watcher/dist/cli.js"   # exactly one engine, never two
+```
+
+If `restart` reports `ownership cannot be verified`, the record predates the ownership file: `kill -TERM <pid>` the old
+engine, run `adpc watcher stop` to close the record out, then `start`. `lastSweep.pids` on the manifest tells you what
+the last start/stop cleaned up.

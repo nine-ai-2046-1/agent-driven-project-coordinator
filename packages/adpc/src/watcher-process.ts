@@ -58,3 +58,51 @@ export async function run(command: string, args: string[]): Promise<{ code: numb
     child.once('close', (code) => resolve({ code: code ?? 1, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') }));
   });
 }
+
+// --- orphan detection (0.1.6) -------------------------------------------
+// A watcher engine is the only process that carries this marker *and* the
+// project's own --state-path. Matching on both is what makes the sweep safe:
+// the agent monitor runs a different state path, and a shell that merely
+// mentions the marker in its argv has no --state-path.
+const ENGINE_MARKER = /linear-watcher[\\/]dist[\\/]cli\.js/;
+const SHELL_WRAPPER = /^(?:\S*[\\/])?(?:ba|z|k|da)?sh$/;
+
+export function isEngineCommand(command: string): boolean {
+  if (!ENGINE_MARKER.test(command)) return false;
+  if (!command.includes('--state-path')) return false;
+  const first = command.trim().split(/\s+/)[0] ?? '';
+  return !SHELL_WRAPPER.test(first);
+}
+export function engineStatePath(command: string): string | null {
+  const match = /--state-path\s+(\S+)/.exec(command);
+  return match?.[1] ?? null;
+}
+export async function listEngineProcesses(): Promise<{ pid: number; ppid: number; command: string }[]> {
+  if (process.platform === 'linux') return await linuxEngineProcesses();
+  const result = await run('ps', ['-axo', 'pid=,ppid=,command=']);
+  if (result.code !== 0) return [];
+  return result.stdout.split('\n').flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!match) return [];
+    const command = match[3]!.trim();
+    return isEngineCommand(command) ? [{ pid: Number(match[1]), ppid: Number(match[2]), command }] : [];
+  });
+}
+async function linuxEngineProcesses(): Promise<{ pid: number; ppid: number; command: string }[]> {
+  const { readdir } = await import('node:fs/promises');
+  const entries = await readdir('/proc').catch(() => [] as string[]);
+  const output: { pid: number; ppid: number; command: string }[] = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    const raw = await readFile(`/proc/${entry}/cmdline`, 'utf8').catch(() => null);
+    if (!raw) continue;
+    const command = raw.split('\0').filter(Boolean).join(' ').trim();
+    if (!isEngineCommand(command)) continue;
+    const stat = await readFile(`/proc/${entry}/stat`, 'utf8').catch(() => '');
+    const close = stat.lastIndexOf(')');
+    const ppid = close === -1 ? 0 : Number(stat.slice(close + 2).trim().split(/\s+/)[1] ?? 0);
+    output.push({ pid, ppid, command });
+  }
+  return output;
+}

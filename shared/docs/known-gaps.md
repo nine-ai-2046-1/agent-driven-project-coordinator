@@ -194,3 +194,47 @@ Adopted as the operating model rather than adding a `--allow-self-comment` switc
 So a review is always written by an account the target watcher does not own, and no self-comment exception is needed.
 If a deployment ever has only one account, the alternative is the `--feedback-status` override plus a second account —
 not weakening the self-note rule.
+
+## Closed in 0.1.6 (NIN-438) — one state file, one poller
+
+`adpc upgrade` never touched a running watcher: `install()` only repoints `current.json`, and a spawned child keeps
+its absolute `enginePath`. So after an upgrade the old engine is still polling, and `watcher start` had two ways to
+make that worse:
+
+| Manifest state at `watcher start` | Before 0.1.6 | Now |
+| --- | --- | --- |
+| `running` and provably owned | `changed:false` (correct: nothing starts) | unchanged |
+| `stale` / `failed` / `stopped` while the process is alive and owned | `markDead()` wrote the record and spawned a **second** poller next to the live one | the live process is SIGTERMed first; if it survives, start refuses |
+| no record at all (a pre-manifest 0.1.0/0.1.1 poller) | untracked forever: `stop` could only signal the pid it recorded | start and stop both sweep it |
+
+The sweep matches an engine by **two** facts together: the `linear-watcher/dist/cli.js` marker *and* this project's own
+`--state-path`. That precision is deliberate — the agent monitor runs a different state path, and a shell that merely
+mentions the marker in its argv has no `--state-path`, so neither is ever signalled.
+
+Evidence, same fixture both sides, `ps` counting done independently of either build:
+
+| Scenario | 0.1.5 | 0.1.6 |
+| --- | --- | --- |
+| pre-manifest poller: pollers after `watcher start` | 2 | 1 |
+| pre-manifest poller: pollers left after `watcher stop` | 1 | 0 |
+| stale record over a live poller: pollers after `start` | 2 | 1 |
+| stale record over a live poller: pollers after `stop` | 1 | 0 |
+
+Reproduce: `node packages/adpc/scripts/ab-orphan-sweep.mjs --old <0.1.5 dist> --new ./dist`.
+
+Same scenario re-run on a real Linux guest (ext4, exact same fixture, both CLIs
+invoked through `node <payload>/dist/cli.js`, an orphaned engine spawned from the
+0.1.3 payload in both columns):
+
+| Situation | 0.1.3 | 0.1.6 |
+| --- | --- | --- |
+| orphan engine alive before `watcher start` | 1 | 1 |
+| engine processes after `watcher start` | 3 | 2 |
+| engine processes after `watcher stop` | 1 | 0 |
+
+The count is of `linear-watcher/dist/cli.js` processes bound to that project's
+`--state-path`. 0.1.6 legitimately holds two (the `watcher-child` supervisor plus
+the engine it re-execs); 0.1.3 held three because the orphan never died. After
+`stop` 0.1.3 still left the orphan polling the same state file — which is the bug.
+
+`lastSweep` on the manifest records which pids a start or stop cleared, so the reconciliation is auditable after the fact.

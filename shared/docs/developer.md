@@ -120,3 +120,16 @@ Ping-style comments (`still working`, `done.`, `milestone verified` without comm
 
 - Add a TYPE: create `shared/skills/pc-<type>/SKILL.md`, a command wrapper, update `COORDINATOR.md`, and add a Linear sub-issue.
 - Add a harness: add `integrations/<harness>/install.sh` and register it in `setup.sh`.
+
+## Watcher lifecycle: live processes are never abandoned (0.1.6)
+
+`startWatcher` may not spawn a second poller while one is alive, and `stopWatcher` may not leave one behind. Two
+mechanics enforce that:
+
+- A record proving `owned` whose `status` is not `starting`/`running` is still a live process. It is terminated
+  (SIGTERM, then SIGKILL only under `--force`) before the new child is spawned; if it survives SIGTERM, start throws
+  instead of doubling up.
+- `sweepOrphans` enumerates engines and keeps only those whose `--state-path` equals this project's `statePath`.
+  Pre-manifest engines are reachable this way, and the agent monitor (different state path) never is. Both start and
+  stop run the sweep; the cleared pids land in `manifest.lastSweep` (`{at, pids, source}`), which the validator parses
+  leniently so an older adpc can still read a newer manifest.

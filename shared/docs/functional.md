@@ -48,3 +48,10 @@ it can see, FIFO-only ordering, no `blockedBy` awareness, and the queue's non-ca
 - Workers never edit the dispatcher's registry or protocol files.
 - Workers do not spawn further sub-agents (nesting depth is 1).
 - Project documentation is not hard-coded; the issue decides what to produce.
+
+## F-lifecycle — exactly one poller per project state file
+
+Upgrading the payload does not migrate a running watcher, so the lifecycle commands own that job: `watcher start`
+terminates any live process the record still points at before spawning, and both start and stop sweep engines that
+write this project's state file without being the recorded watcher. Outcome: after any upgrade sequence the project has
+one engine writing `linear-watcher-state.json`, and `lastSweep` shows what was reconciled.

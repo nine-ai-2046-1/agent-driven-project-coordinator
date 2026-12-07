@@ -69,7 +69,7 @@ test('missing auth and stale foreign PID fail before duplicate takeover', { time
     const wp = watcherPaths(f.paths, project); await mkdir(join(f.paths.state, 'watchers'), { recursive: true }); await mkdir(wp.projectState, { recursive: true });
     const foreign = { schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: process.execPath, adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: new Date().toISOString(), status: 'running', heartbeatAt: null, endedAt: null, logPath: wp.logPath, enginePath: join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), lastError: null };
     await writeFile(wp.manifestPath, JSON.stringify(foreign));
-    await writeFile(wp.ownerPath, JSON.stringify({ schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: project, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: foreign.executablePath, adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: foreign.startedAt }));
+    await writeFile(wp.ownerPath, JSON.stringify({ schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: wp.canonicalCwd, pid: process.pid, processStartToken: '0'.repeat(64), executablePath: foreign.executablePath, adpcVersion: '0.1.0', intervalMs: 1_000, startedAt: foreign.startedAt }));
     await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /ownership|refusing|verified/i);
     const recorded = JSON.parse(await readFile(wp.manifestPath, 'utf8')); assert.ok(['stopped', 'stale', 'failed'].includes(recorded.status));
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -135,5 +135,76 @@ test('a recorded PID reused by an unrelated process does not block cleanup', { t
     const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
     assert.equal(started.changed, true);
     await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// --- 0.1.6 / NIN-438: one state file, one poller -------------------------
+async function spawnLegacyEngine(enginePath: string, cwd: string, statePath: string, lockPath: string) {
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, [enginePath, '--every', '5m', '--project-dir', cwd, '--workspace-dir', cwd, '--state-path', statePath, '--lock-path', lockPath, '--project-id', 'P-NIN-22'], { cwd, stdio: 'ignore' });
+  child.unref();
+  if (!child.pid) throw new Error('legacy engine failed to start');
+  return child.pid;
+}
+async function alive(pid: number): Promise<boolean> {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+test('start sweeps a pre-manifest engine instead of leaving two pollers', { timeout: 30_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-orphan-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const wp = watcherPaths(f.paths, project); await mkdir(wp.projectState, { recursive: true });
+    const legacy = await spawnLegacyEngine(join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), project, wp.statePath, wp.pollLockPath);
+    assert.equal(await alive(legacy), true);
+
+    const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.6', graceMs: 2_000 });
+    assert.equal(started.changed, true);
+    assert.equal(await alive(legacy), false, 'the pre-manifest poller must be gone');
+    assert.deepEqual(started.manifest.lastSweep?.pids, [legacy]);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('start terminates a live process whose record says it is not running', { timeout: 30_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-stalelive-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const wp = watcherPaths(f.paths, project); await mkdir(wp.projectState, { recursive: true });
+    await mkdir(join(f.paths.state, 'watchers'), { recursive: true });
+    const enginePath = join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js');
+    const legacy = await spawnLegacyEngine(enginePath, project, wp.statePath, wp.pollLockPath);
+    // Legacy record: the PID is ours and alive, but the status is `stale`.
+    const identity = await (await import('./watcher-process.js')).processIdentity(legacy);
+    const stale = { schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: wp.canonicalCwd, pid: legacy, processStartToken: identity.startToken, executablePath: join(f.payload, 'dist', 'watcher-child.js'), adpcVersion: '0.1.1', intervalMs: 300_000, startedAt: new Date().toISOString(), status: 'stale', heartbeatAt: null, endedAt: null, logPath: wp.logPath, enginePath, lastError: null };
+    await writeFile(wp.manifestPath, JSON.stringify(stale));
+    // proof is 'foreign' because executablePath does not match the engine we spawned;
+    // force the owned path by pointing executablePath at the real engine and
+    // recording the owner file the way a real 0.1.1 watcher would have.
+    const owned = { ...stale, executablePath: enginePath };
+    await writeFile(wp.manifestPath, JSON.stringify(owned));
+    await writeFile(wp.ownerPath, JSON.stringify({ schemaVersion: 1, projectKey: wp.projectKey, canonicalCwd: wp.canonicalCwd, pid: legacy, processStartToken: identity.startToken, executablePath: enginePath, adpcVersion: '0.1.1', intervalMs: 300_000, startedAt: stale.startedAt }));
+
+    const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.6', graceMs: 2_000 });
+    assert.equal(started.changed, true);
+    assert.equal(await alive(legacy), false, 'a stale record must not keep a live poller alive next to the new one');
+    assert.notEqual(started.manifest.pid, legacy);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('stop sweeps an engine left behind by a desynced manifest', { timeout: 30_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-stopsweep-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const wp = watcherPaths(f.paths, project); await mkdir(wp.projectState, { recursive: true });
+    const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.6' });
+    const stray = await spawnLegacyEngine(join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'), project, wp.statePath, wp.pollLockPath);
+
+    const stopped = await stopWatcher({ paths: f.paths, cwd: project, force: true, graceMs: 2_000 });
+    assert.equal(stopped.status, 'stopped');
+    assert.equal(await alive(stray), false, 'stop must clear the stray poller too');
+    assert.deepEqual(stopped.lastSweep?.pids, [stray]);
+    assert.equal(stopped.pid, started.manifest.pid);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

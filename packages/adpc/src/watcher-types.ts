@@ -12,6 +12,12 @@ export interface WatcherOwner {
   startedAt: string;
 }
 
+export interface WatcherSweep {
+  at: string;
+  pids: number[];
+  source: 'start' | 'stop';
+}
+
 export interface WatcherManifest extends WatcherOwner {
   status: WatcherStatus;
   heartbeatAt: string | null;
@@ -19,6 +25,7 @@ export interface WatcherManifest extends WatcherOwner {
   logPath: string;
   enginePath: string;
   lastError: string | null;
+  lastSweep?: WatcherSweep;
 }
 
 export interface ProcessIdentity {
