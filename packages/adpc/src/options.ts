@@ -1,8 +1,11 @@
 export interface CliOptions {
-  command: 'help' | 'version' | 'doctor' | 'upgrade' | 'rollback' | 'uninstall' | 'setup' | 'init' | 'watcher-start' | 'watcher-stop' | 'watcher-status' | 'watcher-restart' | 'watchers-list' | 'pc-start' | 'pc-stop' | 'progress';
+  command: 'help' | 'version' | 'doctor' | 'upgrade' | 'rollback' | 'uninstall' | 'setup' | 'init' | 'watcher-start' | 'watcher-stop' | 'watcher-status' | 'watcher-restart' | 'watcher-sweep' | 'watchers-list' | 'pc-start' | 'pc-stop' | 'progress';
   json: boolean;
   check: boolean;
   force: boolean;
+  all: boolean;
+  kill: boolean;
+  projectDir?: string;
   dryRun?: boolean;
   sourceType: 'release' | 'source';
   payload?: string;
@@ -25,7 +28,7 @@ export interface CliOptions {
 }
 
 export function parseArgs(args: string[]): CliOptions {
-  if (args.length === 0 || args.includes('--help') || args.includes('-h')) return { command: 'help', json: false, check: false, force: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC+8' };
+  if (args.length === 0 || args.includes('--help') || args.includes('-h')) return { command: 'help', json: false, check: false, force: false, all: false, kill: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC+8' };
   let command = args[0] ?? '';
   let offset = 1;
   let harness: 'opencode' | 'copilot' | 'cursor' | undefined;
@@ -34,15 +37,18 @@ export function parseArgs(args: string[]): CliOptions {
     if (candidate !== 'opencode' && candidate !== 'copilot' && candidate !== 'cursor') throw new Error(`${command} requires opencode, copilot, or cursor`);
     harness = candidate; command = command.startsWith('pc-start') ? 'pc-start' : 'pc-stop'; offset = 2;
   }
-  if (command === 'watcher') { const action = args[1]; if (!action || !['start', 'stop', 'status', 'restart'].includes(action)) throw new Error('watcher requires start, stop, status, or restart'); command = `watcher-${action}`; offset = 2; }
+  if (command === 'watcher') { const action = args[1]; if (!action || !['start', 'stop', 'status', 'restart', 'sweep'].includes(action)) throw new Error('watcher requires start, stop, status, restart, or sweep'); command = `watcher-${action}`; offset = 2; }
   else if (command === 'watchers' && args[1] === 'list') { command = 'watchers-list'; offset = 2; }
-  if (!['version', 'doctor', 'upgrade', 'rollback', 'uninstall', 'setup', 'init', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(command)) throw new Error(`unknown command: ${command}`);
-  const result: CliOptions = { command: command as CliOptions['command'], json: false, check: false, force: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC+8', ...(harness ? { harness } : {}) };
+  if (!['version', 'doctor', 'upgrade', 'rollback', 'uninstall', 'setup', 'init', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watcher-sweep', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(command)) throw new Error(`unknown command: ${command}`);
+  const result: CliOptions = { command: command as CliOptions['command'], json: false, check: false, force: false, all: false, kill: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC+8', ...(harness ? { harness } : {}) };
   for (let index = offset; index < args.length; index++) {
     const item = args[index];
     if (item === '--json') result.json = true;
     else if (item === '--check') result.check = true;
     else if (item === '--force') result.force = true;
+    else if (item === '--all') result.all = true;
+    else if (item === '--kill') result.kill = true;
+    else if (item === '--project-dir') { const value = args[++index]; if (!value) throw new Error('--project-dir requires a directory'); result.projectDir = value; }
     else if (item === '--target') { const value = args[++index]; if (value !== 'opencode' && value !== 'copilot' && value !== 'cursor') throw new Error('--target must be opencode, copilot, or cursor'); result.target = value; }
     else if (item === '--harness') { const value = args[++index]; if (value !== 'opencode' && value !== 'copilot' && value !== 'cursor') throw new Error('--harness must be opencode, copilot, or cursor'); result.harness = value; }
     else if (item === '--session') { const value = args[++index]; if (!value) throw new Error('--session requires a session ID'); result.sessionId = value; }
@@ -67,7 +73,11 @@ export function parseArgs(args: string[]): CliOptions {
   if (result.command === 'upgrade' && !result.payload) throw new Error('upgrade requires --payload <dir>');
   if (result.command !== 'upgrade' && (result.payload || result.sourceType !== 'release')) throw new Error('upgrade-only option supplied');
   if (result.command !== 'setup' && (result.target || result.check || result.agentMonitor)) throw new Error('--target/--check/--agent-monitor are setup-only');
-  if (result.force && !['upgrade', 'setup', 'watcher-stop', 'watcher-restart', 'pc-stop'].includes(result.command)) throw new Error('--force is supported only by setup, upgrade, watcher stop/restart, or pc-stop');
-  if (result.json && !['version', 'doctor', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(result.command)) throw new Error('--json is unsupported for this command');
+  const watcherCommands = ['watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart'];
+  if (result.projectDir && !watcherCommands.includes(result.command)) throw new Error('--project-dir is supported by watcher start/stop/status/restart only');
+  if (result.all && !['watcher-stop', 'watcher-status'].includes(result.command)) throw new Error('--all is supported by watcher stop/status only');
+  if (result.kill && result.command !== 'watcher-sweep') throw new Error('--kill is supported by watcher sweep only');
+  if (result.force && !['upgrade', 'setup', 'watcher-stop', 'watcher-restart', 'pc-stop', 'watcher-sweep'].includes(result.command)) throw new Error('--force is supported only by setup, upgrade, watcher stop/restart/sweep, or pc-stop');
+  if (result.json && !['version', 'doctor', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watcher-sweep', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(result.command)) throw new Error('--json is unsupported for this command');
   return result;
 }

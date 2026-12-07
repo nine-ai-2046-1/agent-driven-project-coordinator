@@ -55,3 +55,7 @@ Upgrading the payload does not migrate a running watcher, so the lifecycle comma
 terminates any live process the record still points at before spawning, and both start and stop sweep engines that
 write this project's state file without being the recorded watcher. Outcome: after any upgrade sequence the project has
 one engine writing `linear-watcher-state.json`, and `lastSweep` shows what was reconciled.
+
+### F-scope: watcher commands address a project, not a directory (0.1.7)
+
+`watcher start|stop|status|restart` accept `--project-dir <dir>`; `stop|status` accept `--all`. A cwd with no record yields exit 4 plus `known[]` candidates instead of a silent `missing`. `watcher sweep [--kill]` reports every engine on the machine (pid, version parsed from the payload path, state path) and terminates only engines bound to a recorded project's state path.
