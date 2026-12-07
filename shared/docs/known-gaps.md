@@ -176,3 +176,21 @@ The PM path is unchanged and is the path to keep using:
 | Drag to `ReviewRejected` | `REVISION <id>` on entry, comment read as the brief (the formal path) |
 | Comment on `InProgress` / `InReview` / `ReviewRejected` | one `FEEDBACK <id>` (unchanged) |
 | Comment on `ReadyForReview` that is actually `LGTM` | nothing (this is the fix) |
+
+## Operating rule adopted in 0.1.5 — one Linear account per agent
+
+`commentDispatch` ignores any comment whose author is the account the watcher is authenticated as. That single rule
+does two jobs: it stops a worker's own delivery note from re-triggering itself, and it means the reviewer has to be a
+different identity.
+
+Adopted as the operating model rather than adding a `--allow-self-comment` switch:
+
+| Who | Linear account |
+| --- | --- |
+| Coordinator / worker on VM2 | 深圳OC同學 |
+| Coordinator / worker on VM3 | 睇圖同學 |
+| Tooling and human review (the agent writing this) | 深圳豆包同學 |
+
+So a review is always written by an account the target watcher does not own, and no self-comment exception is needed.
+If a deployment ever has only one account, the alternative is the `--feedback-status` override plus a second account —
+not weakening the self-note rule.

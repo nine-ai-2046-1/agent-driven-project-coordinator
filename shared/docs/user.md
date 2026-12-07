@@ -51,6 +51,12 @@ The two hand moves a PM actually makes, both supported:
 A comment left on `ReadyForReview` without moving the card is a note to humans and does not start a run, so
 `LGTM` and "睇過 OK" are safe to type.
 
+**The reviewer must be a different Linear account from the watcher.** A comment whose author is the account the
+watcher authenticates as is treated as the worker's own note and is never an instruction (`author.id === viewer.id`).
+That is deliberate — it is what stops a worker's own delivery comment from re-triggering itself — and the operating
+model is one account per agent: the coordinator/worker accounts drive work, a separate human account reviews it. If a
+PM comments using the watcher's own account, the card will look untouched.
+
 ## Global ADPC entrypoint
 
 Install and configure detected agents from the public bootstrap and `adpc setup` described in `docs/SETUP.md`. Then run the Linear watcher from the project directory:
