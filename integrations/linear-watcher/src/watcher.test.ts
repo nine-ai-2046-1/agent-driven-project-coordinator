@@ -23,11 +23,19 @@ async function fixture(active: boolean, monitorMixed = false) {
     { projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_worker', status: active ? 'active' : 'idle', updatedAt: active ? freshStamp() : '2026-01-01T00:00:00Z' }
   ] }));
   const backlog = [{ id: 'NIN-8', uuid: 'u8', identifier: 'NIN-8', title: 'new', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-22', project: 'P' }];
-  if (monitorMixed) backlog.push({ id: 'NIN-24', uuid: 'u24', identifier: 'NIN-24', title: 'monitor', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-24', project: 'Monitor' });
+  // Two monitor cards, deliberately: `reconcileMonitor` refuses a boundary with more than one, which is the
+  // "monitor read failed, ordinary dispatch must still work" path the suite exercises.
+  if (monitorMixed) backlog.push(
+    { id: 'NIN-24', uuid: 'u24', identifier: 'NIN-24', title: 'monitor', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-24', project: 'Monitor' },
+    { id: 'NIN-25', uuid: 'u25', identifier: 'NIN-25', title: 'monitor-2', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-24', project: 'Monitor' }
+  );
+  // The poll now reads the project once with no `--status` filter, so the fake returns every assigned
+  // card regardless of which status names the caller might have named.
+  const all = [...backlog, { id: 'NIN-9', uuid: 'u9', identifier: 'NIN-9', title: 'working', createdAt: '2026-01-01T00:00:00Z', status: 'InProgress', statusType: 'started', projectId: 'P-NIN-22', project: 'P' }];
   const linear = `#!/usr/bin/env node
 const a=process.argv.slice(2);
 if(a[0]==='auth'&&a[1]==='whoami') console.log(JSON.stringify({ok:true,data:{account:{id:'me',name:'me'},workspace:{id:'ws',name:'P',urlKey:'p'}}}));else if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
-else if(a[0]==='issue') console.log(JSON.stringify({issues:a.includes('Backlog')?${JSON.stringify(backlog)}:[{id:'NIN-9',uuid:'u9',identifier:'NIN-9',title:'working',createdAt:'2026-01-01T00:00:00Z',status:'InProgress',statusType:'started',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:false}}));
+else if(a[0]==='issue') console.log(JSON.stringify({issues:${JSON.stringify(all)},pageInfo:{hasNextPage:false}}));
 else if(a[0]==='comment') console.log(JSON.stringify({comments:[{id:'c1',body:'[CHECK-PROGRESS]',createdAt:'2026-01-02T00:00:00Z',author:{id:'stakeholder'}}]}));
 else console.log('{}');`;
   await writeFile(join(bin, 'linear'), linear, { mode: 0o700 });

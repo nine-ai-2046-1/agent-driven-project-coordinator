@@ -3,7 +3,7 @@ import { chmod, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:f
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { getAssignedIssues, getLatestComment, runLinear, validateProjectAuth } from './linear.js';
+import { getLatestComment, getProjectIssues, runLinear, validateProjectAuth } from './linear.js';
 
 async function fakeLinear(projectDir: string, body: string): Promise<string> {
   const bin = join(projectDir, 'bin');
@@ -23,9 +23,8 @@ test('auth and issue polling paginate using the target folder', async () => {
   const old = await fakeLinear(dir, `#!/usr/bin/env node\nconst a=process.argv.slice(2);\nif(a[0]==='issue'){const next=a.includes('--cursor')?'':',C2'; console.log(JSON.stringify({issues:[{id:'NIN-'+(next?'2':'1'),uuid:'u',identifier:'NIN-'+(next?'2':'1'),title:'x',createdAt:'2026-01-01T00:00:00Z',status:'Backlog',statusType:'backlog',projectId:'P-NIN-22',project:'P'}],pageInfo:{hasNextPage:!!next,endCursor:next||null}}));} else if(a[0]==='auth'&&a[1]==='whoami'){console.log(JSON.stringify({ok:true,data:{account:{id:'viewer-1',name:'V'},workspace:{id:'ws-1',name:'W',urlKey:'nineai'}}}));} else console.log('{}');`);
   try {
     await validateProjectAuth(dir);
-    const result = await getAssignedIssues(dir, 'P-NIN-22');
-    assert.equal(result.backlog.length, 2);
-    assert.equal(result.inProgress.length, 2);
+    const result = await getProjectIssues(dir, 'P-NIN-22');
+    assert.equal(result.length, 2, 'one unfiltered query, paginated: no --status filter narrows the read');
   } finally { process.env.PATH = old; await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -120,7 +119,7 @@ if (a[0] === 'issue') {
     const oldPath = process.env.PATH;
     process.env.PATH = `${bin}:${oldPath}`;
     try {
-      await assert.rejects(() => getAssignedIssues(project, 'P-NIN-22'), /pagination exceeded/);
+      await assert.rejects(() => getProjectIssues(project, 'P-NIN-22'), /pagination exceeded/);
     } finally { process.env.PATH = oldPath; }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
@@ -142,7 +141,7 @@ else console.log('{}');`;
     const oldPath = process.env.PATH;
     process.env.PATH = `${bin}:${oldPath}`;
     try {
-      await assert.rejects(() => getAssignedIssues(project, 'P-NIN-22'), /repeated pagination cursor/);
+      await assert.rejects(() => getProjectIssues(project, 'P-NIN-22'), /repeated pagination cursor/);
     } finally { process.env.PATH = oldPath; }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

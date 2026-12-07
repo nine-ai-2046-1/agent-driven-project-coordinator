@@ -6,6 +6,7 @@ import test from 'node:test';
 import { nextNewIssueDispatch, queueNewIssues } from './dispatch.js';
 import { parseRegistry, parseState, emptyState } from './validate.js';
 import type { LinearIssue, Registry } from './types.js';
+import { DEFAULT_STATUS_POLICY } from './types.js';
 
 /** Live `active` records must be fresh or the TTL liveness policy treats them as stale. */
 const freshStamp = (offsetMs = 0): string => new Date(Date.now() - offsetMs).toISOString();
@@ -19,7 +20,7 @@ test('poisoned registry data is rejected', () => {
 
 test('capacity race is conservative and queue remains pending', () => {
   const active: Registry = { version: 1, workspace: '/w', agents: [{ projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_x', status: 'active', updatedAt: freshStamp() }] };
-  const state = emptyState(); queueNewIssues(state, 'P-NIN-22', [issue('NIN-7')]);
+  const state = emptyState(); queueNewIssues(state, 'P-NIN-22', [issue('NIN-7')], DEFAULT_STATUS_POLICY);
   assert.equal(nextNewIssueDispatch(active, state, 'P-NIN-22'), undefined);
   assert.deepEqual(state.pendingNewIssues['P-NIN-22'], ['NIN-7']);
 });
@@ -31,7 +32,7 @@ test('unsupported and corrupt state fail closed', () => {
 
 test('persistent busy queue is observable for no-starvation handling', () => {
   const registry: Registry = { version: 1, workspace: '/w', agents: [{ projectId: 'P-NIN-22', issueIds: [], sessionId: 'ses_x', status: 'active', updatedAt: freshStamp() }] };
-  const state = emptyState(); queueNewIssues(state, 'P-NIN-22', [issue('NIN-7')]);
+  const state = emptyState(); queueNewIssues(state, 'P-NIN-22', [issue('NIN-7')], DEFAULT_STATUS_POLICY);
   for (let i = 0; i < 12; i++) nextNewIssueDispatch(registry, state, 'P-NIN-22');
   assert.equal(state.observedBusyCounts['P-NIN-22'], 12);
   assert.equal(state.pendingNewIssues['P-NIN-22']?.[0], 'NIN-7');

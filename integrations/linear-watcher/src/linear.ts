@@ -114,10 +114,16 @@ async function listPages<T>(cwd: string, args: string[], parse: (value: unknown)
   return out;
 }
 
-export async function getAssignedIssues(cwd: string, projectId: string): Promise<{ backlog: LinearIssue[]; inProgress: LinearIssue[] }> {
-  const backlog = await listPages(cwd, ['issue', 'list', '--assignee', 'me', '--project', projectId, '--status', 'Backlog', '--sort', 'created'], parseIssues);
-  const inProgress = await listPages(cwd, ['issue', 'list', '--assignee', 'me', '--project', projectId, '--status', 'InProgress', '--sort', 'created'], parseIssues);
-  return { backlog, inProgress };
+/**
+ * Every issue assigned to the viewer in this project, in one query, with no `--status` filter.
+ *
+ * The two-query shape (`--status Backlog`, `--status InProgress`) was the reason a human `ReviewRejected`
+ * was invisible (NIN-413 / G1): statuses it did not name were never fetched at all. Reading the project
+ * once and partitioning in code costs *fewer* child processes (1 instead of 2, and 4 for a four-state
+ * policy) and lets the caller decide semantics from names it is configurable about.
+ */
+export async function getProjectIssues(cwd: string, projectId: string): Promise<LinearIssue[]> {
+  return listPages(cwd, ['issue', 'list', '--assignee', 'me', '--project', projectId, '--sort', 'created'], parseIssues);
 }
 
 export async function getLatestComment(cwd: string, issueId: string): Promise<LinearComment | undefined> {

@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { fsGuard, runWithTimeout } from './process.js';
-import type { LinearComment, LinearIssue, Registry, RegistryAgent, WatcherState } from './types.js';
+import type { LinearComment, LinearIssue, Registry, RegistryAgent, StatusPolicy, WatcherState } from './types.js';
 
 /** Raised when the resolved session is absent: a stale record must not kill the poll. */
 export class SessionMissingError extends Error {
@@ -69,10 +69,40 @@ export function commentDispatch(issueId: string, viewerId: string, comment: Line
   return { issueId, projectId: '', message: `${command} ${issueId}`, kind: 'control' };
 }
 
-export function queueNewIssues(state: WatcherState, projectId: string, issues: LinearIssue[]): void {
-  const queued = new Set(state.pendingNewIssues[projectId] ?? []);
-  const dispatched = new Set(state.dispatchedNewIssues);
-  for (const issue of [...issues].sort(compareIssues)) if (!queued.has(issue.identifier) && !dispatched.has(issue.identifier)) queued.add(issue.identifier);
+/**
+ * Entering a revision status is a human instruction ("this was rejected, do it again"), so it dispatches
+ * once on entry even when the rejection carries no comment. `previous === status` on the next tick is what
+ * keeps it from repeating: lastSeenStatus is persisted, so the transition is observed exactly once
+ * (NIN-413 / G1: a rejected card used to be invisible forever).
+ */
+export function revisionDispatch(issue: LinearIssue, previousStatus: string | undefined, policy: StatusPolicy): Dispatch | undefined {
+  if (!policy.revision.includes(issue.status)) return undefined;
+  if (previousStatus === issue.status) return undefined;
+  return { issueId: issue.identifier, projectId: '', message: `REVISION ${issue.identifier}`, kind: 'control' };
+}
+
+/**
+ * Builds the queue from the live Backlog snapshot every tick.
+ *
+ * Two rules are load-bearing and both were missing before (NIN-413 / G3):
+ *  - a queued identifier that is no longer in the queue status is *pruned*, so closing or un-assigning a
+ *    card actually cancels it instead of dispatching it on a later tick;
+ *  - `backlogDispatched` is cleared as soon as the card is seen outside the queue status, so a rejected
+ *    card put back in Backlog is dispatched again — while a card that merely stayed in Backlog is not
+ *    re-run on every tick.
+ */
+export function queueNewIssues(state: WatcherState, projectId: string, issues: LinearIssue[], policy: StatusPolicy): void {
+  const live = new Set<string>();
+  for (const issue of issues) {
+    if (!policy.queue.includes(issue.status)) { delete state.backlogDispatched[issue.identifier]; continue; }
+    live.add(issue.identifier);
+  }
+  const queued = new Set((state.pendingNewIssues[projectId] ?? []).filter((id) => live.has(id)));
+  for (const issue of [...issues].sort(compareIssues)) {
+    if (!policy.queue.includes(issue.status)) continue;
+    if (state.backlogDispatched[issue.identifier]) continue;
+    queued.add(issue.identifier);
+  }
   state.pendingNewIssues[projectId] = [...queued].sort((a, b) => numericIdentifier(a) - numericIdentifier(b));
 }
 

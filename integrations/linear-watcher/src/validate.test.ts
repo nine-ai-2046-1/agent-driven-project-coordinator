@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { emptyState, parseArgs, parseDuration, parseRegistry, parseState } from './validate.js';
+import { DEFAULT_STATUS_POLICY } from './types.js';
 
 const defaults = { projectDir: '/project', workspaceDir: '/workspace', statePath: '/state.json', lockPath: '/lock', monitorConfigPath: '/missing-adpc-config.json', projectId: 'P-NIN-22' };
 
@@ -12,9 +13,16 @@ test('parses supported intervals and rejects invalid values', () => {
 
 test('parses options without shell strings', () => {
   assert.deepEqual(parseArgs(['--every', '5m', '--dry-run', '--project-id', 'P-ENG-2'], defaults), {
-    ...defaults, projectId: 'P-ENG-2', everyMs: 300_000, dryRun: true
+    ...defaults, projectId: 'P-ENG-2', everyMs: 300_000, dryRun: true, statusPolicy: DEFAULT_STATUS_POLICY
   });
   assert.throws(() => parseArgs(['--project-id', 'NIN-1'], defaults));
+});
+
+test('status policy is overridable per deployment, so a renamed workflow is config not code', () => {
+  const parsed = parseArgs(['--queue-status', 'Todo, Backlog', '--feedback-status', 'In Progress', '--revision-status', 'Rework'], defaults);
+  assert.deepEqual(parsed.statusPolicy, { queue: ['Todo', 'Backlog'], feedback: ['In Progress'], revision: ['Rework'] });
+  assert.deepEqual(DEFAULT_STATUS_POLICY.queue, ['Backlog'], 'the shipped default is untouched by an override');
+  assert.throws(() => parseArgs(['--queue-status', ''], defaults), /at least one status name/);
 });
 
 test('validates state and rejects corrupt structures', () => {

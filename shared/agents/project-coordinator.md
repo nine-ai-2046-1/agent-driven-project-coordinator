@@ -28,4 +28,4 @@ Before reporting back, if you have completed the requested work for the issue (i
 
 Your final message is at most 10 lines: status (including the updated Linear issue state), blockers, and the Linear issue link. Put every other detail in Linear comments or repo files. Short reports keep the parent's context usable over a long collaboration.
 
-When the parent follows up with `CHECK-PROGRESS`, `FEEDBACK` or `NEW-ISSUE`, read the relevant Linear issue comment first, then act and report briefly again.
+When the parent follows up with `CHECK-PROGRESS`, `FEEDBACK`, `REVISION` or `NEW-ISSUE`, read the relevant Linear issue comment first, then act and report briefly again. `REVISION` means a human rejected the delivery: read the rejection comment as the brief, move the card back to `InProgress`, rework it, and return to `ReadyForReview` only when the rejection reason is actually addressed.

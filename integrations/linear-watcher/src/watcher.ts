@@ -1,9 +1,9 @@
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, commentDispatch, dispatchOpenCode, isFreshActive, nextNewIssueDispatch, queueNewIssues, staleActiveAgents, type Dispatch } from './dispatch.js';
-import { getAssignedIssues, getLatestComment, validateProjectAuth } from './linear.js';
+import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, commentDispatch, dispatchOpenCode, isFreshActive, nextNewIssueDispatch, queueNewIssues, revisionDispatch, staleActiveAgents, type Dispatch } from './dispatch.js';
+import { getLatestComment, getProjectIssues, validateProjectAuth } from './linear.js';
 import { acquireLock, atomicWriteJson, readJsonFile, readRegularFile, withDeadline } from './process.js';
-import type { Options, Registry, WatcherState } from './types.js';
+import { DEFAULT_STATUS_POLICY, type Options, type Registry, type WatcherState } from './types.js';
 import { loadValidatedState, parseRegistry } from './validate.js';
 import { releaseClaim } from './release.js';
 import { filterMonitorIssues, loadMonitorBoundary } from './monitor.js';
@@ -28,6 +28,21 @@ async function loadRegistry(workspaceDir: string): Promise<Registry> {
 function removeDispatched(state: WatcherState, projectId: string, issueId: string): void {
   state.pendingNewIssues[projectId] = (state.pendingNewIssues[projectId] ?? []).filter((id) => id !== issueId);
   if (!state.dispatchedNewIssues.includes(issueId)) state.dispatchedNewIssues.push(issueId);
+  state.backlogDispatched[issueId] = true;
+}
+
+/**
+ * Installing 0.1.4 over 0.1.3: `dispatchedNewIssues` already holds every card ever queued, but the new
+ * `backlogDispatched` gate starts empty, which would re-dispatch the whole Backlog once. Seeding it from the
+ * legacy audit trail on the first tick keeps the upgrade silent; afterwards the two fields diverge on purpose
+ * (the map is cleared when a card leaves the queue, the array never is).
+ */
+function seedLegacyDispatched(state: WatcherState): void {
+  // `backlogSeeded` is the one-shot marker, not "the map happens to be empty": the map empties again
+  // whenever the last queued card leaves Backlog, and re-seeding there would resurrect the old gate.
+  if (state.backlogSeeded) return;
+  for (const issueId of state.dispatchedNewIssues) state.backlogDispatched[issueId] = true;
+  state.backlogSeeded = true;
 }
 
 /**
@@ -61,15 +76,15 @@ export async function poll(options: Options): Promise<PollResult> {
   const viewer = auth.viewer;
   const registry = await loadRegistry(workspaceDir);
   const state = await loadValidatedState(options.statePath);
-  const assigned = await getAssignedIssues(projectDir, options.projectId);
+  const issues = await getProjectIssues(projectDir, options.projectId);
+  const policy = options.statusPolicy ?? DEFAULT_STATUS_POLICY;
   const monitor = await loadMonitorBoundary(options.monitorConfigPath);
-  const monitorIds = new Set([...assigned.backlog, ...assigned.inProgress].filter((issue) => monitor && (issue.projectId === monitor.projectId || issue.projectId === monitor.providerProjectId)).map((issue) => issue.identifier));
+  const monitorIds = new Set(issues.filter((issue) => monitor && (issue.projectId === monitor.projectId || issue.projectId === monitor.providerProjectId)).map((issue) => issue.identifier));
   if (monitorIds.size > 0) {
     for (const [projectId, queue] of Object.entries(state.pendingNewIssues)) state.pendingNewIssues[projectId] = queue.filter((id) => !monitorIds.has(id));
-    for (const issueId of monitorIds) delete state.processedComments[issueId];
+    for (const issueId of monitorIds) { delete state.processedComments[issueId]; delete state.lastSeenStatus[issueId]; }
   }
-  const backlog = filterMonitorIssues(assigned.backlog, monitor);
-  const inProgress = filterMonitorIssues(assigned.inProgress, monitor);
+  const visible = filterMonitorIssues(issues, monitor);
   if (monitor?.projectId === options.projectId) {
     state.pendingNewIssues[options.projectId] = [];
     await atomicWriteJson(options.statePath, state);
@@ -84,16 +99,32 @@ export async function poll(options: Options): Promise<PollResult> {
     console.error(`linear-watcher: REGISTRY_STALE agent=${stale.sessionId} issues=${stale.issueIds.join(',')} updatedAt=${stale.updatedAt} ttlMs=${busyTtlMs} — treated as not busy so the queue keeps moving`);
   }
 
-  queueNewIssues(state, options.projectId, backlog);
+  seedLegacyDispatched(state);
+  queueNewIssues(state, options.projectId, visible, policy);
 
-  for (const issue of inProgress) {
+  for (const issue of visible) {
+    const previousStatus = state.lastSeenStatus[issue.identifier];
+    const revision = revisionDispatch(issue, previousStatus, policy);
+    // A comment is only an instruction on a status we accept feedback for; on a `Todo`, `Done` or
+    // `Canceled` card a comment must stay inert, or every closed card becomes a work ticket.
+    if (!revision && !policy.feedback.includes(issue.status)) continue;
     const comment = await getLatestComment(projectDir, issue.identifier);
-    const event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier]);
-    if (!event || !comment) continue;
+    let event = revision;
+    if (event) {
+      // The rejection usually carries the "why" as a comment. Consume it now so the same instruction is
+      // not delivered a second time as FEEDBACK on the next tick.
+      if (comment && comment.author.id !== viewer.id) state.processedComments[issue.identifier] = comment.id;
+    } else {
+      event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier]);
+    }
+    if (!event) continue;
     const candidates = await dispatchCandidates(registry, options.projectId, workspaceDir, issue.identifier, nowMs, busyTtlMs);
     if (candidates.length === 0) throw new Error(`no worker session is assigned to ${issue.identifier}`);
     if (await dispatchOrRecordUnconfirmed(candidates, event, workspaceDir, options.dryRun, dispatchTimeoutMs)) {
-      state.processedComments[issue.identifier] = comment.id;
+      if (comment && comment.author.id !== viewer.id) state.processedComments[issue.identifier] = comment.id;
+      // Record the observed status together with the dispatch it caused: a throw later in the tick must not
+      // leave the transition unrecorded, or the same REVISION is delivered twice.
+      state.lastSeenStatus[issue.identifier] = issue.status;
       dispatches++;
       // Persist immediately: a later failure in this poll (comment fetch, monitor
       // reconcile) must not lose the record of a dispatch that already happened,
@@ -113,6 +144,10 @@ export async function poll(options: Options): Promise<PollResult> {
       console.error(`linear-watcher: deferring ${event.issueId} — no live coordinator/worker session in agent-registry.json or .project-coordinator/adpc-session.json`);
     }
   }
+
+  const visibleIds = new Set(visible.map((issue) => issue.identifier));
+  for (const issue of visible) state.lastSeenStatus[issue.identifier] = issue.status;
+  for (const issueId of Object.keys(state.lastSeenStatus)) if (!visibleIds.has(issueId)) delete state.lastSeenStatus[issueId];
   await atomicWriteJson(options.statePath, state);
   const result: PollResult = { dispatches, queued: state.pendingNewIssues[options.projectId]?.length ?? 0, deferred: (state.pendingNewIssues[options.projectId]?.length ?? 0) > 0 };
   if (options.everyMs) result.monitor = monitor

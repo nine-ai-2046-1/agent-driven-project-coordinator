@@ -31,12 +31,31 @@ Both forms use whitespace only — no ` - ` separators. A `P-XXX` project ID, UR
 | Start work on an issue and its sub-issues | `NEW-PROJECT <project-ref> <issue-id>` |
 | Ask for a progress update | `CHECK-PROGRESS <project-ref> <issue-id>` |
 | Pass stakeholder feedback | `FEEDBACK <project-ref> <issue-id>` |
+| Reject a delivery and ask for rework | `REVISION <project-ref> <issue-id>` (also fired automatically when the card enters `ReviewRejected`) |
 | Add an issue to an existing project | `NEW-ISSUE <project-ref> <issue-id>` |
 | See all workers | `AGENT-LIST` or `/pc-agent-list` |
 | See workers for one project | `AGENT-LIST <project-ref>` |
 | See the worker for one issue | `AGENT-LIST <project-ref> <issue-id>` |
 
 `<id>` is either the `NIN-xxx` issue ID or the `P-XXX` project ID (a Linear link or slug also works). `AGENT-LIST` can be used with no ID at all.
+
+## Driving a worker from Linear status alone
+
+The two hand moves a PM actually makes, both supported:
+
+| What you do in Linear | What the worker gets |
+| --- | --- |
+| On `ReadyForReview`, describe what is wrong, then drag the card to `InProgress` | one `FEEDBACK <id>` — the lazy path |
+| On `ReadyForReview`, drag the card to `ReviewRejected` (comment optional) | one `REVISION <id>` — the formal path |
+
+A comment left on `ReadyForReview` without moving the card is a note to humans and does not start a run, so
+`LGTM` and "睇過 OK" are safe to type.
+
+**The reviewer must be a different Linear account from the watcher.** A comment whose author is the account the
+watcher authenticates as is treated as the worker's own note and is never an instruction (`author.id === viewer.id`).
+That is deliberate — it is what stops a worker's own delivery comment from re-triggering itself — and the operating
+model is one account per agent: the coordinator/worker accounts drive work, a separate human account reviews it. If a
+PM comments using the watcher's own account, the card will look untouched.
 
 ## Global ADPC entrypoint
 

@@ -45,9 +45,48 @@ export interface WatcherState {
   version: 1;
   processedComments: Record<string, string>;
   pendingNewIssues: Record<string, string[]>;
+  /** Audit trail of every identifier ever queued as NEW-ISSUE. Never used as the queue gate. */
   dispatchedNewIssues: string[];
   observedBusyCounts: Record<string, number>;
+  /**
+   * Identifier -> has been dispatched as NEW-ISSUE *while in a queue status*. Cleared as soon as the card
+   * is observed outside that status, which is what makes `rejected -> Backlog` dispatchable again without
+   * re-running a card that simply sat in Backlog (NIN-413 / G3).
+   */
+  backlogDispatched: Record<string, true>;
+  /** Identifier -> last status name observed by the poll. Drives transition detection for REVISION. */
+  lastSeenStatus: Record<string, string>;
+  /** One-shot marker: the 0.1.3 audit trail has already been folded into `backlogDispatched`. */
+  backlogSeeded: boolean;
 }
+
+/**
+ * Which Linear status names mean what to the watcher. Names (not state types) are the default because the
+ * NIN workflow uses `ReviewRejected` as a real instruction, and Linear's `unstarted` type covers `Todo`,
+ * `Backlog` and `ReviewRejected` alike. Every list is overridable per deployment (`--queue-status`,
+ * `--feedback-status`, `--revision-status`) so a renamed workflow is a config change, not a code change.
+ */
+export interface StatusPolicy {
+  /** Entering one of these queues NEW-ISSUE work. Leaving and re-entering queues it again. */
+  queue: string[];
+  /** A new non-viewer comment here is delivered as FEEDBACK. */
+  feedback: string[];
+  /** Entering one of these delivers REVISION without waiting for a comment (a human rejection is an instruction). */
+  revision: string[];
+}
+
+/**
+ * `ReadyForReview` is deliberately **not** a feedback status. It is the reviewer's reading zone: people
+ * type "LGTM", "睇過 OK", "等我睇下" there, and none of that is work. The instruction is the status move —
+ * drag it to `InProgress` (lazy path) or `ReviewRejected` (formal path) — so a comment only counts once the
+ * card has actually been moved back. Feedback on `ReadyForReview` used to dispatch, which meant every
+ * "LGTM" spun the worker up again (0.1.5).
+ */
+export const DEFAULT_STATUS_POLICY: StatusPolicy = {
+  queue: ['Backlog'],
+  feedback: ['InProgress', 'InReview', 'ReviewRejected'],
+  revision: ['ReviewRejected']
+};
 
 export interface LivenessPolicy {
   /** Registry `active` records older than this are treated as stale instead of blocking dispatch forever. */
@@ -67,4 +106,6 @@ export interface Options {
   dryRun: boolean;
   busyTtlMs?: number;
   dispatchTimeoutMs?: number;
+  /** Defaults to DEFAULT_STATUS_POLICY; every list is overridable from the CLI. */
+  statusPolicy?: StatusPolicy;
 }
