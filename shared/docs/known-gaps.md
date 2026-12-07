@@ -222,4 +222,19 @@ Evidence, same fixture both sides, `ps` counting done independently of either bu
 
 Reproduce: `node packages/adpc/scripts/ab-orphan-sweep.mjs --old <0.1.5 dist> --new ./dist`.
 
+Same scenario re-run on a real Linux guest (ext4, exact same fixture, both CLIs
+invoked through `node <payload>/dist/cli.js`, an orphaned engine spawned from the
+0.1.3 payload in both columns):
+
+| Situation | 0.1.3 | 0.1.6 |
+| --- | --- | --- |
+| orphan engine alive before `watcher start` | 1 | 1 |
+| engine processes after `watcher start` | 3 | 2 |
+| engine processes after `watcher stop` | 1 | 0 |
+
+The count is of `linear-watcher/dist/cli.js` processes bound to that project's
+`--state-path`. 0.1.6 legitimately holds two (the `watcher-child` supervisor plus
+the engine it re-execs); 0.1.3 held three because the orphan never died. After
+`stop` 0.1.3 still left the orphan polling the same state file — which is the bug.
+
 `lastSweep` on the manifest records which pids a start or stop cleared, so the reconciliation is auditable after the fact.
