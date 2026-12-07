@@ -110,3 +110,17 @@ pgrep -af "linear-watcher/dist/cli.js"   # exactly one engine, never two
 If `restart` reports `ownership cannot be verified`, the record predates the ownership file: `kill -TERM <pid>` the old
 engine, run `adpc watcher stop` to close the record out, then `start`. `lastSweep.pids` on the manifest tells you what
 the last start/stop cleaned up.
+
+## Stop a watcher from anywhere (0.1.7)
+
+`adpc watcher stop` used to depend on your current directory. If you were not standing in the project, it answered "missing" and left the poller running.
+
+```sh
+adpc watcher stop --project-dir ~/projects/managed   # name the project
+adpc watcher stop --all                              # every live watcher on this machine
+adpc watcher status --json                           # see known[] when cwd has no record
+adpc watcher sweep                                   # report engines: pid, version, state path
+adpc watcher sweep --kill                            # terminate engines of recorded projects
+```
+
+A `stop` that cannot identify the project exits 4 and lists what *is* recorded — it no longer looks like a success.

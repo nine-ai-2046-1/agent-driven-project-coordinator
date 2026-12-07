@@ -238,3 +238,35 @@ the engine it re-execs); 0.1.3 held three because the orphan never died. After
 `stop` 0.1.3 still left the orphan polling the same state file — which is the bug.
 
 `lastSweep` on the manifest records which pids a start or stop cleared, so the reconciliation is auditable after the fact.
+
+## Closed in 0.1.7 (NIN-439) — the project is addressed, not guessed from cwd
+
+`watcher stop` / `status` derived the project key from `process.cwd()` only. Run from anywhere else — `$HOME`, a sibling repo, a launchd unit — and it either answered `"status":"missing"` with exit 0 (`status`) or threw a bare `no watcher is recorded for this project` (`stop`), while a poller kept dispatching. `stop --force` could not help, because the record was never found.
+
+0.1.7 adds an explicit scope:
+
+| Flag | Meaning |
+| --- | --- |
+| `--project-dir <dir>` | address that project regardless of cwd (start/stop/status/restart) |
+| `--all` | every live record on this machine (stop/status) |
+| `--kill` | `watcher sweep` may terminate engines (report-only without it) |
+
+When the cwd has no record but the machine has records, the command now lists the candidates and exits **4 (NOT_FOUND)** instead of reporting success. `status` also returns `known[]`, so a caller can tell "nothing is running" from "I was looking at the wrong directory".
+
+Same fixture, old 0.1.6 vs new 0.1.7, `stop`/`status` run from a foreign cwd while a healthy poller is alive in the project:
+
+| Behaviour | 0.1.6 | 0.1.7 |
+| --- | --- | --- |
+| `status` from foreign cwd: exit code | 0 | 4 |
+| `status` from foreign cwd: reported | `missing` | `missing` + 1 candidate |
+| `stop` from foreign cwd: exit code | 1 (bare error) | 4 + hint + candidates |
+| pollers left by foreign `stop` | 1 | 1 (nothing killed blindly) |
+| `stop --project-dir <dir>` exit / pollers left | 1 / 1 (flag unknown) | 0 / **0** |
+| `sweep --json` engines listed | unsupported | 1 (pid, version, recorded) |
+| `stop --all` stopped / pollers left | unsupported / 1 | 1 / **0** |
+
+Reproduce: `node packages/adpc/scripts/ab-watcher-scope.mjs --old <0.1.6 dist> --new ./dist`.
+
+Sweep deliberately kills only engines whose `--state-path` belongs to a **recorded** project. An unrecorded engine is listed for a human to name (`stop --project-dir`), because guessing there is how an agent monitor gets killed by mistake.
+
+`adpc upgrade` now also reports `staleEngines` when an engine still runs an older payload, so the upgrade itself says what it left behind.

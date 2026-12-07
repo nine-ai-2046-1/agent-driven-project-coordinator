@@ -5,6 +5,8 @@ import { doctor, install, rollback, safeError, uninstall } from './installer.js'
 import { parseArgs } from './options.js';
 import { setup } from './setup.js';
 import { listWatchers, restartWatcher, startWatcher, stopWatcher, watcherStatus, displayTimestamp } from './watcher-lifecycle.js';
+import type { WatcherManifest } from './watcher-types.js';
+import { resolveScope, sweepReport } from './watcher-scope.js';
 import { parseInterval } from './watcher-validate.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,7 +16,7 @@ import { monitorConfigPath, saveAgentMonitor } from './monitor-config.js';
 import { runProgress } from './progress.js';
 import { initProject } from './init.js';
 
-const usage = `Usage: adpc <command> [options]\n\nCommands:\n  version [--json]\n  setup [--check] [--json] [--target opencode|copilot|cursor] [--force] [--agent-monitor 24|P-NIN-24]\n  init [--harness opencode] [--session ses_...] [--json]\n  watcher start [--every 5m] [--project-id P-NIN-22] [--force]\n  watcher stop [--grace 5000] [--force]\n  watcher restart [--every 5m] [--force]\n  watcher status [--json]\n  watchers list [--json] [--timezone UTC|UTC+8]\n  pc-start-coordinator <opencode|copilot|cursor>\n  pc-stop-coordinator <opencode|copilot|cursor>\n  progress --issue NIN-x --phase <phase> --summary <s> --reason <r> --files <a,b> --evidence-file <f> --risk <rk> --next <n> [--dry-run] [--json]\n  doctor [--json]\n  upgrade --payload <dir> [--source release|source] [--force]\n  rollback\n  uninstall\n  --help\n`;
+const usage = `Usage: adpc <command> [options]\n\nCommands:\n  version [--json]\n  setup [--check] [--json] [--target opencode|copilot|cursor] [--force] [--agent-monitor 24|P-NIN-24]\n  init [--harness opencode] [--session ses_...] [--json]\n  watcher start [--every 5m] [--project-id P-NIN-22] [--project-dir <dir>] [--force]\n  watcher stop [--project-dir <dir>] [--all] [--grace 5000] [--force]\n  watcher restart [--every 5m] [--project-dir <dir>] [--force]\n  watcher status [--project-dir <dir>] [--all] [--json]\n  watcher sweep [--kill] [--force] [--json]\n  watchers list [--json] [--timezone UTC|UTC+8]\n  pc-start-coordinator <opencode|copilot|cursor>\n  pc-stop-coordinator <opencode|copilot|cursor>\n  progress --issue NIN-x --phase <phase> --summary <s> --reason <r> --files <a,b> --evidence-file <f> --risk <rk> --next <n> [--dry-run] [--json]\n  doctor [--json]\n  upgrade --payload <dir> [--source release|source] [--force]\n  rollback\n  uninstall\n  --help\n`;
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
@@ -61,17 +63,49 @@ async function main(): Promise<void> {
     }
     case 'watcher-start': {
       const version = await adpcVersion(paths.current);
-      const result = await startWatcher({ paths, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, force: options.force, graceMs: options.graceMs });
+      const result = await startWatcher({ paths, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, force: options.force, graceMs: options.graceMs, ...(options.projectDir ? { cwd: options.projectDir } : {}) });
       console.log(JSON.stringify({ ok: true, changed: result.changed, watcher: renderWatcher(result.manifest, options.timezone) }, null, options.json ? 0 : 2));
       break;
     }
-    case 'watcher-stop': console.log(JSON.stringify({ ok: true, watcher: renderWatcher(await stopWatcher({ paths, force: options.force, graceMs: options.graceMs }), options.timezone) }, null, options.json ? 0 : 2)); break;
-    case 'watcher-restart': {
-      const version = await adpcVersion(paths.current);
-      console.log(JSON.stringify({ ok: true, watcher: renderWatcher((await restartWatcher({ paths, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, force: options.force, graceMs: options.graceMs })).manifest, options.timezone) }, null, options.json ? 0 : 2));
+    case 'watcher-stop': {
+      const scope = await resolveScope(paths, { ...(options.projectDir ? { projectDir: options.projectDir } : {}), ...(options.all ? { all: true } : {}) });
+      if (scope.targets.length === 0) { reportNoScope('stop', scope.known, options.all); break; }
+      // One unreachable record must never abort the rest of an --all sweep: the
+      // whole point of 0.1.7 is that "stop" finishes what it can and says what it
+      // could not, instead of dying halfway and leaving pollers behind.
+      const rendered: unknown[] = [];
+      const failures: Array<{ projectKey: string; canonicalCwd: string; error: string }> = [];
+      for (const target of scope.targets) {
+        try { rendered.push(renderWatcher(await stopWatcher({ paths, cwd: target.canonicalCwd, force: options.force, graceMs: options.graceMs }), options.timezone)); }
+        catch (error) {
+          const message = safeError(error);
+          if (message.includes('no watcher is recorded')) rendered.push({ projectKey: target.projectKey, canonicalCwd: target.canonicalCwd, status: 'missing' });
+          else failures.push({ projectKey: target.projectKey, canonicalCwd: target.canonicalCwd, error: message });
+        }
+      }
+      console.log(JSON.stringify({ ok: failures.length === 0, ...(options.all || rendered.length > 1 ? { watchers: rendered, scope: scope.reason } : { watcher: rendered[0], scope: scope.reason }), ...(failures.length > 0 ? { failures } : {}) }, null, options.json ? 0 : 2));
+      if (failures.length > 0) process.exitCode = 1;
       break;
     }
-    case 'watcher-status': console.log(JSON.stringify(await watcherStatus(paths), null, options.json ? 0 : 2)); break;
+    case 'watcher-restart': {
+      const version = await adpcVersion(paths.current);
+      console.log(JSON.stringify({ ok: true, watcher: renderWatcher((await restartWatcher({ paths, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, force: options.force, graceMs: options.graceMs, ...(options.projectDir ? { cwd: options.projectDir } : {}) })).manifest, options.timezone) }, null, options.json ? 0 : 2));
+      break;
+    }
+    case 'watcher-status': {
+      const scope = await resolveScope(paths, { ...(options.projectDir ? { projectDir: options.projectDir } : {}), ...(options.all ? { all: true } : {}) });
+      if (scope.targets.length === 0) { reportNoScope('status', scope.known, options.all); break; }
+      const statuses = [];
+      for (const target of scope.targets) statuses.push(await watcherStatus(paths, target.canonicalCwd));
+      console.log(JSON.stringify(options.all || statuses.length > 1 ? { ok: true, watchers: statuses, scope: scope.reason } : statuses[0], null, options.json ? 0 : 2));
+      break;
+    }
+    case 'watcher-sweep': {
+      const report = await sweepReport(paths, { kill: Boolean(options.kill), force: options.force, graceMs: options.graceMs });
+      console.log(JSON.stringify({ ok: report.survivors.length === 0, ...(options.kill ? {} : { note: 'report only; rerun with --kill to terminate recorded engines' }), ...report }, null, options.json ? 0 : 2));
+      if (report.survivors.length > 0) process.exitCode = 1;
+      break;
+    }
     case 'watchers-list': {
       const watchers = (await listWatchers(paths)).map((watcher) => renderWatcher(watcher, options.timezone));
       console.log(JSON.stringify({ ok: true, watchers }, null, options.json ? 0 : 2));
@@ -92,7 +126,11 @@ async function main(): Promise<void> {
     case 'upgrade': {
       const payload = await realpath(options.payload ?? '');
       const result = await install({ paths, payload, sourceType: options.sourceType, force: options.force });
-      console.log(JSON.stringify({ ok: true, ...result }));
+      // 0.1.7 (NIN-439): installing a payload never touched the pollers 0.1.6
+      // sweeps, so tell the operator right here instead of letting them discover
+      // two engines on one state file later.
+      const stale = (await sweepReport(paths)).engines.filter((engine) => engine.version !== (result as { version?: string }).version);
+      console.log(JSON.stringify({ ok: true, ...result, ...(stale.length > 0 ? { staleEngines: stale, warning: `${stale.length} watcher engine(s) still run an older payload; run adpc watcher sweep --kill or restart the affected project` } : {}) }));
       break;
     }
     case 'rollback': console.log(JSON.stringify({ ok: true, ...await rollback(paths) })); break;
@@ -121,4 +159,17 @@ function renderWatcher(watcher: object, timezone: 'UTC' | 'UTC+8'): Record<strin
   const record = watcher as Record<string, unknown>;
   return { ...record, startedAt: displayTimestamp(typeof record.startedAt === 'string' ? record.startedAt : null, timezone), endedAt: displayTimestamp(typeof record.endedAt === 'string' ? record.endedAt : null, timezone), heartbeatAt: displayTimestamp(typeof record.heartbeatAt === 'string' ? record.heartbeatAt : null, timezone), timezone };
 }
+function reportNoScope(action: string, known: WatcherManifest[], all = false): void {
+  const rendered = known.map((manifest) => ({ projectKey: manifest.projectKey, canonicalCwd: manifest.canonicalCwd, status: manifest.status, pid: manifest.pid }));
+  // `--all` means "every live watcher"; when none is live the request is satisfied
+  // by doing nothing, so saying "missing" with exit 4 would be a lie about the user's
+  // own intent. Only a *directory-derived* miss is ambiguous and worth failing on.
+  if (all) { console.log(JSON.stringify({ ok: true, action, scope: 'all', watchers: [], note: 'no live watcher on this machine', known: rendered }, null, 2)); return; }
+  const hint = known.length === 0 ? 'no watcher is recorded on this machine' : 'this directory has no watcher record; pass --project-dir <dir> or --all';
+  console.log(JSON.stringify({ ok: false, status: 'missing', action, hint, known: rendered }, null, 2));
+  // 0.1.7 (NIN-439): a scope miss is not success. Exit 4 = NOT_FOUND, matching
+  // the CLI's existing error mapping, so a script can tell a real stop from a no-op.
+  if (known.length > 0) process.exitCode = 4;
+}
+
 main().catch((error) => { console.error(`adpc: ${safeError(error)}`); process.exitCode = typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : 1; });
