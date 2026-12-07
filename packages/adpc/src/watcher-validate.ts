@@ -48,7 +48,21 @@ export function parseManifest(value: unknown): WatcherManifest {
   const heartbeatAt = item.heartbeatAt === null ? null : utcTimestamp(item.heartbeatAt, 'heartbeatAt');
   const endedAt = item.endedAt === null ? null : utcTimestamp(item.endedAt, 'endedAt');
   if (item.lastError !== null && typeof item.lastError !== 'string') throw new Error('lastError must be text or null');
-  return { ...owner, status, heartbeatAt, endedAt, logPath: absolute(item.logPath, 'logPath'), enginePath: absolute(item.enginePath, 'enginePath'), lastError: item.lastError as string | null };
+  const manifest: WatcherManifest = { ...owner, status, heartbeatAt, endedAt, logPath: absolute(item.logPath, 'logPath'), enginePath: absolute(item.enginePath, 'enginePath'), lastError: item.lastError as string | null };
+  const sweep = parseSweep(item.lastSweep);
+  if (sweep) manifest.lastSweep = sweep;
+  return manifest;
+}
+// 0.1.6 audit trail: lenient on purpose — an older adpc must still be able to
+// read a manifest written by a newer one (and drop the field on rewrite).
+function parseSweep(value: unknown): WatcherManifest['lastSweep'] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const item = value as Record<string, unknown>;
+  const at = item.at; const pids = item.pids; const source = item.source;
+  if (typeof at !== 'string' || !at.endsWith('Z') || Number.isNaN(Date.parse(at))) return undefined;
+  if (!Array.isArray(pids) || !pids.every((pid) => Number.isSafeInteger(pid) && (pid as number) > 0)) return undefined;
+  if (source !== 'start' && source !== 'stop') return undefined;
+  return { at, pids: pids as number[], source };
 }
 function object(value: unknown, label: string): Record<string, unknown> { if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`); return value as Record<string, unknown>; }
 function text(value: unknown, label: string): string { if (typeof value !== 'string' || !value) throw new Error(`${label} must be text`); return value; }

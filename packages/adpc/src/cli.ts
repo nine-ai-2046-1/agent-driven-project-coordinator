@@ -14,7 +14,7 @@ import { monitorConfigPath, saveAgentMonitor } from './monitor-config.js';
 import { runProgress } from './progress.js';
 import { initProject } from './init.js';
 
-const usage = `Usage: adpc <command> [options]\n\nCommands:\n  version [--json]\n  setup [--check] [--json] [--target opencode|copilot|cursor] [--force] [--agent-monitor 24|P-NIN-24]\n  init [--harness opencode] [--session ses_...] [--json]\n  watcher start [--every 5m] [--project-id P-NIN-22]\n  watcher stop [--grace 5000] [--force]\n  watcher restart [--every 5m] [--force]\n  watcher status [--json]\n  watchers list [--json] [--timezone UTC|UTC+8]\n  pc-start-coordinator <opencode|copilot|cursor>\n  pc-stop-coordinator <opencode|copilot|cursor>\n  progress --issue NIN-x --phase <phase> --summary <s> --reason <r> --files <a,b> --evidence-file <f> --risk <rk> --next <n> [--dry-run] [--json]\n  doctor [--json]\n  upgrade --payload <dir> [--source release|source] [--force]\n  rollback\n  uninstall\n  --help\n`;
+const usage = `Usage: adpc <command> [options]\n\nCommands:\n  version [--json]\n  setup [--check] [--json] [--target opencode|copilot|cursor] [--force] [--agent-monitor 24|P-NIN-24]\n  init [--harness opencode] [--session ses_...] [--json]\n  watcher start [--every 5m] [--project-id P-NIN-22] [--force]\n  watcher stop [--grace 5000] [--force]\n  watcher restart [--every 5m] [--force]\n  watcher status [--json]\n  watchers list [--json] [--timezone UTC|UTC+8]\n  pc-start-coordinator <opencode|copilot|cursor>\n  pc-stop-coordinator <opencode|copilot|cursor>\n  progress --issue NIN-x --phase <phase> --summary <s> --reason <r> --files <a,b> --evidence-file <f> --risk <rk> --next <n> [--dry-run] [--json]\n  doctor [--json]\n  upgrade --payload <dir> [--source release|source] [--force]\n  rollback\n  uninstall\n  --help\n`;
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
@@ -61,7 +61,7 @@ async function main(): Promise<void> {
     }
     case 'watcher-start': {
       const version = await adpcVersion(paths.current);
-      const result = await startWatcher({ paths, intervalMs: parseInterval(options.interval), projectId: options.projectId, version });
+      const result = await startWatcher({ paths, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, force: options.force, graceMs: options.graceMs });
       console.log(JSON.stringify({ ok: true, changed: result.changed, watcher: renderWatcher(result.manifest, options.timezone) }, null, options.json ? 0 : 2));
       break;
     }

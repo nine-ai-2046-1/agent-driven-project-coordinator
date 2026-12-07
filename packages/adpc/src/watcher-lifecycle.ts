@@ -1,33 +1,41 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { lstat, open, readdir, readFile, realpath, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { atomicJson, ensurePrivateDir, exists, readJson, writePrivate } from './fs.js';
 import type { AdpcPaths } from './paths.js';
 import { assertOwned, assertSafeParent, isWithin } from './paths.js';
-import { currentCwd, identityMatches, processIdentity } from './watcher-process.js';
+import { currentCwd, engineStatePath, identityMatches, listEngineProcesses, processIdentity } from './watcher-process.js';
 import { watcherPaths, type WatcherPaths } from './watcher-paths.js';
 import type { WatcherManifest, WatcherOwner } from './watcher-types.js';
 import { formatInterval, parseManifest, parseOwner } from './watcher-validate.js';
 import { loadMonitorBoundary, monitorConfigPath } from './monitor-config.js';
 import { logMonitorRejection } from './monitor-boundary.js';
 
-export interface WatcherStartOptions { paths: AdpcPaths; cwd?: string; intervalMs: number; projectId: string; payload?: string; version: string; dryRun?: boolean; monitorConfig?: string }
+export interface WatcherStartOptions { paths: AdpcPaths; cwd?: string; intervalMs: number; projectId: string; payload?: string; version: string; dryRun?: boolean; monitorConfig?: string; force?: boolean; graceMs?: number }
 export interface WatcherStopOptions { paths: AdpcPaths; cwd?: string; force?: boolean; graceMs?: number }
 
 export async function startWatcher(options: WatcherStartOptions): Promise<{ changed: boolean; manifest: WatcherManifest }> {
-  const paths = watcherPaths(options.paths, options.cwd);
-  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
+  const paths = watcherPaths(options.paths, options.cwd);  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
   if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, paths.canonicalCwd, 'watcher-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: monitor project cannot be started as a task watcher'); }
   await assertProjectPaths(paths);
   await validateProjectAuth(paths.canonicalCwd);
   await preflightLinear(paths.canonicalCwd);
   return await withLifecycleLock(paths, async () => {
     const existing = await loadWatcher(paths);
+    let recorded: number[] = [];
     if (existing) {
       const proof = await proveOwnership(existing, paths);
       if (proof === 'owned' && ['starting', 'running'].includes(existing.status)) return { changed: false, manifest: existing };
       if (proof === 'foreign') { const stale = { ...existing, status: 'stale' as const, endedAt: now() }; await atomicJson(paths.manifestPath, stale); throw new Error('watcher PID ownership cannot be verified; refusing takeover'); }
+      // 0.1.6: a record that says "not running" while the process is alive is a
+      // duplicate-in-waiting. Terminate it first; never spawn a second poller
+      // next to a live one (that was NIN-438: three engines, one state file).
+      if (proof === 'owned') {
+        const survivors = await terminate([existing.pid], options.graceMs ?? 5_000, options.force ?? false);
+        if (survivors.length > 0) throw new Error(`watcher ${existing.pid} is still alive after SIGTERM; refusing to start a second poller (rerun with --force after inspection)`);
+        recorded = [existing.pid];
+      }
       await markDead(existing, paths);
     }
     if (options.dryRun) throw new Error('--dry-run is not implemented for watcher start');
@@ -36,10 +44,16 @@ export async function startWatcher(options: WatcherStartOptions): Promise<{ chan
     const childPath = join(payload, 'dist', 'watcher-child.js');
     await requireRegular(childPath); await requireRegular(enginePath);
     await ensurePrivateDir(paths.logDir);
+    // 0.1.6: sweep engines that write this project's state file but are not the
+    // recorded watcher — pre-manifest 0.1.x pollers and anything a desynced
+    // manifest left behind. Without this they keep overwriting the state file.
+    const swept = await sweepOrphans(paths, [], options.graceMs ?? 5_000, options.force ?? false);
+    if (swept.survivors.length > 0) throw new Error(`orphan watcher engine(s) ${swept.survivors.join(', ')} survived SIGTERM; refusing to start a second poller (rerun with --force after inspection)`);
+    const sweepRecord = { at: now(), pids: [...recorded, ...swept.pids], source: 'start' as const };
     await rm(paths.ownerPath, { force: true });
     await rm(paths.manifestPath, { force: true });
     const log = await open(paths.logPath, 'a', 0o600);
-    const placeholder: WatcherManifest = { schemaVersion: 1, projectKey: paths.projectKey, canonicalCwd: paths.canonicalCwd, pid: 0, processStartToken: randomBytes(32).toString('hex'), executablePath: childPath, adpcVersion: options.version, intervalMs: options.intervalMs, startedAt: now(), status: 'starting', heartbeatAt: now(), endedAt: null, logPath: paths.logPath, enginePath, lastError: null };
+    const placeholder: WatcherManifest = { schemaVersion: 1, projectKey: paths.projectKey, canonicalCwd: paths.canonicalCwd, pid: 0, processStartToken: randomBytes(32).toString('hex'), executablePath: childPath, adpcVersion: options.version, intervalMs: options.intervalMs, startedAt: now(), status: 'starting', heartbeatAt: now(), endedAt: null, logPath: paths.logPath, enginePath, lastError: null, lastSweep: sweepRecord };
     const child = spawn(process.execPath, [childPath, '--owner', paths.ownerPath, '--manifest', paths.manifestPath, '--engine', enginePath, '--cwd', paths.canonicalCwd, '--state', paths.statePath, '--lock', paths.pollLockPath, '--monitor-config', options.monitorConfig ?? monitorConfigPath(), '--interval', formatInterval(options.intervalMs), '--project-id', options.projectId], { cwd: paths.canonicalCwd, detached: true, shell: false, stdio: ['ignore', log.fd, log.fd] });
     await log.close();
     if (!child.pid) throw new Error('watcher process failed to start');
@@ -71,8 +85,9 @@ export async function stopWatcher(options: WatcherStopOptions): Promise<WatcherM
     // untouched (idempotent), and a live but unverifiable process is still refused.
     if (proof === 'dead') {
       await rm(paths.pollLockPath, { force: true });
+      const swept = await sweepOrphans(paths, [], options.graceMs ?? 5_000, options.force ?? false);
       if (['stopped', 'failed', 'stale'].includes(manifest.status)) return manifest;
-      const closed = { ...manifest, status: 'stopped' as const, endedAt: manifest.endedAt ?? now(), heartbeatAt: now() };
+      const closed = { ...manifest, status: 'stopped' as const, endedAt: manifest.endedAt ?? now(), heartbeatAt: now(), lastSweep: { at: now(), pids: swept.pids, source: 'stop' as const } };
       await atomicJson(paths.manifestPath, closed);
       return closed;
     }
@@ -90,7 +105,8 @@ export async function stopWatcher(options: WatcherStopOptions): Promise<WatcherM
       process.kill(manifest.pid, 'SIGKILL');
       await waitGone(manifest, 2_000);
     }
-    const stopped = { ...stopping, status: 'stopped' as const, endedAt: now(), heartbeatAt: now() };
+    const swept = await sweepOrphans(paths, [], grace, options.force ?? false);
+    const stopped = { ...stopping, status: 'stopped' as const, endedAt: now(), heartbeatAt: now(), lastSweep: { at: now(), pids: swept.pids, source: 'stop' as const } };
     await atomicJson(paths.manifestPath, stopped);
     return stopped;
   });
@@ -172,6 +188,44 @@ async function proveOwnership(manifest: WatcherManifest, paths: WatcherPaths): P
 }
 async function proveOwnershipForList(manifest: WatcherManifest): Promise<'owned'|'dead'|'foreign'> { if (!manifest.pid) return 'dead'; try { const identity = await processIdentity(manifest.pid); if (!identity.command.includes(manifest.executablePath)) return 'dead'; if (identity.startToken !== manifest.processStartToken) return 'foreign'; return await realpath(await currentCwd(manifest.pid)) === manifest.canonicalCwd ? 'owned' : 'foreign'; } catch { return 'dead'; } }
 async function markDead(manifest: WatcherManifest, paths: WatcherPaths): Promise<void> { await atomicJson(paths.manifestPath, { ...manifest, status: 'stopped', endedAt: now() }); await rm(paths.pollLockPath, { force: true }); }
+
+// 0.1.6 (NIN-438). Engines that feed this project's state file but are not the
+// recorded watcher are the damage: they hold the old schema, they overwrite the
+// new schema, and `stop` can never reach them because the manifest points at
+// somebody else. Match on the engine marker *and* the project's own
+// --state-path so the agent monitor and unrelated projects are never touched.
+async function sweepOrphans(paths: WatcherPaths, keep: number[], graceMs: number, escalate: boolean): Promise<{ pids: number[]; survivors: number[] }> {
+  const engines = await listEngineProcesses();
+  const targets = engines.filter((engine) => engine.pid !== process.pid && !keep.includes(engine.pid) && !keep.includes(engine.ppid) && sameState(engineStatePath(engine.command), paths.statePath)).map((engine) => engine.pid);
+  if (targets.length === 0) return { pids: [], survivors: [] };
+  return { pids: targets, survivors: await terminate(targets, graceMs, escalate) };
+}
+function sameState(candidate: string | null, expected: string): boolean {
+  if (!candidate) return false;
+  return candidate === expected || candidate === resolve(expected);
+}
+async function terminate(pids: number[], graceMs: number, escalate: boolean): Promise<number[]> {
+  const live: number[] = [];
+  for (const pid of pids) { try { await processIdentity(pid); live.push(pid); } catch { /* already gone */ } }
+  for (const pid of live) { try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ } }
+  let survivors = await waitGonePids(live, graceMs);
+  if (survivors.length > 0 && escalate) {
+    for (const pid of survivors) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
+    survivors = await waitGonePids(survivors, 2_000);
+  }
+  return survivors;
+}
+async function waitGonePids(pids: number[], timeout: number): Promise<number[]> {
+  const end = Date.now() + timeout;
+  let survivors = [...pids];
+  while (survivors.length > 0 && Date.now() < end) {
+    await delay(100);
+    const next: number[] = [];
+    for (const pid of survivors) { try { await processIdentity(pid); next.push(pid); } catch { /* gone */ } }
+    survivors = next;
+  }
+  return survivors;
+}
 async function activePayload(paths: AdpcPaths): Promise<string> { const current = await readJson(paths.current) as { payloadRoot?: unknown }; if (typeof current.payloadRoot !== 'string') throw new Error('ADPC current payload is unavailable'); return current.payloadRoot; }
 async function requireRegular(path: string): Promise<void> { let item; try { item = await lstat(path); } catch { throw new Error(`required watcher file is missing: ${path}`); } if (!item.isFile() || item.isSymbolicLink()) throw new Error(`required watcher file is not regular: ${path}`); }
 async function waitForIdentity(pid: number) { for (let i = 0; i < 50; i++) { try { return await processIdentity(pid); } catch { await delay(100); } } throw new Error(`process ${pid} exited before identity could be established`); }
