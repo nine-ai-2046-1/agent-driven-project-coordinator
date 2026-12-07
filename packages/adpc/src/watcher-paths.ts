@@ -18,7 +18,13 @@ export interface WatcherPaths {
 
 export function watcherPaths(paths: AdpcPaths, cwd = process.cwd()): WatcherPaths {
   const canonicalCwd = canonicalProject(cwd);
-  const projectKey = projectHash(canonicalCwd);
+  return watcherPathsFor(paths, canonicalCwd, projectHash(canonicalCwd));
+}
+
+// A record can outlive its directory (a deleted or renamed project). Rebuilding
+// paths from the manifest's own canonicalCwd + projectKey keeps stop/sweep
+// working on that record instead of throwing ENOENT from realpath.
+export function watcherPathsFor(paths: AdpcPaths, canonicalCwd: string, projectKey: string): WatcherPaths {
   const projectState = join(canonicalCwd, '.project-coordinator');
   const logDir = join(paths.state, 'logs', projectKey);
   return {

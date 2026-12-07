@@ -90,3 +90,28 @@ test('sweepReport without --kill never signals anything', async () => {
     assert.equal(await listManifests(paths).then((manifests) => manifests.length), 1);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('a record outliving its directory is still addressable (vm-3 stale case)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-scope-test-')); try {
+    const paths = await fixture(root, ['alpha']);
+    const gone = join(root, 'alpha');
+    const canonical = await realpath(gone);
+    // The project directory is deleted but its record remains — exactly what
+    // made `watcher sweep` die with ENOENT on a real machine.
+    await rm(gone, { recursive: true, force: true });
+
+    const scope = await resolveScope(paths, { all: true });
+    assert.equal(scope.reason, 'all');
+    assert.equal(scope.targets.length, 1);
+    assert.equal(scope.targets[0]!.canonicalCwd, canonical, 'the recorded cwd is used verbatim, no realpath');
+    assert.equal(scope.targets[0]!.projectKey, createHash('sha256').update(canonical).digest('hex'));
+
+    const byDir = await resolveScope(paths, { projectDir: canonical });
+    assert.equal(byDir.reason, 'project-dir');
+    assert.equal(byDir.targets[0]!.canonicalCwd, canonical);
+
+    const report = await sweepReport(paths);
+    assert.ok(Array.isArray(report.engines));
+    assert.equal((await listManifests(paths)).length, 1);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

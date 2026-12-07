@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { exists, readJson } from './fs.js';
 import type { AdpcPaths } from './paths.js';
-import { watcherPaths, type WatcherPaths } from './watcher-paths.js';
+import { watcherPaths, watcherPathsFor, type WatcherPaths } from './watcher-paths.js';
 import { engineStatePath, isEngineCommand, listEngineProcesses } from './watcher-process.js';
 import type { WatcherManifest } from './watcher-types.js';
 import { parseManifest } from './watcher-validate.js';
@@ -39,12 +39,15 @@ export async function listManifests(paths: AdpcPaths): Promise<WatcherManifest[]
 export async function resolveScope(paths: AdpcPaths, options: ScopeOptions = {}): Promise<ScopeResolution> {
   const known = await listManifests(paths);
   if (options.all) {
-    const targets = known.filter((manifest) => ACTIVE.has(manifest.status)).map((manifest) => watcherPaths(paths, manifest.canonicalCwd));
+    const targets = known.filter((manifest) => ACTIVE.has(manifest.status)).map((manifest) => targetOf(paths, manifest));
     return { targets: dedupe(targets), reason: targets.length > 0 ? 'all' : 'none', known };
   }
   if (options.projectDir) {
     // Explicit beats derived: the caller said which project, so honour it even
     // when no record exists yet (start needs that) — existence is judged later.
+    // A directory that no longer exists still resolves when a record names it.
+    const recorded = known.find((manifest) => sameCwd(manifest.canonicalCwd, options.projectDir!));
+    if (recorded) return { targets: [targetOf(paths, recorded)], reason: 'project-dir', known };
     return { targets: [watcherPaths(paths, options.projectDir)], reason: 'project-dir', known };
   }
   const candidate = watcherPaths(paths, options.cwd ?? process.cwd());
@@ -52,10 +55,11 @@ export async function resolveScope(paths: AdpcPaths, options: ScopeOptions = {})
   // Same project expressed through a different cwd (symlink, relative path, or a
   // stale key) still resolves, because canonicalProject collapses both sides.
   const twin = known.filter((manifest) => sameCwd(manifest.canonicalCwd, candidate.canonicalCwd));
-  if (twin.length === 1) return { targets: [watcherPaths(paths, twin[0]!.canonicalCwd)], reason: 'scan', known };
+  if (twin.length === 1) return { targets: [targetOf(paths, twin[0]!)], reason: 'scan', known };
   return { targets: [], reason: 'none', known };
 }
 
+function targetOf(paths: AdpcPaths, manifest: WatcherManifest): WatcherPaths { return watcherPathsFor(paths, manifest.canonicalCwd, manifest.projectKey); }
 function dedupe(targets: WatcherPaths[]): WatcherPaths[] {
   const seen = new Map<string, WatcherPaths>();
   for (const target of targets) seen.set(target.projectKey, target);
@@ -87,7 +91,7 @@ export interface SweepReport {
 export async function sweepReport(paths: AdpcPaths, options: { kill?: boolean; force?: boolean; graceMs?: number } = {}): Promise<SweepReport> {
   const known = await listManifests(paths);
   const owners = new Map<string, string>();
-  for (const manifest of known) owners.set(resolve(watcherPaths(paths, manifest.canonicalCwd).statePath), manifest.canonicalCwd);
+  for (const manifest of known) owners.set(resolve(targetOf(paths, manifest).statePath), manifest.canonicalCwd);
   const engines: EngineRecord[] = (await listEngineProcesses())
     .filter((process) => isEngineCommand(process.command))
     .map((process) => {
