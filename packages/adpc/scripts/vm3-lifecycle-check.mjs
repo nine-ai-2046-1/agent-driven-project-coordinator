@@ -27,7 +27,7 @@ function enginePids(statePath) {
   });
 }
 
-const root = await mkdtemp(join('/tmp', 'adpc-vm3-'));
+const root = await mkdtemp(join(process.env.TMPDIR ?? '/tmp', 'adpc-vm3-'));
 const payload = join(root, 'payload');
 await mkdir(join(payload, 'dist'), { recursive: true });
 await mkdir(join(payload, 'integrations', 'linear-watcher', 'dist'), { recursive: true });
