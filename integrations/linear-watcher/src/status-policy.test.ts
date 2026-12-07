@@ -127,16 +127,16 @@ test('ReadyForReview alone stays silent: the reviewer must not be spammed by eve
   });
 });
 
-test('a human comment on ReadyForReview is feedback; the same comment on Done is inert', async () => {
+test('a human comment on ReadyForReview is a note to humans, not work; Done is inert too (0.1.5)', async () => {
   const f = await fixture({
     issues: [{ identifier: 'NIN-501', status: 'ReadyForReview' }, { identifier: 'NIN-502', status: 'Done' }],
-    comments: { 'NIN-501': [human('c1', 'please also cover the VM case')], 'NIN-502': [human('c2', 'typo in the title')] }
+    comments: { 'NIN-501': [human('c1', 'LGTM 睇過 OK')], 'NIN-502': [human('c2', 'typo in the title')] }
   });
   await withPath(f, async () => {
     const result = await poll(f.options);
-    assert.equal(result.dispatches, 1);
+    assert.equal(result.dispatches, 0, 'a comment is not an instruction until the card is actually moved back');
     const log = await f.dispatchLog();
-    assert.match(log, /FEEDBACK NIN-501/);
+    assert.doesNotMatch(log, /NIN-501/, 'LGTM must not spin the worker up again');
     assert.doesNotMatch(log, /NIN-502/, 'a closed card must never become a work ticket');
   });
 });
@@ -209,18 +209,19 @@ test('comment + flip ReadyForReview to InProgress is still exactly one FEEDBACK'
   });
 });
 
-test('a note already consumed on ReadyForReview is not delivered again when the card is then moved to InProgress', async () => {
+test('a note left on ReadyForReview waits for the flip, then delivers exactly once (0.1.5)', async () => {
   const f = await fixture({
     issues: [{ identifier: 'NIN-601', status: 'ReadyForReview' }],
     comments: { 'NIN-601': [human('c1', '個 sorting 仲係錯，再改')] }
   });
   await withPath(f, async () => {
     const first = await poll(f.options);
-    assert.equal(first.dispatches, 1, 'the note is picked up even before the card is dragged');
+    assert.equal(first.dispatches, 0, 'the note alone is not an instruction: ReadyForReview is a reading zone');
     await f.setIssues([{ identifier: 'NIN-601', status: 'InProgress', statusType: 'started' }]);
     const second = await poll(f.options);
-    assert.equal(second.dispatches, 0, 'the flip must not re-deliver the same note');
-    assert.equal(count(await f.dispatchLog(), /FEEDBACK NIN-601/g), 1);
+    assert.equal(second.dispatches, 1, 'the flip turns the pending note into work');
+    await poll(f.options);
+    assert.equal(count(await f.dispatchLog(), /FEEDBACK NIN-601/g), 1, 'and only once');
   });
 });
 

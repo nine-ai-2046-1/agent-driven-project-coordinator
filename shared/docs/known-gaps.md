@@ -150,7 +150,8 @@ One `linear issue list` call per tick, no `--status` filter, then a partition by
 | --- | --- | --- |
 | `Backlog` | queued work | `NEW-ISSUE <projectId>` once per *entry*; entering the status again re-queues |
 | `InProgress` | work in flight, or a comment on work in flight | `FEEDBACK <id>` on a new non-viewer comment |
-| `InReview`, `ReadyForReview` | finished, waiting for a human | `FEEDBACK <id>` only when a human comments — never on entry, or every finished card would ping |
+| `InReview` | work in flight, mid-review | `FEEDBACK <id>` on a new non-viewer comment |
+| `ReadyForReview` | finished, sitting in the reviewer's reading zone | **nothing.** A comment there is a note to humans (`LGTM`), not an instruction — see 0.1.5 |
 | `ReviewRejected` | a human rejected the delivery | `REVISION <id>` on entry (comment optional), then `FEEDBACK` for later comments |
 | `Done`, `Canceled`, `Duplicate`, `Todo`, `Triage`, anything else | not the watcher's business | nothing; a comment there is inert |
 
@@ -159,3 +160,19 @@ renamed workflow is a config change. `backlogDispatched` replaces the old append
 queue gate (the array stays as the audit trail), `pendingNewIssues` is rebuilt from the live snapshot every tick, and
 `lastSeenStatus` is what makes "entered `ReviewRejected`" a one-shot event. An install upgraded from `0.1.3` seeds the
 new gate from the old audit trail on its first tick, so an upgrade does not re-run the whole Backlog.
+
+## Changed in 0.1.5 — `ReadyForReview` is a reading zone, not an inbox
+
+0.1.4 accepted a human comment on `ReadyForReview` as `FEEDBACK` immediately. In practice the reviewer types "LGTM",
+"睇過 OK", "等我睇下" there, and 0.1.4 spun the worker up for every one of those notes. `ReadyForReview` is now out of
+`feedback`: the **status move** is the instruction, not the comment.
+
+The PM path is unchanged and is the path to keep using:
+
+| What a human does | Result |
+| --- | --- |
+| Comment on `ReadyForReview`, then drag to `InProgress` | one `FEEDBACK <id>` (the lazy path) |
+| Comment on `ReadyForReview` and stop there | nothing — the note waits, and is delivered on the flip |
+| Drag to `ReviewRejected` | `REVISION <id>` on entry, comment read as the brief (the formal path) |
+| Comment on `InProgress` / `InReview` / `ReviewRejected` | one `FEEDBACK <id>` (unchanged) |
+| Comment on `ReadyForReview` that is actually `LGTM` | nothing (this is the fix) |

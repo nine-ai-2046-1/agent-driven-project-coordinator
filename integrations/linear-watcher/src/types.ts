@@ -75,9 +75,16 @@ export interface StatusPolicy {
   revision: string[];
 }
 
+/**
+ * `ReadyForReview` is deliberately **not** a feedback status. It is the reviewer's reading zone: people
+ * type "LGTM", "睇過 OK", "等我睇下" there, and none of that is work. The instruction is the status move —
+ * drag it to `InProgress` (lazy path) or `ReviewRejected` (formal path) — so a comment only counts once the
+ * card has actually been moved back. Feedback on `ReadyForReview` used to dispatch, which meant every
+ * "LGTM" spun the worker up again (0.1.5).
+ */
 export const DEFAULT_STATUS_POLICY: StatusPolicy = {
   queue: ['Backlog'],
-  feedback: ['InProgress', 'InReview', 'ReadyForReview', 'ReviewRejected'],
+  feedback: ['InProgress', 'InReview', 'ReviewRejected'],
   revision: ['ReviewRejected']
 };
 

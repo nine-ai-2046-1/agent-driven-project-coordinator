@@ -39,6 +39,18 @@ Both forms use whitespace only — no ` - ` separators. A `P-XXX` project ID, UR
 
 `<id>` is either the `NIN-xxx` issue ID or the `P-XXX` project ID (a Linear link or slug also works). `AGENT-LIST` can be used with no ID at all.
 
+## Driving a worker from Linear status alone
+
+The two hand moves a PM actually makes, both supported:
+
+| What you do in Linear | What the worker gets |
+| --- | --- |
+| On `ReadyForReview`, describe what is wrong, then drag the card to `InProgress` | one `FEEDBACK <id>` — the lazy path |
+| On `ReadyForReview`, drag the card to `ReviewRejected` (comment optional) | one `REVISION <id>` — the formal path |
+
+A comment left on `ReadyForReview` without moving the card is a note to humans and does not start a run, so
+`LGTM` and "睇過 OK" are safe to type.
+
 ## Global ADPC entrypoint
 
 Install and configure detected agents from the public bootstrap and `adpc setup` described in `docs/SETUP.md`. Then run the Linear watcher from the project directory:
