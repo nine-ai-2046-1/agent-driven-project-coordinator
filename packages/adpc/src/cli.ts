@@ -69,11 +69,22 @@ async function main(): Promise<void> {
     }
     case 'watcher-stop': {
       const scope = await resolveScope(paths, { ...(options.projectDir ? { projectDir: options.projectDir } : {}), ...(options.all ? { all: true } : {}) });
-      if (scope.targets.length === 0) { reportNoScope('stop', scope.known); break; }
-      const stopped = [];
-      for (const target of scope.targets) stopped.push(await stopWatcher({ paths, cwd: target.canonicalCwd, force: options.force, graceMs: options.graceMs }));
-      const rendered = stopped.map((watcher) => renderWatcher(watcher, options.timezone));
-      console.log(JSON.stringify(options.all || rendered.length > 1 ? { ok: true, watchers: rendered, scope: scope.reason } : { ok: true, watcher: rendered[0], scope: scope.reason }, null, options.json ? 0 : 2));
+      if (scope.targets.length === 0) { reportNoScope('stop', scope.known, options.all); break; }
+      // One unreachable record must never abort the rest of an --all sweep: the
+      // whole point of 0.1.7 is that "stop" finishes what it can and says what it
+      // could not, instead of dying halfway and leaving pollers behind.
+      const rendered: unknown[] = [];
+      const failures: Array<{ projectKey: string; canonicalCwd: string; error: string }> = [];
+      for (const target of scope.targets) {
+        try { rendered.push(renderWatcher(await stopWatcher({ paths, cwd: target.canonicalCwd, force: options.force, graceMs: options.graceMs }), options.timezone)); }
+        catch (error) {
+          const message = safeError(error);
+          if (message.includes('no watcher is recorded')) rendered.push({ projectKey: target.projectKey, canonicalCwd: target.canonicalCwd, status: 'missing' });
+          else failures.push({ projectKey: target.projectKey, canonicalCwd: target.canonicalCwd, error: message });
+        }
+      }
+      console.log(JSON.stringify({ ok: failures.length === 0, ...(options.all || rendered.length > 1 ? { watchers: rendered, scope: scope.reason } : { watcher: rendered[0], scope: scope.reason }), ...(failures.length > 0 ? { failures } : {}) }, null, options.json ? 0 : 2));
+      if (failures.length > 0) process.exitCode = 1;
       break;
     }
     case 'watcher-restart': {
@@ -83,7 +94,7 @@ async function main(): Promise<void> {
     }
     case 'watcher-status': {
       const scope = await resolveScope(paths, { ...(options.projectDir ? { projectDir: options.projectDir } : {}), ...(options.all ? { all: true } : {}) });
-      if (scope.targets.length === 0) { reportNoScope('status', scope.known); break; }
+      if (scope.targets.length === 0) { reportNoScope('status', scope.known, options.all); break; }
       const statuses = [];
       for (const target of scope.targets) statuses.push(await watcherStatus(paths, target.canonicalCwd));
       console.log(JSON.stringify(options.all || statuses.length > 1 ? { ok: true, watchers: statuses, scope: scope.reason } : statuses[0], null, options.json ? 0 : 2));
@@ -148,9 +159,14 @@ function renderWatcher(watcher: object, timezone: 'UTC' | 'UTC+8'): Record<strin
   const record = watcher as Record<string, unknown>;
   return { ...record, startedAt: displayTimestamp(typeof record.startedAt === 'string' ? record.startedAt : null, timezone), endedAt: displayTimestamp(typeof record.endedAt === 'string' ? record.endedAt : null, timezone), heartbeatAt: displayTimestamp(typeof record.heartbeatAt === 'string' ? record.heartbeatAt : null, timezone), timezone };
 }
-function reportNoScope(action: string, known: WatcherManifest[]): void {
+function reportNoScope(action: string, known: WatcherManifest[], all = false): void {
+  const rendered = known.map((manifest) => ({ projectKey: manifest.projectKey, canonicalCwd: manifest.canonicalCwd, status: manifest.status, pid: manifest.pid }));
+  // `--all` means "every live watcher"; when none is live the request is satisfied
+  // by doing nothing, so saying "missing" with exit 4 would be a lie about the user's
+  // own intent. Only a *directory-derived* miss is ambiguous and worth failing on.
+  if (all) { console.log(JSON.stringify({ ok: true, action, scope: 'all', watchers: [], note: 'no live watcher on this machine', known: rendered }, null, 2)); return; }
   const hint = known.length === 0 ? 'no watcher is recorded on this machine' : 'this directory has no watcher record; pass --project-dir <dir> or --all';
-  console.log(JSON.stringify({ ok: false, status: 'missing', action, hint, known: known.map((manifest) => ({ projectKey: manifest.projectKey, canonicalCwd: manifest.canonicalCwd, status: manifest.status, pid: manifest.pid })) }, null, 2));
+  console.log(JSON.stringify({ ok: false, status: 'missing', action, hint, known: rendered }, null, 2));
   // 0.1.7 (NIN-439): a scope miss is not success. Exit 4 = NOT_FOUND, matching
   // the CLI's existing error mapping, so a script can tell a real stop from a no-op.
   if (known.length > 0) process.exitCode = 4;

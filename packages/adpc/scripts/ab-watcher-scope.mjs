@@ -94,6 +94,8 @@ async function side(distDir) {
   await new Promise((r) => setTimeout(r, 1_500));
   const sweep = fx.run(['watcher', 'sweep', '--json'], fx.foreign);
   const allStop = fx.run(['watcher', 'stop', '--all', '--json'], fx.foreign);
+  // Idempotence: a second --all is a satisfied request, not a "missing" failure.
+  const allStopAgain = fx.run(['watcher', 'stop', '--all', '--json'], fx.foreign);
   await new Promise((r) => setTimeout(r, 2_000));
   const afterAll = enginePids(fx.statePath).length;
   for (const pid of enginePids(fx.statePath)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
@@ -108,6 +110,7 @@ async function side(distDir) {
     enginesAfterNamedStop: afterNamedStop,
     sweep: { code: sweep.code, engines: Array.isArray(sweep.parsed?.engines) ? sweep.parsed.engines.filter((e) => e.statePath === fx.statePath).map((e) => ({ pid: e.pid, version: e.version, recorded: e.recorded })) : null },
     allStop: { code: allStop.code, watchers: Array.isArray(allStop.parsed?.watchers) ? allStop.parsed.watchers.length : null },
+    allStopAgain: { code: allStopAgain.code, ok: allStopAgain.parsed?.ok ?? null },
     enginesAfterAll: afterAll
   };
 }
@@ -129,7 +132,8 @@ const rows = [
   ['pollers left by --project-dir stop', oldSide.enginesAfterNamedStop, newSide.enginesAfterNamedStop],
   ['`sweep --json`: engines listed', oldSide.sweep.engines === null ? 'unsupported' : oldSide.sweep.engines.length, newSide.sweep.engines === null ? 'unsupported' : newSide.sweep.engines.length],
   ['`stop --all`: watchers stopped', oldSide.allStop.watchers ?? 'unsupported', newSide.allStop.watchers ?? 'unsupported'],
-  ['pollers left by --all', oldSide.enginesAfterAll, newSide.enginesAfterAll]
+  ['pollers left by --all', oldSide.enginesAfterAll, newSide.enginesAfterAll],
+  ['`stop --all` again: exit code', oldSide.allStopAgain.code ?? '-', newSide.allStopAgain.code ?? '-']
 ];
 for (const [label, before, after] of rows) console.log(`${String(label).padEnd(40)} | ${String(before).padEnd(22)} | ${after}`);
 
@@ -137,7 +141,7 @@ const pass = [0, 1].includes(oldSide.foreignStop.code) && oldSide.foreignStop.kn
   && newSide.foreignStop.code === 4 && newSide.foreignStop.known === 1 && newSide.enginesAfterForeignStop === 1
   && newSide.namedStop.status === 'stopped' && newSide.enginesAfterNamedStop === 0
   && newSide.sweep.engines?.length === 1 && newSide.sweep.engines.some((e) => e.recorded === true)
-  && newSide.allStop.watchers === 1 && newSide.enginesAfterAll === 0;
+  && newSide.allStop.watchers === 1 && newSide.enginesAfterAll === 0 && newSide.allStopAgain.code === 0;
 if (pass) { console.log('\nPASS: old silently reports "missing" and leaves the poller running; new refuses with exit 4 + candidates, then stops exactly what was named (--project-dir / --all) and reports engines on demand.'); process.exit(0); }
 console.error('\nFAIL: expected old: no candidate list + poller survives; new: exit 4 + 1 candidate + poller survives, then --project-dir stops it (0), sweep lists 1 recorded engine with a parsed version, --all stops 1.');
 process.exit(1);
