@@ -192,3 +192,43 @@ test('upgrading from 0.1.3 seeds the new queue gate, so the whole Backlog is not
     assert.equal(await f.dispatchLog(), '');
   });
 });
+
+/**
+ * The "lazy" path a PM actually uses by hand: read the delivery, write what is wrong as a comment, and drag
+ * the card from ReadyForReview back to InProgress. It worked on 0.1.3 and it must keep working — the
+ * ReviewRejected route is the formal one, not a replacement.
+ */
+test('comment + flip ReadyForReview to InProgress is still exactly one FEEDBACK', async () => {
+  const f = await fixture({ issues: [{ identifier: 'NIN-600', status: 'ReadyForReview' }] });
+  await withPath(f, async () => {
+    await f.setComments({ 'NIN-600': [human('c1', '仲有 VM 個 case 未 cover，補埋')] });
+    await f.setIssues([{ identifier: 'NIN-600', status: 'InProgress', statusType: 'started' }]);
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 1, 'a human note plus a move to InProgress is work, not a dead end');
+    assert.equal(count(await f.dispatchLog(), /FEEDBACK NIN-600/g), 1);
+  });
+});
+
+test('a note already consumed on ReadyForReview is not delivered again when the card is then moved to InProgress', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-601', status: 'ReadyForReview' }],
+    comments: { 'NIN-601': [human('c1', '個 sorting 仲係錯，再改')] }
+  });
+  await withPath(f, async () => {
+    const first = await poll(f.options);
+    assert.equal(first.dispatches, 1, 'the note is picked up even before the card is dragged');
+    await f.setIssues([{ identifier: 'NIN-601', status: 'InProgress', statusType: 'started' }]);
+    const second = await poll(f.options);
+    assert.equal(second.dispatches, 0, 'the flip must not re-deliver the same note');
+    assert.equal(count(await f.dispatchLog(), /FEEDBACK NIN-601/g), 1);
+  });
+});
+
+test('moving a card to InProgress with no note is not an instruction', async () => {
+  const f = await fixture({ issues: [{ identifier: 'NIN-602', status: 'ReadyForReview' }] });
+  await withPath(f, async () => {
+    await f.setIssues([{ identifier: 'NIN-602', status: 'InProgress', statusType: 'started' }]);
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 0, 'only a human note or a rejection starts work; a status drag alone does not');
+  });
+});
