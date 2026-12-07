@@ -1,4 +1,5 @@
-import type { LinearComment, LinearIssue, LinearViewer, Options, Registry, RegistryAgent, WatcherState } from './types.js';
+import type { LinearComment, LinearIssue, LinearViewer, Options, Registry, RegistryAgent, StatusPolicy, WatcherState } from './types.js';
+import { DEFAULT_STATUS_POLICY } from './types.js';
 import { readRegularFile } from './process.js';
 
 const projectIdPattern = /^P-[A-Z]+-\d+$/;
@@ -156,11 +157,27 @@ export function parseState(value: unknown): WatcherState {
     if (!issueIdPattern.test(parsed)) throw new Error('dispatched issue identifier is invalid');
     return parsed;
   });
-  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts };
+  // Both additions are optional and parsed leniently: an install upgraded from 0.1.3 has neither, and one
+  // corrupt entry must not brick the poll (the same fail-open rule the registry timestamp follows).
+  const backlogDispatched: Record<string, true> = {};
+  const rawBacklog = root['backlogDispatched'];
+  if (rawBacklog && typeof rawBacklog === 'object' && !Array.isArray(rawBacklog)) {
+    for (const [key, value] of Object.entries(rawBacklog as Record<string, unknown>)) {
+      if (issueIdPattern.test(key) && value === true) backlogDispatched[key] = true;
+    }
+  }
+  const lastSeenStatus: Record<string, string> = {};
+  const rawSeen = root['lastSeenStatus'];
+  if (rawSeen && typeof rawSeen === 'object' && !Array.isArray(rawSeen)) {
+    for (const [key, value] of Object.entries(rawSeen as Record<string, unknown>)) {
+      if (issueIdPattern.test(key) && typeof value === 'string' && value.length > 0) lastSeenStatus[key] = value;
+    }
+  }
+  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts, backlogDispatched, lastSeenStatus, backlogSeeded: root['backlogSeeded'] === true };
 }
 
 export function emptyState(): WatcherState {
-  return { version: 1, processedComments: {}, pendingNewIssues: {}, dispatchedNewIssues: [], observedBusyCounts: {} };
+  return { version: 1, processedComments: {}, pendingNewIssues: {}, dispatchedNewIssues: [], observedBusyCounts: {}, backlogDispatched: {}, lastSeenStatus: {}, backlogSeeded: false };
 }
 
 export function parseDuration(raw: string): number {
@@ -178,15 +195,23 @@ export async function loadValidatedState(path: string): Promise<WatcherState> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyState(); throw error; }
 }
 
-export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'dryRun' | 'busyTtlMs' | 'dispatchTimeoutMs'>): Options {
+export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'dryRun' | 'busyTtlMs' | 'dispatchTimeoutMs' | 'statusPolicy'>): Options {
   let everyMs: number | undefined;
   let dryRun = false;
   let busyTtlMs = envDuration('ADPC_BUSY_TTL');
   let dispatchTimeoutMs = envDuration('ADPC_DISPATCH_TIMEOUT');
+  const statusPolicy: StatusPolicy = { ...DEFAULT_STATUS_POLICY, queue: [...DEFAULT_STATUS_POLICY.queue], feedback: [...DEFAULT_STATUS_POLICY.feedback], revision: [...DEFAULT_STATUS_POLICY.revision] };
   const options = { ...defaults };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--every') {
+    if (arg === '--queue-status' || arg === '--feedback-status' || arg === '--revision-status') {
+      const value = argv[++i];
+      if (value === undefined) throw new Error(`${arg} requires a comma-separated status name list`);
+      const names = value.split(',').map((name) => name.trim()).filter((name) => name.length > 0);
+      if (names.length === 0) throw new Error(`${arg} requires at least one status name`);
+      const key = arg === '--queue-status' ? 'queue' : arg === '--feedback-status' ? 'feedback' : 'revision';
+      statusPolicy[key] = names;
+    } else if (arg === '--every') {
       const value = argv[++i];
       if (!value) throw new Error('--every requires an interval');
       everyMs = parseDuration(value);
@@ -230,7 +255,7 @@ export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'd
       throw new Error(`unknown argument: ${arg}`);
     }
   }
-  return { ...options, ...(everyMs === undefined ? {} : { everyMs }), ...(busyTtlMs === undefined ? {} : { busyTtlMs }), ...(dispatchTimeoutMs === undefined ? {} : { dispatchTimeoutMs }), dryRun };
+  return { ...options, ...(everyMs === undefined ? {} : { everyMs }), ...(busyTtlMs === undefined ? {} : { busyTtlMs }), ...(dispatchTimeoutMs === undefined ? {} : { dispatchTimeoutMs }), statusPolicy, dryRun };
 }
 
 function envDuration(name: string): number | undefined {

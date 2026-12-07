@@ -29,7 +29,7 @@ Creates a new child session with the `project-coordinator` agent, briefs it with
 
 ### F3 — Follow up on a worker
 
-`CHECK-PROGRESS` asks the worker to post progress to Linear. `FEEDBACK` asks it to read stakeholder comments before acting. `NEW-ISSUE` auto-selects the first unhandled issue when none is supplied (or the supplied one is done), appends it to an existing worker, or spawns one if none exists. There is no interactive human in the loop: all questions and approval asks are posted as Linear comments and the agent proceeds with a recorded default.
+`CHECK-PROGRESS` asks the worker to post progress to Linear. `FEEDBACK` asks it to read stakeholder comments before acting. `REVISION` is raised when a card enters a rejected status and asks the worker to rework it against that rejection comment. `NEW-ISSUE` auto-selects the first unhandled issue when none is supplied (or the supplied one is done), appends it to an existing worker, or spawns one if none exists. There is no interactive human in the loop: all questions and approval asks are posted as Linear comments and the agent proceeds with a recorded default.
 
 ### F4 — Report workers (AGENT-LIST)
 

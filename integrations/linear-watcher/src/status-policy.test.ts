@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { poll } from './watcher.js';
+import { emptyState } from './validate.js';
+
+/**
+ * These tests exist to pin the NIN-413 behaviour: every status a PM or team lead would actually use must
+ * have a defined meaning, and the two states that used to be dead ends (`ReviewRejected`, and a card that
+ * came back to `Backlog`) must produce exactly one dispatch each.
+ *
+ * The fixture is *stateful on purpose*: `issues.json` and `comments.json` are read by the fake `linear` on
+ * every call, so a test can move a card and run a second tick without rebuilding the world.
+ */
+
+interface Issue { identifier: string; status: string; statusType?: string; createdAt?: string; title?: string }
+interface Comment { id: string; body: string; createdAt: string; author: { id: string } }
+
+interface Fixture {
+  root: string;
+  project: string;
+  options: Parameters<typeof poll>[0];
+  dispatchLog: () => Promise<string>;
+  setIssues: (issues: Issue[]) => Promise<void>;
+  setComments: (comments: Record<string, Comment[]>) => Promise<void>;
+  readState: () => Promise<Record<string, unknown>>;
+  writeState: (state: unknown) => Promise<void>;
+}
+
+async function fixture(initial: { issues: Issue[]; comments?: Record<string, Comment[]> }): Promise<Fixture> {
+  const root = await mkdtemp(join(tmpdir(), 'watcher-policy-'));
+  const project = join(root, 'project');
+  const bin = join(root, 'bin');
+  const issuesPath = join(root, 'issues.json');
+  const commentsPath = join(root, 'comments.json');
+  const log = join(root, 'dispatch.log');
+  const statePath = join(root, 'state.json');
+  await mkdir(join(project, '.linear'), { recursive: true });
+  await mkdir(bin);
+  await writeFile(join(project, '.linear', 'auth.json'), '{}');
+  await writeFile(issuesPath, JSON.stringify(initial.issues.map(normalize)));
+  await writeFile(commentsPath, JSON.stringify(initial.comments ?? {}));
+  await writeFile(join(root, 'agent-registry.json'), JSON.stringify({
+    version: 1, workspace: root,
+    agents: [{ projectId: 'P-NIN-22', issueIds: [], sessionId: 'ses_worker', status: 'idle', updatedAt: '2026-01-01T00:00:00Z' }]
+  }));
+  const linear = `#!/usr/bin/env node
+const fs = require('node:fs');
+const a = process.argv.slice(2);
+const read = (p, fallback) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
+if (a[0] === 'auth' && a[1] === 'whoami') console.log(JSON.stringify({ ok: true, data: { account: { id: 'viewer', name: 'V' }, workspace: { id: 'ws', name: 'W', urlKey: 'nineai' } } }));
+else if (a[0] === 'issue') console.log(JSON.stringify({ issues: read(${JSON.stringify(issuesPath)}, []), pageInfo: { hasNextPage: false } }));
+else if (a[0] === 'comment') {
+  const issue = a[a.indexOf('--issue') + 1];
+  console.log(JSON.stringify({ comments: read(${JSON.stringify(commentsPath)}, {})[issue] ?? [] }));
+} else console.log('{}');
+`;
+  const opencode = `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'session' && a[1] === 'list') { console.log(JSON.stringify([{ id: 'ses_worker' }])); process.exit(0); }
+require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + '\\n');
+`;
+  await writeFile(join(bin, 'linear'), linear, { mode: 0o700 });
+  await writeFile(join(bin, 'opencode'), opencode, { mode: 0o700 });
+  await chmod(join(bin, 'linear'), 0o700);
+  await chmod(join(bin, 'opencode'), 0o700);
+  return {
+    root, project,
+    options: { projectDir: project, workspaceDir: root, statePath, lockPath: join(root, 'watch.lock'), monitorConfigPath: join(root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false },
+    dispatchLog: async () => readFile(log, 'utf8').catch(() => ''),
+    setIssues: async (issues) => writeFile(issuesPath, JSON.stringify(issues.map(normalize))),
+    setComments: async (comments) => writeFile(commentsPath, JSON.stringify(comments)),
+    readState: async () => JSON.parse(await readFile(statePath, 'utf8')),
+    writeState: async (state) => writeFile(statePath, JSON.stringify(state))
+  };
+}
+
+function normalize(issue: Issue): Record<string, unknown> {
+  return {
+    id: issue.identifier, uuid: issue.identifier, identifier: issue.identifier,
+    title: issue.title ?? issue.identifier, createdAt: issue.createdAt ?? '2026-01-01T00:00:00Z',
+    status: issue.status, statusType: issue.statusType ?? 'unstarted',
+    projectId: 'P-NIN-22', project: 'P'
+  };
+}
+
+const human = (id: string, body: string): Comment => ({ id, body, createdAt: '2026-12-07T00:00:00Z', author: { id: 'human' } });
+const count = (log: string, pattern: RegExp): number => (log.match(pattern) ?? []).length;
+
+async function withPath<T>(f: Fixture, run: () => Promise<T>): Promise<T> {
+  const old = process.env.PATH;
+  process.env.PATH = `${join(f.root, 'bin')}:${old}`;
+  try { return await run(); } finally { process.env.PATH = old; await rm(f.root, { recursive: true, force: true }); }
+}
+
+test('ReviewRejected + comment dispatches REVISION exactly once (the NIN-402 dead end)', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-402', status: 'ReviewRejected' }],
+    comments: { 'NIN-402': [human('c1', '我意思係整個 opencode 都會用到個新嘅模型')] }
+  });
+  await withPath(f, async () => {
+    const first = await poll(f.options);
+    assert.equal(first.dispatches, 1, 'a rejected card with a human comment is work, not a dead end');
+    assert.match(await f.dispatchLog(), /REVISION NIN-402/);
+    const saved = await f.readState();
+    assert.equal((saved['processedComments'] as Record<string, string>)['NIN-402'], 'c1', 'the rejection comment is consumed');
+    assert.equal((saved['lastSeenStatus'] as Record<string, string>)['NIN-402'], 'ReviewRejected');
+
+    const second = await poll(f.options);
+    assert.equal(second.dispatches, 0, 'the same rejection must not be delivered twice');
+    assert.equal(count(await f.dispatchLog(), /REVISION NIN-402/g), 1);
+  });
+});
+
+test('ReadyForReview alone stays silent: the reviewer must not be spammed by every finished card', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-500', status: 'ReadyForReview' }],
+    // The worker's own completion note is authored by the viewer and is therefore never an instruction.
+    comments: { 'NIN-500': [human('c1', 'done'), { id: 'c2', body: 'delivery note', createdAt: '2026-12-07T00:00:01Z', author: { id: 'viewer' } }] }
+  });
+  await withPath(f, async () => {
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 0);
+    assert.equal(await f.dispatchLog(), '');
+  });
+});
+
+test('a human comment on ReadyForReview is feedback; the same comment on Done is inert', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-501', status: 'ReadyForReview' }, { identifier: 'NIN-502', status: 'Done' }],
+    comments: { 'NIN-501': [human('c1', 'please also cover the VM case')], 'NIN-502': [human('c2', 'typo in the title')] }
+  });
+  await withPath(f, async () => {
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 1);
+    const log = await f.dispatchLog();
+    assert.match(log, /FEEDBACK NIN-501/);
+    assert.doesNotMatch(log, /NIN-502/, 'a closed card must never become a work ticket');
+  });
+});
+
+test('entering ReviewRejected dispatches even without a comment (the rejection itself is the instruction)', async () => {
+  const f = await fixture({ issues: [{ identifier: 'NIN-503', status: 'ReadyForReview' }] });
+  await withPath(f, async () => {
+    assert.equal((await poll(f.options)).dispatches, 0);
+    await f.setIssues([{ identifier: 'NIN-503', status: 'ReviewRejected' }]);
+    assert.equal((await poll(f.options)).dispatches, 1);
+    assert.match(await f.dispatchLog(), /REVISION NIN-503/);
+    assert.equal((await poll(f.options)).dispatches, 0, 'the transition is observed once, not on every tick');
+  });
+});
+
+test('rejected -> Backlog re-queues the card, while a card that never left Backlog is not re-run (G3)', async () => {
+  const f = await fixture({ issues: [{ identifier: 'NIN-504', status: 'Backlog' }] });
+  await withPath(f, async () => {
+    assert.equal((await poll(f.options)).dispatches, 1);
+    await f.setIssues([{ identifier: 'NIN-504', status: 'Backlog' }]);
+    assert.equal((await poll(f.options)).dispatches, 0, 'sitting in Backlog is not a new instruction');
+
+    await f.setIssues([{ identifier: 'NIN-504', status: 'InProgress' }]);
+    await poll(f.options);
+    await f.setIssues([{ identifier: 'NIN-504', status: 'ReviewRejected' }]);
+    assert.equal((await poll(f.options)).dispatches, 1, 'rejection is dispatched');
+    await f.setIssues([{ identifier: 'NIN-504', status: 'Backlog' }]);
+    assert.equal((await poll(f.options)).dispatches, 1, 'putting it back in Backlog queues it again');
+    const log = await f.dispatchLog();
+    assert.equal(count(log, /NEW-ISSUE P-NIN-22/g), 2, 'the reopen is a second queue event, not a silent burn');
+  });
+});
+
+test('a queued card that leaves Backlog is pruned instead of being dispatched later (cancel works)', async () => {
+  const f = await fixture({ issues: [{ identifier: 'NIN-505', status: 'Backlog' }] });
+  await withPath(f, async () => {
+    await f.writeState({ ...emptyState(), pendingNewIssues: { 'P-NIN-22': ['NIN-505'] } });
+    await f.setIssues([{ identifier: 'NIN-505', status: 'Todo' }]);
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 0);
+    assert.equal(result.queued, 0, 'the queue is rebuilt from the live snapshot every tick');
+    assert.equal(await f.dispatchLog(), '');
+  });
+});
+
+test('upgrading from 0.1.3 seeds the new queue gate, so the whole Backlog is not re-dispatched once', async () => {
+  const f = await fixture({ issues: [{ identifier: 'NIN-506', status: 'Backlog' }] });
+  await withPath(f, async () => {
+    // Exactly the 0.1.3 state shape: dispatchedNewIssues populated, backlogDispatched/lastSeenStatus absent.
+    await f.writeState({ version: 1, processedComments: {}, pendingNewIssues: {}, dispatchedNewIssues: ['NIN-506'], observedBusyCounts: {} });
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 0, 'an upgrade must not re-run work that was already delivered');
+    assert.equal(await f.dispatchLog(), '');
+  });
+});

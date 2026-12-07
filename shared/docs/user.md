@@ -31,6 +31,7 @@ Both forms use whitespace only — no ` - ` separators. A `P-XXX` project ID, UR
 | Start work on an issue and its sub-issues | `NEW-PROJECT <project-ref> <issue-id>` |
 | Ask for a progress update | `CHECK-PROGRESS <project-ref> <issue-id>` |
 | Pass stakeholder feedback | `FEEDBACK <project-ref> <issue-id>` |
+| Reject a delivery and ask for rework | `REVISION <project-ref> <issue-id>` (also fired automatically when the card enters `ReviewRejected`) |
 | Add an issue to an existing project | `NEW-ISSUE <project-ref> <issue-id>` |
 | See all workers | `AGENT-LIST` or `/pc-agent-list` |
 | See workers for one project | `AGENT-LIST <project-ref>` |
