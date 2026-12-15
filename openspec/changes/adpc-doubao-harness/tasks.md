@@ -7,7 +7,8 @@ Status: design only. No runtime file changes in this change folder yet.
 - [x] 1.1 Record the four decisions that differ from the OpenCode adapter (session identity, preemption, permission profile, asset destinations) in `design.md`.
 - [x] 1.2 Capture the probe log (17 executions against `doubao 2.39.1`) with the exact outcomes used by each decision.
 - [x] 1.3 Define the `session.json` / `dispatch.lock` schema, the dispatch success criterion, and the fail-closed errors (`SESSION_CONFUSED`, `SESSION_MISSING`, `SESSION_ORPHANED`).
-- [ ] 1.4 `openspec validate adpc-doubao-harness --strict` passes and every requirement has at least one scenario.
+- [x] 1.4 Reject ACP with a written rationale instead of deferring it, so no later change re-litigates it from memory.
+- [ ] 1.5 `openspec validate adpc-doubao-harness --strict` passes and every requirement has at least one scenario.
 
 ## 2. P1 — harness registration and CLI dispatch
 
@@ -23,16 +24,17 @@ Status: design only. No runtime file changes in this change folder yet.
 - [ ] 2.10 End-to-end gate: one real Linear card implemented end to end by a Doubao worker, driven by the watcher, with the delivery comment carrying `tool_calls` evidence.
 - [ ] 2.11 Version bump (`node packages/adpc/scripts/bump-version.mjs minor`) once runtime code lands; the design-only PR carries the `skip-version-bump` label instead.
 
-## 3. P2 — Dispatcher interface and ACP
+## 3. P2 — Dispatcher interface and watcher neutrality
 
-- [ ] 3.1 Extract `Dispatcher` (discover / spawn / resume / busy / cancel) so `opencode` and `doubao` implementations are interchangeable and the `DISPATCH_TIMEOUT: opencode dispatch` regex in `watcher.ts` becomes harness-neutral.
-- [ ] 3.2 Add the ACP client (`session/new|load|list|prompt|cancel`, `session/update` stream) with the sidecar lifecycle and a hard timeout.
-- [ ] 3.3 Map `session_busy` to "defer", `stopReason` to the run verdict, and `available_commands`/`modes` to capability reporting; never depend on `_ext/*` for correctness.
-- [ ] 3.4 Adversarial verification: two dispatches on one folder must never preempt a live run on either surface (CLI lock, ACP busy).
+- [ ] 3.1 Extract `Dispatcher` (discover / spawn / resume / busy) so `opencode` and `doubao` implementations are interchangeable and the `DISPATCH_TIMEOUT: opencode dispatch` regex in `watcher.ts` becomes harness-neutral.
+- [ ] 3.2 Report a per-folder queue state (`DEFERRED: folder busy`, `SESSION_MISSING`, `SESSION_CONFUSED`) in `watcher status --json`, so an operator can tell "nothing queued" from "waiting on a live run".
+- [ ] 3.3 Document the human read-back path (§4.1 of `design.md`) in `shared/docs/user.md`, including that bare `--resume` needs a TTY and automation must pass the id.
+- [ ] 3.4 Adversarial verification: two dispatches on one folder never preempt a live run; a killed run leaves a reclaimable lock, not a blocked folder.
+- [ ] 3.5 Rejected, recorded for the future: an ACP sidecar. Do not implement it unless the folder lock is shown insufficient in real use.
 
 ## 4. P3 — Doubao-specific value
 
 - [ ] 4.1 Replace the TTL-based staleness guess with `--output-format stream-json` liveness for Doubao folders.
 - [ ] 4.2 Per-card permission/model profile (`plan` mode for read-only cards, `--effort` for heavy cards), with Auto remaining the default.
-- [ ] 4.3 Cross-device `AGENT-LIST` fed by `--list --json` / ACP `session/list`, marked best-effort because listings are eventually consistent.
+- [ ] 4.3 Cross-device `AGENT-LIST` fed by `--list --json`, marked best-effort because listings are eventually consistent.
 - [ ] 4.4 `-p -` stdin briefs so dispatch text never appears in `ps` or shell history.

@@ -28,8 +28,10 @@ assumptions the CLI does not satisfy.
 - Install Doubao static assets where the CLI actually reads them: `~/.agents/skills/`
   globally, plus `~/.project-coordinator/WORKER.md` for the worker role. No command assets,
   because the protocol already accepts plain text as its slash command.
-- Leave ACP (`doubao acp serve`) out of milestone 1; it is recorded as a quarantined option
-  behind the same `Dispatcher` interface.
+- Do **not** adopt ACP (`doubao acp serve`). A dispatch is a single synchronous call, the session id
+  is captured by the dispatcher, preemption is prevented by a folder lock, and a terminal session is
+  the same conversation the app already shows — so a control plane would add a daemon and a second
+  code path for no operational gain. The probe evidence is kept in `design.md` in case that changes.
 
 ## Capabilities
 

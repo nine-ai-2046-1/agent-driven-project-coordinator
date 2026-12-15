@@ -15,7 +15,7 @@ commands and outcomes are in [Appendix A](#appendix-a--probe-log).
 | D5 | Permission profile | **`--permission-mode always_allow`**, mandatory | The default `ask_always` is unusable unattended: escalations are auto-denied and surfaced only as `permission_denials` *(probe 9)* |
 | D6 | Concurrent dispatch to one session | **Forbidden** by a per-folder lock; busy means "defer to the next tick" | A second `--resume` **preempts** the run in flight and the first exits 1 *(probe 6)* |
 | D7 | Agent definition / slash commands | Not installed; worker role ships as `~/.project-coordinator/WORKER.md` | No custom-agent or command directory exists in the CLI; `COORDINATOR.md` already states plain text equals its slash command |
-| D8 | ACP (`doubao acp serve`) | **Out of milestone 1**, quarantined behind `Dispatcher` | ACP is cleaner (cwd on `session/list`, `session_busy` instead of preemption — probes 12–15) but adds a long-lived sidecar and an unstable `_ext` surface |
+| D8 | ACP (`doubao acp serve`) | **Not adopted** — a dispatch is one synchronous call and needs no control plane | A terminal session and an app conversation are the same conversation, so a human can already watch and read it; the preemption problem ACP would solve (`session_busy`) is handled by the folder lock (D6). Probes 12–15 are kept as deferred evidence only |
 
 ## 2. Session identity: a record file, not a directory proof
 
@@ -103,6 +103,32 @@ first is destroyed *(probe 6)*. Two consequences:
 The lock is local to the machine that owns the folder. A second machine dispatching the same
 folder is out of scope (the session list is cross-device, but the workspace is not).
 
+### 4.1 Human visibility: one conversation, two windows
+
+A Doubao CLI session **is** the app conversation: the `session_id` echoed by `--output-format json`
+is the same conversation id the desktop and mobile app show, and both surfaces stay in sync — a
+human cannot tell from the transcript whether a turn came from the terminal or the phone. Nothing
+has to be built for that:
+
+| Actor | How they read progress | How they read the tail |
+|---|---|---|
+| The owner | open the conversation in the app (live, same messages) | none needed |
+| A reviewer who missed it | `doubao --resume <id>` in a terminal (bare `--resume` opens the picker, TTY only) | copy the last exchange |
+| Another agent | the Linear comment the worker posts | `--export <id>` returns the `[{query,response}]` history |
+
+Two consequences that the protocol must state rather than assume away:
+
+1. A worker's transcript is readable by a human mid-run, so "no human in the loop" is now an
+   *instruction*, not an isolation guarantee.
+2. A human typing into a worker's chat becomes context for the next dispatch. The worker's standing
+   order stays: Linear is the source of truth, chat text that is not a `{TYPE} [ID]` notification or
+   an explicit `FEEDBACK` brief is ignored.
+
+This is exactly why a control plane is unnecessary for milestone 1: observability comes from the
+product, and the only automation-facing hazards (preemption, lost session id) are handled by the
+record file and the lock — both local files, no daemon.
+
+
 ## 5. Static assets
 
 | Asset | OpenCode | Doubao |
@@ -125,7 +151,7 @@ dispatcher protocol" — but it is a repo file, so setup must never write it sil
 | Capability | OpenCode | Doubao | Consequence |
 |---|---|---|---|
 | Explicit session continuation | `run --session` | `--resume <id> -p` | parity |
-| Directory-scoped ownership proof | `session list` `directory` | none (CLI); `session/list` cwd (ACP only) | replaced by the record file (D2) |
+| Directory-scoped ownership proof | `session list` `directory` | none | replaced by the record file (D2) |
 | Follow-up joins running run | yes | **no** — preempts | serialise per folder (D6) |
 | Custom agent definition | `agents/*.md`, `mode: subagent` | none | worker role is prompt + `WORKER.md`; "no grand-children" becomes prompt discipline, not a hard constraint |
 | Slash commands | `commands/*.md` | none | protocol's plain-text grammar carries it |
@@ -144,26 +170,33 @@ dispatcher protocol" — but it is a repo file, so setup must never write it sil
 | `always_allow` also removes the sandbox | high | probe 10 (write outside workspace succeeds) | documented in `SECURITY.md`; workers confined to `projects/<id>/` by instruction *and* by review |
 | Transcripts live in Doubao cloud, visible in the app | high | probes 1–2 (session id == app conversation id) | confidentiality note; no secrets in briefs; per-project opt-in |
 | No custom agent type | medium | no agent directory in the CLI bundle | `WORKER.md` + prompt; acceptance depends on the model following instructions |
-| CLI has no cwd for sessions | medium | probe 4 | record file (D2); ACP later |
+| CLI has no cwd for sessions | medium | probe 4 | record file (D2) — identity is asserted by the dispatcher, not read from the CLI |
 | Version drift (internal package, auto-update) | medium | CLI ships as an unsigned internal bundle | probe records `doubao --version` into `session.json.cliVersion`; minimum floor check |
 | One account, many concurrent processes | medium | CLI notes say to exit other processes on the same account; 2–3 concurrent runs succeeded *(probe 5)* | keep folder serialisation; do not assume a server-side concurrency guarantee |
 | Evidence weaker via `--export` | low | export returns `[{query,response}]` only | use `--output-format json` per run |
 
 ## 8. Out of scope (deliberately)
 
-- ACP sidecar dispatcher, `session/cancel`, plan mode per card (D8 — the cleanest upgrade path once M1 is proven).
-- `stream-json` liveness and replacement of `busy-ttl` guessing.
-- Cross-device `AGENT-LIST` fed by `--list --json` / ACP `session/list`.
+- **ACP sidecar dispatcher — rejected, not deferred.** It would buy `session/list` with a `cwd`, a
+  `session_busy` error instead of preemption, `session/cancel`, streaming updates and per-card modes.
+  None of those is needed: a dispatch is one synchronous call whose verdict is already in the JSON
+  envelope, the session id is captured by the dispatcher, preemption is prevented by the folder lock,
+  and human read-back is a product feature (§4.1). It would add a long-lived process, an unstable
+  `_ext` surface and a second code path for every later change. Revisit only if the folder lock proves
+  insufficient in real use.
+- `stream-json` liveness and replacement of `busy-ttl` guessing (same single call, so it stays a
+  cheap P3 candidate).
+- Cross-device `AGENT-LIST` fed by `--list --json` (eventually consistent, so best-effort only).
 - Doubao's native sub-agent threads as an in-session worker model (server-side, not exposed through a stable contract).
 - Human-in-the-loop via the Doubao app: the protocol's no-human rule still applies even though a human *can* now type into a worker's chat.
-- `-p -` stdin briefs (removes the argv exposure) — cheap, but it changes the shared dispatch signature, so it waits for the ACP/mux refactor.
+- `-p -` stdin briefs (removes the argv exposure) — cheap, but it changes the shared dispatch signature, so it waits for the `Dispatcher` refactor in P2.
 
 ## 9. Phases
 
 | Phase | Deliverable | Gate |
 |---|---|---|
 | P1 | harness registration, probe, static assets, CLI dispatcher, folder record + lock, docs, tests | `npm --prefix packages/adpc run check` + watcher tests green; a real Linear card driven end to end by `doubao` |
-| P2 | `Dispatcher` interface extraction, ACP client, busy/queue semantics on ACP, watcher neutrality | adversarial test: two dispatches on one folder never preempt |
+| P2 | `Dispatcher` interface extraction so the watcher stops naming `opencode` in errors, plus per-folder queue reporting | adversarial test: two dispatches on one folder never preempt |
 | P3 | `stream-json` liveness, per-card permission/model profile, cross-device inventory, stdin briefs | evidence-backed, one PR each |
 
 ## Appendix A — probe log
