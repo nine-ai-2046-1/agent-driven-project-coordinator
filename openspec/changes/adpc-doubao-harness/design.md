@@ -201,14 +201,20 @@ transition here, because "the session died" is an acceptance criterion:
 | `active` | Last run had a verdict; the session may be resumed | spawn success, or any run with a definite verdict | `unverified`, `orphaned`, `retired` |
 | `unverified` | A run started and no verdict was written (crash, kill, unparseable envelope) | `pending` older than the dispatch timeout at the next tick; or a parse failure | the evidence-based exit in §2.3.1 only — never a blind retry |
 | `orphaned` | The id is absent from `--list` | preflight miss (§3.1) | spawn a replacement, keeping `previousSessionId` |
-| `retired` | The card is Done/Canceled past a grace window (**24 h**, kept as a named constant so it is tunable without a redesign; `previousSessionId` retained 90 days) | watcher sweep | reopening the card spawns a **new** session (`previousSessionId` kept); resuming stale context is worse than a fresh start |
+| `retired` | The card is Done/Canceled past a grace window (**7 days**, a named constant so it is tunable without a redesign; `previousSessionId` retained 90 days) | watcher sweep | reopening the card spawns a **new** session (`previousSessionId` kept); resuming stale context is worse than a fresh start |
 
 Transitions that must not happen, and are explicit errors: `retired` → resume in place;
 `orphaned` → resume; a record whose `host` differs from this machine → dispatch (D14).
 
+**Why 7 days and not 24 hours** (review round 3): a card closed on a Friday evening and reopened on
+Monday morning is routine, and a 24-hour window would have retired it — losing a conversation that was
+still about the same piece of work. A week covers the weekend gap with margin; the staleness risk is
+carried by the brief instead, which is rebuilt from the card on every dispatch, so a resumed session is
+always handed today's state rather than trusting its own memory.
+
 Two limits stated instead of implied: the grace window is only swept while a watcher runs, so a
-machine that is off for a week retires cards late (harmless — a late retirement never resumes a dead
-chat); and `retired` is decided by the card's status at sweep time, so a card closed and reopened
+machine that is off for a fortnight retires cards late (harmless — a late retirement never resumes a
+dead chat); and `retired` is decided by the card's status at sweep time, so a card closed and reopened
 inside the window keeps its session.
 
 #### 2.3.1 The only exit from `unverified`
@@ -226,6 +232,16 @@ whoever resolves it must first look, and the look is three cheap reads, not a gu
 Who resolves it: the next tick may resolve the first three rows automatically, because each is a
 positive statement about the conversation; the fourth row requires `adpc doctor` (or a human) and is
 never auto-cleared. Default-fail direction: no dispatch, no retry, no "probably fine".
+
+**The table has two instances, because a first dispatch has no `sessionId` to look for** *(review round
+3)*. After a first dispatch that never returned an id, rows 1 and 2 collapse: there is no id in
+`--list` to find and no `updated_at` to compare, so the only evidence is the card and the git tree —
+a new comment or a changed file means the run happened and its id must be recovered from the session
+listing by `cwd` and time (a hint, §2.4.1) before the record can be made `active`; otherwise the record
+is `unverified` with no automatic retry at all, because there is nothing to resume. The retry path
+("run never got going") therefore applies **only** to a resume, and even then with the settling window,
+the `dispatchId` marker and the one-retry cap described in §4.3.1: a first dispatch that dies silently
+is a human decision, not a second guess.
 
 ### 2.4 Convergence with the CLI's own view
 
@@ -404,27 +420,39 @@ recycled pid makes a dead lock look alive.
 
 - **Acquire**: `open(O_CREAT|O_EXCL, 0600)`. Present → read it, decide: mine (same lockId) → proceed;
   stale → reclaim; else → busy/defer.
-- **Stale means "no heartbeat for longer than any legal hold"**, not "acquired long ago". A dispatch
-  may legally hold the workspace lock for the full 15-minute timeout, so a threshold shorter than that
-  would let a healthy run be reclaimed — the exact preemption the lock exists to prevent. The rule is
+- **Stale is decided by two conditions that must both hold**, not by one formula *(corrected in review
+  round 3)*. A dispatch may legally hold the workspace lock for the full 15-minute timeout, so any
+  threshold below that would reclaim a healthy run — the exact preemption the lock exists to prevent.
+  But a pure timeout rule also ignores the heartbeat, and a pure heartbeat rule lets a hung process that
+  still beats hold the lock forever. So:
 
   ```
-  staleAfterMs = max(2 × dispatchTimeoutMs, 3 × heartbeatIntervalMs)     # default 30 min
-  stale  ⇔  now − heartbeatAt > staleAfterMs
-          ∨ pid dead                        (kill(pid,0) fails, and pidStartedAt still matches)
-          ∨ host differs from this machine
+  dead     ⇔ heartbeatSilent(now) ∧ processGone(pid, pidStartedAt)      # reclaim normally
+  silent   ⇔ now − <file mtime>  > 3 × heartbeatIntervalMs              # 90 s
+  backstop ⇔ now − acquiredAt    > 2 × dispatchTimeoutMs                # 30 min, heartbeat irrelevant
+  stale    ⇔ dead ∨ backstop ∨ host differs from this machine
   ```
 
-  The holder touches `heartbeatAt` every 30 s with `utimes` on the lock file — an mtime bump, not a
-  rewrite, so the heartbeat cannot race a reader. A run that hangs without heartbeating becomes
-  reclaimable; a run that is merely slow does not.
+  The dirty-lock case — a process that hangs **while still beating** — is caught only by the
+  `acquiredAt` backstop; the heartbeat alone must never be enough, and death alone must never be enough
+  either (a just-died pid whose heartbeat is 5 seconds old is a process that may still be flushing).
+
+  The holder touches the lock file every 30 s with `utimes` — an mtime bump, not a rewrite, so the
+  heartbeat cannot race a reader. **The reader stats mtime**: the record's `heartbeatAt` field is a
+  convenience copy for `doctor` output, and `utimes` does not rewrite it. A missing `heartbeatAt` means
+  "this writer did not fill it in", never "this lock never beat".
 - **Reclaim is a rename, never an unlink.** `rename(lock, lock + ".stale." + myLockId)`; if the rename
   fails because the file is gone, just retry the create. This gives exactly one reclaimer the file when
   two processes notice the same stale lock at the same moment; `unlink` would let both "win" and both
-  create.
-- **Release verifies ownership**: re-read the file, compare `lockId`, and only then `unlink` (or
-  rename into a `.released` name). A process whose lock was reclaimed must not delete its successor's
-  lock — that is how a two-process race becomes a three-process one.
+  create. **Then verify the file that was moved really is the stale one** — read it from the scratch
+  name, compare `lockId` against the token the staleness decision was based on, and only then discard
+  it. A reclaimer that moves a lock it did not judge correctly must leave the successor alone.
+- **Release is the same rename dance, for the same reason.** Reading the file, comparing `lockId` and
+  then `unlink` still has a window: the lock can be reclaimed and re-acquired between the read and the
+  `unlink`, and the unlink would delete the successor's lock. Release renames to a `.released.<lockId>`
+  scratch name, verifies the moved file carries our `lockId`, and deletes only that. A process whose
+  lock was reclaimed must not delete its successor's lock — that is how a two-process race becomes a
+  three-process one.
 - **Hold time** is short (registry read → write) except for the spawn case, where the spawn itself is
   inside the issue lock because its only output is the new id.
 
@@ -609,7 +637,7 @@ reach**":
 | Two runs share one git tree / branch / port | high | review round 1 | one dispatch per workspace in P1; per-issue worktree in P2 (§4.2) |
 | No custom agent type | medium | no agent directory in the CLI bundle | `WORKER.md` + prompt; read verified *(probe 21)* |
 | Skills are not auto-disclosed headless | medium | probe 24 (count stayed 17; a fresh skill ignored until named) | briefs and `WORKER.md` name each `pc-*` skill and its path; `known-gaps.md` says an unnamed skill is inert |
-| Lock reclaimed while a healthy run holds it | medium | a dispatch may legally hold the workspace lock for the full timeout | heartbeat + `max(2 × timeout, 3 × heartbeat)` stale rule, and reclaim only by rename (§4.1) |
+| Lock reclaimed while a healthy run holds it | medium | a dispatch may legally hold the workspace lock for the full timeout | reclaim needs both a silent heartbeat and a dead pid; the `acquiredAt` backstop catches a hung-but-beating holder; reclaim only by rename with a token check (§4.1) |
 | Retry loop after a dead or deleted session | medium | probes 22–23 (three failures share one `subtype`) | classification by error code, `SESSION_MISSING` never retried in place, `orphaned` spawns only on a later dispatch (§3.2.1, §2.3) |
 | CLI has no cwd for sessions | medium | probe 4 | mapping table (D2) |
 | Version drift (internal package, auto-update) | medium | CLI ships as an unsigned internal bundle | `cliVersion` per record and per run; below floor → refuse, above → warn (D15) |

@@ -105,7 +105,10 @@ of a dispatch and `<workspace>/.project-coordinator/locks/<issueId>.lock` from b
 read until after it is written. It MUST acquire them in a fixed order (workspace, then issue ids in
 sorted order), MUST carry an owner token (lock id, pid, process start time, host) and verify that token
 before releasing, MUST reclaim a stale lock only by renaming it, and MUST keep Linear API calls outside
-both locks.
+both locks. It MUST treat a lock as stale only when the heartbeat is silent **and** the owning process
+is gone, or when `acquiredAt` is older than twice the dispatch timeout; it MUST read the heartbeat from
+the lock file's mtime, and it MUST verify the token on the file it moved before deleting it — on
+release as well as on reclaim.
 
 #### Scenario: New issue, two ticks
 - **WHEN** two ticks, or a tick and a hand-run dispatch, target an issue that has no session id yet
@@ -117,7 +120,11 @@ both locks.
 
 #### Scenario: A healthy long run is not reclaimed
 - **WHEN** a dispatch has held the workspace lock for 14 minutes and is still heartbeating
-- **THEN** the lock is not stale, because staleness is measured from the last heartbeat against `max(2 × dispatch timeout, 3 × heartbeat interval)`, not from acquisition time
+- **THEN** the lock is not stale, because staleness needs both a silent heartbeat (three intervals) and a dead pid — never elapsed time alone
+
+#### Scenario: Hung but still beating
+- **WHEN** an owner stops making progress but its heartbeat keeps the file fresh, past twice the dispatch timeout
+- **THEN** the lock is stale by the `acquiredAt` backstop, because a heartbeat alone must not hold the workspace forever
 
 #### Scenario: Stale lock reclaimed by two processes at once
 - **WHEN** two processes both find the same dead-pid, heartbeat-expired lock
@@ -192,7 +199,7 @@ session and MUST apply the transitions that go with them.
 - **THEN** the record stays `unverified`, dispatch of that issue is blocked, an escalation comment carries the evidence, and only the doctor or a human may clear it
 
 #### Scenario: Card closed
-- **WHEN** the issue has been Done or Canceled past the 24-hour grace window
+- **WHEN** the issue has been Done or Canceled past the 7-day grace window
 - **THEN** the record becomes `retired`, and reopening the card spawns a new session while keeping `previousSessionId` for 90 days
 
 ### Requirement: Context trust is recorded on its own axis
