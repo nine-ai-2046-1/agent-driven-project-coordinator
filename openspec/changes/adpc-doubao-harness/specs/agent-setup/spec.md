@@ -21,9 +21,9 @@ NOT rely on a project-level `.agents/skills` directory as the primary destinatio
 - **WHEN** a project contains `.agents/skills/<name>/SKILL.md`
 - **THEN** setup still installs the global copy, because a project-level skill file has been observed on disk without appearing in the CLI's disclosed skill list
 
-#### Scenario: Headless use is not yet proven
-- **WHEN** the probe that proves a headless run uses an installed global skill has not passed
-- **THEN** `shared/docs/known-gaps.md` states that skills are listed but their use in unattended mode is unverified, and briefs that depend on a skill must inline or point at it
+#### Scenario: Skills are named, never auto-disclosed
+- **WHEN** a brief relies on a `pc-*` skill without naming it
+- **THEN** the skill is inert in a headless run — measured: a freshly installed skill was ignored on a generic request and the loader's skill count did not change, while the same run answered correctly once the brief named the skill — so every brief and `WORKER.md` names the skills it depends on and `shared/docs/known-gaps.md` records the absence of automatic disclosure
 
 ### Requirement: Worker role ships as a document that something reads
 
@@ -36,8 +36,8 @@ loads it automatically.
 - **THEN** it can read `~/.project-coordinator/WORKER.md` and the standing orders it carries; nothing is installed under a non-existent agents directory
 
 #### Scenario: Read is verified, not assumed
-- **WHEN** the probe that plants a magic code in `WORKER.md` and asks a headless run for it has not passed
-- **THEN** the gap is recorded and the brief carries the role text it depends on
+- **WHEN** a headless run is told to read `WORKER.md` first and asked for a marker inside it
+- **THEN** it returns the marker — measured — so the role file is a working mechanism; the probe stays in the design as the reason it is trusted, and a future CLI change that breaks it becomes a `known-gaps.md` entry
 
 #### Scenario: Nesting is prompt-enforced
 - **WHEN** a worker considers spawning further workers

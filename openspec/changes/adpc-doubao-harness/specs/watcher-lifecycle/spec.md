@@ -30,6 +30,24 @@ serves every issue assigned to its Linear account regardless of project.
 - **WHEN** a watcher that previously ran for one project is restarted without `--project-id`
 - **THEN** its existing `pendingNewIssues`, `backlogDispatched` and `lastSeenStatus` keys remain valid, because they are keyed by real project ids rather than by the configured scope
 
+### Requirement: A widening scope must be requested, not inherited
+
+A start whose resolved scope is `all` while the manifest records `project` MUST be refused unless
+`--all-projects` was passed, and `--project-id` together with `--all-projects` MUST be refused as a
+conflict. A refusal MUST leave the manifest and the state file untouched.
+
+#### Scenario: Forgotten flag meets a project-scoped manifest
+- **WHEN** a watcher last ran for `P-NIN-22` and is started again with neither `--project-id` nor `--all-projects`
+- **THEN** it exits non-zero with `SCOPE_EXPANDED`, names both remedies, and dispatches nothing
+
+#### Scenario: Widening on purpose
+- **WHEN** the same watcher is started with `--all-projects`
+- **THEN** it starts, records `{"kind":"all","explicit":true}`, and logs the previous scope it widened from
+
+#### Scenario: Conflicting flags
+- **WHEN** `--project-id` and `--all-projects` are passed together
+- **THEN** the start fails with `SCOPE_CONFLICT` and neither scope is silently preferred
+
 ### Requirement: One dispatch per tick regardless of scope
 
 The watcher MUST dispatch at most one issue per tick across its whole scope, so widening the scope
@@ -51,7 +69,7 @@ rotates and is persisted.
 
 #### Scenario: Repeated deferral is bounded
 - **WHEN** one issue has been deferred beyond the configured consecutive limit
-- **THEN** the watcher escalates on the card with the reason, instead of deferring silently forever
+- **THEN** the watcher escalates on the card with the reason once, and re-posts only when the reason changes or after six hours, instead of writing a comment every tick
 
 ### Requirement: Monitor project is never dispatchable
 

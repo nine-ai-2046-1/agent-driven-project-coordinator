@@ -20,28 +20,39 @@ assumptions the CLI does not satisfy.
 - Make `--project-id` optional: with an id the watcher serves that project only; without one — or with
   the explicit `--all-projects` alias — it serves every issue assigned to its Linear account, grouped by
   each issue's own project, still one dispatch per tick. The resolved scope is printed at startup,
-  recorded in the watcher manifest and reported by `status --json`, so a forgotten flag is visible on
-  the first read rather than weeks later.
+  recorded in the watcher manifest and reported by `status --json`, and a start that would **widen** a
+  previously project-scoped watcher without `--all-projects` is refused (`SCOPE_EXPANDED`), so a
+  forgotten flag is answered before the first dispatch rather than weeks later.
 - Replace "directory proves session ownership" with an **issue-keyed mapping table** in
   `agent-registry.json`, extended to `schemaVersion: 2` (project id, workspace, state, host, brief
-  hash, attempt): one session per issue, one workspace per Linear project, no per-issue folders.
-  Writes are backup-first and atomic, and every dispatch records a `pending` intent so a crash is a
-  detectable state rather than an invisible one.
-- Verify identity in **two phases**: a `--list` preflight before the spawn/resume (the only check that
-  can still refuse) and the resume echo afterwards as a last line of defence.
+  hash, attempt, context baseline): one session per issue, one workspace per Linear project, no
+  per-issue folders. Writes are backup-first and atomic, and every dispatch records a two-phase
+  `pending` intent (`intent` → `spawned`) so a crash is a detectable state rather than an invisible one.
+- Verify identity in **two phases**: a `--list --all` preflight before the spawn/resume (the only check
+  that can still refuse) and the resume echo afterwards as a last line of defence.
 - Make the run verdict a **matrix** over `exit code × is_error × subtype × permission_denials`, with an
-  explicit `unverified` outcome for a crash, a kill or an unparseable envelope — instead of
-  `exit 0 && !is_error` alone, which cannot express a degraded or unknown run.
+  explicit `unverified` outcome for a crash, a kill or an unparseable envelope, and with classification
+  by CLI error code where the subtype is ambiguous (a deleted id, a never-existing id and a preempted
+  run all report `error_during_execution`). `unverified` blocks dispatch until it is resolved by three
+  named checks, never by a blind retry.
+- Record **context trust as a separate axis** (`clean` / `external-activity` / `suspect`) from the run
+  outcome, measured against a baseline captured after the previous dispatch, so "a human typed into the
+  chat" and "this run may have faked progress" are not the same warning.
 - Serialise concurrency **per workspace** in P1 (one live dispatch per workspace) **and** lock per
-  issue (`<issueId>.lock`, taken before the registry read), because a session-keyed lock protects
-  nothing on a brand-new card and a session lock cannot stop two runs sharing one git tree.
+  issue (`<issueId>.lock`, taken before the registry read), with a fixed lock order (workspace → sorted
+  issue ids), an owner token verified on release, reclaim by rename, and a heartbeat-based stale rule —
+  because a session-keyed lock protects nothing on a brand-new card and two O_EXCL files without an
+  order are a deadlock, not a mutex.
 - Fix the unattended invocation profile: `--permission-mode always_allow`, no `--model` (Auto),
-  `-C <workspace>`, brief as one prompt argument, timeout and process-group kill inherited from the
-  existing `runWithTimeout` helper.
+  `-C <workspace>` (confirmed authoritative for `AGENTS.md` and relative paths on resume), brief fed
+  through **stdin** (`-p -`) so it never appears in `ps` or in shell history, timeout and process-group
+  kill inherited from the existing `runWithTimeout` helper.
 - Install Doubao static assets where the CLI actually reads them: `~/.agents/skills/`
   globally, plus `~/.project-coordinator/WORKER.md` for the worker role. No command assets,
   because the protocol already accepts plain text as its slash command — with a capability map that
-  says what a brief may no longer rely on.
+  says what a brief may no longer rely on. Measured: a headless run **does** read `WORKER.md` when the
+  brief says so, but skills are **not** auto-disclosed — only a skill the brief names by name is used —
+  so briefs and the role file must name each `pc-*` skill explicitly.
 - Add `--dry-run` decision output (which issue, resume or spawn, workspace, lock state, brief hash,
   profile) that provably opens no session and writes nothing, and a **read-only** `adpc doctor` in P1
   (registry schema, session existence, duplicate mappings, stale locks, CLI version, host). Repair
