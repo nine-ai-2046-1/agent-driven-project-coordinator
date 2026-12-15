@@ -102,12 +102,21 @@ export function parseSessionListing(stdout: string): SessionListing {
   // `--all` returned 271 rows and no cursor (probe 20). A cursor here means the view is partial, and a
   // partial view cannot prove that an id is absent.
   const cursor = result['next_cursor'];
-  if (typeof cursor === 'string' && cursor.length > 0) return { complete: false, reason: 'listing is truncated (next_cursor present)' };
+  if (cursor !== undefined && cursor !== null) return { complete: false, reason: `listing is truncated (next_cursor ${typeof cursor})` };
+  const declared = result['count'];
+  if (typeof declared === 'number' && declared !== rows.length) {
+    return { complete: false, reason: `listing says ${String(declared)} sessions but carries ${String(rows.length)}` };
+  }
   const sessions: DoubaoSessionEntry[] = [];
+  const seen = new Set<string>();
   for (const row of rows) {
     const entry = asRecord(row);
     const id = entry?.['session_id'];
     if (typeof id !== 'string' || !doubaoSessionId.test(id)) return { complete: false, reason: 'listing contains a malformed session id' };
+    // A paged response can repeat a row across pages; a duplicate inside one `--all` response means the
+    // view is not the flat list it claims to be.
+    if (seen.has(id)) return { complete: false, reason: `listing repeats session ${id}` };
+    seen.add(id);
     sessions.push({
       sessionId: id,
       title: typeof entry?.['title'] === 'string' ? entry['title'] as string : null,
@@ -128,6 +137,10 @@ export function classifyDoubaoRun(stdout: string, exitCode: number, timedOut = f
   const root = asRecord(parsed);
   if (!root) return { verdict: 'unverified', sessionId: null, content: null, codes: [], denials: [], stdoutTail: tail, reason: 'no envelope: output was not an object' };
 
+  if (root['is_error'] !== undefined && typeof root['is_error'] !== 'boolean') {
+    // `"true"`, `1`, `null`: an envelope this adapter cannot read must not be read as "no error".
+    return { verdict: 'unverified', sessionId: null, content: null, codes: [], denials: [], stdoutTail: tail, reason: `is_error is ${typeof root['is_error']}, not a boolean` };
+  }
   const isError = root['is_error'] === true;
   const subtype = typeof root['subtype'] === 'string' ? root['subtype'] as string : '';
   const errors = Array.isArray(root['errors']) ? root['errors'].map((item) => typeof item === 'string' ? item : JSON.stringify(item)) : [];
@@ -154,6 +167,9 @@ export function classifyDoubaoRun(stdout: string, exitCode: number, timedOut = f
   if (exitCode !== 0) return { verdict: 'unverified', sessionId: reported, content, codes, denials, stdoutTail: tail, reason: `exit ${exitCode} with a success-shaped envelope` };
   // An unknown subtype never counts as success: the CLI auto-updates (D15).
   if (subtype !== 'success') return { verdict: 'unverified', sessionId: reported, content, codes, denials, stdoutTail: tail, reason: `unknown subtype ${subtype || '(none)'}` };
+  // A success envelope with no id leaves nothing to resume: accepting it would write an `active` record
+  // whose next tick spawns a second conversation for the same card.
+  if (reported === null) return { verdict: 'unverified', sessionId: null, content, codes, denials, stdoutTail: tail, reason: 'subtype success but the envelope reports no usable session_id' };
   return { verdict: denials.length > 0 ? 'degraded' : 'success', sessionId: reported, content, codes, denials, stdoutTail: tail };
 }
 
@@ -209,10 +225,10 @@ export async function dispatchDoubao(options: DoubaoDispatchOptions): Promise<Do
   if (classified.verdict === 'session-missing') {
     throw new SessionMissingError(requestedSessionId ?? classified.sessionId ?? 'unknown', classified.reason ?? 'the conversation cannot be resumed');
   }
-  if (classified.verdict === 'preempted') {
-    throw new Error(`DOUBAO_PREEMPTED: ${classified.reason ?? 'another writer preempted the run'}`);
-  }
   if (result.timedOut) throw new Error(`DISPATCH_TIMEOUT: doubao dispatch exceeded ${timeoutMs}ms; child was terminated`);
+  // A preempted run returns a verdict instead of throwing: the run *did* happen (a second writer took the
+  // session), so the card needs a written verdict and a counted attempt. Throwing here left `pending` in
+  // place and the attempt number unchanged, which is an unlimited retry of the same collision.
   // Echo check (§3.1): it runs after the work, so it can only report a mismatch, never prevent one.
   if (mode === 'resume' && classified.sessionId !== null && classified.sessionId !== requestedSessionId) {
     return { mode, command, executed: true, verdict: 'unverified', requestedSessionId, result: { ...classified, verdict: 'unverified', reason: `SESSION_CONFUSED: the resume reported ${classified.sessionId}, not ${requestedSessionId}; the transcript may sit in the wrong chat` } };
@@ -247,7 +263,9 @@ export function doubaoBrief(dispatch: Dispatch): string {
 export function extractCodes(errors: string[]): string[] {
   const found: string[] = [];
   for (const error of errors) {
-    for (const match of error.matchAll(/(?:^|\D)(\d{9})(?:\D|$)/g)) {
+    // Lookarounds, not consumed separators: `错误码 712017001，` is followed by a Chinese comma, and a
+    // pattern that eats it would miss the next code in the same string.
+    for (const match of error.matchAll(/(?<!\d)(\d{9})(?!\d)/g)) {
       const code = match[1];
       if (code !== undefined && !found.includes(code)) found.push(code);
     }
@@ -271,7 +289,10 @@ function readContent(value: unknown): string | null {
 }
 
 function readDenials(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
+  // Absent is not the same as "no denials": a present-but-unreadable field is itself a degradation signal,
+  // because a denial that cannot be named still means the run was refused something.
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) return ['unreadable permission_denials'];
   return value.map((item) => {
     const record = asRecord(item);
     const prompt = record?.['prompt'];

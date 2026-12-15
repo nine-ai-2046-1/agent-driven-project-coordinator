@@ -203,10 +203,69 @@ test('an unverified record blocks the issue until the evidence is resolved', asy
       version: 1, schemaVersion: 2, workspace: dir, agents: [{ ...read.registry.agents[0]!, state: 'unverified' }]
     });
     let called = false;
-    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => { called = true; return ok('1'); } }));
+    const result = await runDoubaoCard(request({
+      workspaceDir: dir,
+      // The listing knows the id, but the record carries no baseline, so "unchanged since" cannot be proven.
+      listing: async () => ({ complete: true, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: null, cwd: null }] }),
+      run: async () => { called = true; return ok('1'); }
+    }));
     assert.equal(result.outcome, 'refused');
     assert.match(result.outcome === 'refused' ? result.reason : '', /UNVERIFIED/);
     assert.equal(called, false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a resolved unverified record with a moved listing resumes instead of staying blocked', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.equal(read.ok, true);
+    if (!read.ok) return;
+    const baseline = '2026-12-16T00:00:00Z';
+    await writeRegistry(join(dir, 'agent-registry.json'), {
+      version: 1, schemaVersion: 2, workspace: dir,
+      agents: [{ ...read.registry.agents[0]!, state: 'unverified', contextBaselineAt: baseline, pending: null }]
+    });
+    let resumed: string | undefined;
+    const result = await runDoubaoCard(request({
+      workspaceDir: dir,
+      listing: async () => ({ complete: true, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: '2026-12-16T00:10:00Z', cwd: null }] }),
+      run: async (options) => { resumed = options.sessionId; return { ...ok('38459709161696514'), mode: 'resume', requestedSessionId: '38459709161696514' }; }
+    }));
+    assert.equal(result.outcome, 'dispatched');
+    assert.equal(resumed, '38459709161696514');
+    assert.match(result.outcome === 'dispatched' ? result.note ?? '' : '', /CHECK-PROGRESS/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a listing outage clears the intent marker instead of leaving an overdue pending', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => { throw new DoubaoListingDeferred('listing timed out'); } }));
+    assert.equal(result.outcome, 'deferred');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    const record = read.ok ? read.registry.agents[0] : undefined;
+    assert.equal(record?.pending, null);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a preempted run writes a verdict and counts the attempt', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const result = await runDoubaoCard(request({
+      workspaceDir: dir,
+      listing: async () => ({ complete: true, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: null, cwd: null }] }),
+      run: async () => ({ ...ok('38459709161696514'), verdict: 'preempted', mode: 'resume', requestedSessionId: '38459709161696514', result: { verdict: 'preempted', sessionId: '38459709161696514', content: null, codes: [], denials: [], stdoutTail: '', reason: 'interrupted' } })
+    }));
+    assert.equal(result.outcome, 'dispatched');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    const record = read.ok ? read.registry.agents[0] : undefined;
+    assert.equal(record?.lastRun?.verdict, 'preempted');
+    assert.equal(record?.lastRun?.attempt, 2);
+    assert.equal(record?.state, 'unverified');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

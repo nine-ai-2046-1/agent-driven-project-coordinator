@@ -46,10 +46,23 @@ check() {
   if [ -e "${HOME}/.config/doubao/project-coordinator" ]; then
     pc_warn "found ${HOME}/.config/doubao/project-coordinator — this harness never installs there"
   fi
+  local floor="2.39.1"
+  local version=""
   if command -v doubao >/dev/null 2>&1; then
-    pc_info "doubao binary: $(command -v doubao) ($(doubao --version 2>/dev/null || echo 'version unknown'))"
+    version="$(doubao --version 2>/dev/null | head -n1 | awk '{print $NF}' || true)"
+    pc_info "doubao binary: $(command -v doubao) (${version:-version unknown})"
+    # The CLI is part of the install: skills and the role file that name a binary nobody has are not
+    # "complete", and a version under the tested floor is a lifecycle this release does not support.
+    if [ -z "${version}" ]; then
+      pc_warn "doubao version could not be read; the ${floor} floor is not proven"
+      missing=1
+    elif [ "$(printf '%s\n%s\n' "${floor}" "${version}" | sort -V | head -n1)" != "${floor}" ]; then
+      pc_err "doubao ${version} is below the tested floor ${floor}"
+      missing=1
+    fi
   else
-    pc_warn "doubao is not on PATH; install it before running the watcher"
+    pc_err "doubao is not on PATH; the install cannot be complete without it"
+    missing=1
   fi
   if [ "${missing}" -ne 0 ]; then
     pc_err "Doubao install is incomplete"
@@ -64,7 +77,12 @@ if [ "${MODE}" = "check" ]; then
 fi
 
 pc_ensure_home
-: > "$(pc_manifest "${TARGET}")"
+# The manifest is built in a temporary and moved into place at the end. Truncating the live one up front means
+# a failed install leaves an empty manifest asserting that nothing is installed, over files that are.
+manifest="$(pc_manifest "${TARGET}")"
+manifest_tmp="$(mktemp "${PC_HOME}/manifest-${TARGET}.XXXXXX")"
+: > "${manifest_tmp}"
+pc_manifest() { printf '%s' "${manifest_tmp}"; }
 
 pc_info "Installing Doubao customizations"
 
@@ -77,7 +95,7 @@ done
 # The role file carries the standing orders *and* the skill index, because a headless run discloses no
 # skills at all: an unnamed skill simply does not exist to the worker. The index is generated from the
 # installed set, not typed, so it cannot drift.
-tmp_worker="${WORKER}.tmp"
+tmp_worker="$(mktemp "${WORKER}.XXXXXX")"
 {
   cat <<'EOF'
 # Project worker role — Doubao CLI
@@ -101,10 +119,14 @@ behaviour, and never assume a missing skill still applies.
 ---
 
 EOF
-  # Strip the OpenCode front matter: Doubao honours no front matter, and `mode: subagent` is meaningless here.
-  sed '1{/^---$/!q;};1,/^---$/d' "${PC_SRC_ROOT}/shared/agents/project-coordinator.md" | sed '/./,$!d'
+  # Strip the front matter only when the file really starts with one: `sed '1{/^---$/!q;}'` quits on any other
+  # first line, which silently produced a role file holding nothing but this preamble. CRLF is normalised.
+  awk 'NR==1 { sub(/\r$/, ""); if ($0 != "---") { print; next } skip = 1; next }
+       skip == 1 { sub(/\r$/, ""); if ($0 == "---") skip = 2; next }
+       { sub(/\r$/, ""); print }' "${PC_SRC_ROOT}/shared/agents/project-coordinator.md" | sed '/./,$!d'
 } > "${tmp_worker}"
 pc_copy "${TARGET}" "${tmp_worker}" "${WORKER}"
 rm -f "${tmp_worker}"
+mv -f "${manifest_tmp}" "${manifest}"
 
 pc_info "Doubao install complete. No command assets and nothing under ~/.config/doubao."

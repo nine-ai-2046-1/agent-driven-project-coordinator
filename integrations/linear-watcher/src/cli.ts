@@ -31,7 +31,11 @@ function parseOptions() { return parseArgs(process.argv.slice(2), defaults); }
  * repair path in P1, and nothing below writes to the registry or to a lock.
  */
 async function doctor(): Promise<void> {
-  const report = await runDoctor({ workspaceDir, host: hostname() });
+  // The real entry point passes the scope it was started with: without it the SCOPE_* checks can never fire
+  // for the one caller that actually dispatches (review round 1, should-fix).
+  let projectId = defaults.projectId;
+  try { projectId = parseOptions().projectId; } catch { /* doctor must still report with a bad argv */ }
+  const report = await runDoctor({ workspaceDir, host: hostname(), argvScope: { kind: 'project', projectId } });
   console.log(JSON.stringify(report, null, 2));
   if (report.migrationRecipe) console.error(report.migrationRecipe);
   if (!report.ok) process.exitCode = 1;

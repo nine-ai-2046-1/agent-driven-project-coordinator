@@ -1,4 +1,4 @@
-import { chmod, copyFile, stat } from 'node:fs/promises';
+import { chmod, copyFile, rename, stat, unlink } from 'node:fs/promises';
 import { atomicWriteJson, readJsonFile } from './process.js';
 
 /**
@@ -52,6 +52,8 @@ export interface RegistryRecordV2 {
   sessionId: string | null;
   /** Kept for 90 days so a retired conversation stays auditable (§2.1 rule 7). */
   previousSessionId: string | null;
+  /** When `previousSessionId` was retained; the retention clock runs from here, not from `updatedAt`. */
+  previousSessionAt?: string | null;
   title: string;
   state: SessionState;
   status: RegistryStatusV2;
@@ -90,13 +92,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function normaliseRecord(raw: Record<string, unknown>): RegistryRecordV2 {
   const defects = REQUIRED.filter((key) => typeof raw[key] !== 'string' || raw[key] === '');
   if (!raw['lastRun'] || typeof (raw['lastRun'] as Record<string, unknown>)?.['dispatchId'] !== 'string') defects.push('lastRun');
+  if (!Array.isArray(raw['issueIds']) || raw['issueIds'].length === 0) defects.push('issueIds');
   const state = raw['state'];
+  // An unknown harness is a record this adapter may not resume: another harness's id is another CLI's id.
+  if (typeof raw['harness'] === 'string' && raw['harness'] !== 'doubao') defects.push('harness');
   return {
     projectId: String(raw['projectId'] ?? ''),
     projectRef: String(raw['projectRef'] ?? ''),
     issueIds: Array.isArray(raw['issueIds']) ? raw['issueIds'].map(String) : [],
     sessionId: typeof raw['sessionId'] === 'string' ? raw['sessionId'] : null,
     previousSessionId: typeof raw['previousSessionId'] === 'string' ? raw['previousSessionId'] : null,
+    previousSessionAt: typeof raw['previousSessionAt'] === 'string' ? raw['previousSessionAt'] : null,
     title: String(raw['title'] ?? ''),
     // A defective record is never `active`: it may not authorise a resume on its own.
     state: defects.length > 0 ? 'unverified' : (state as SessionState),
@@ -132,6 +138,11 @@ export async function readRegistry(path: string): Promise<RegistryReadResult> {
     throw error;
   }
   if (!isRecord(raw)) return { ok: false, reason: 'not-a-record', detail: 'the registry is not a JSON object' };
+  // The v1 marker is written alongside v2 (the OpenCode watcher reads it), so it has to be checked too: a
+  // file claiming `version: 3` was written by something newer that may have changed the record meaning.
+  if (raw['version'] !== undefined && raw['version'] !== 1) {
+    return { ok: false, reason: 'schema-version', detail: `version ${String(raw['version'])} is not 1` };
+  }
   const marker = raw['schemaVersion'];
   if (marker !== REGISTRY_SCHEMA_VERSION) {
     return { ok: false, reason: 'schema-version', detail: `schemaVersion ${String(marker)} is not ${REGISTRY_SCHEMA_VERSION}` };
@@ -154,12 +165,27 @@ export async function readRegistry(path: string): Promise<RegistryReadResult> {
  * Write the registry atomically: a `.bak` of the live file first (so a bad write is recoverable by hand),
  * then `.tmp` + fsync + rename via `atomicWriteJson`, then `0600`. The backup is best-effort for the case
  * where the file does not exist yet — a first write has nothing to back up.
+ *
+ * The backup is itself written through a temporary and renamed, and it carries the same `0600` as the live
+ * file: a `.bak` that is half-copied, or world-readable, is a resume target with the wrong permissions.
  */
 export async function writeRegistry(path: string, registry: RegistryV2): Promise<void> {
   const existing = await stat(path).catch(() => null);
-  if (existing?.isFile()) await copyFile(path, `${path}.bak`).catch(() => undefined);
+  if (existing?.isFile()) {
+    const backup = `${path}.bak`;
+    const temporary = `${backup}.tmp.${String(process.pid)}`;
+    try {
+      await copyFile(path, temporary);
+      await chmod(temporary, 0o600);
+      await rename(temporary, backup);
+    } catch (error) {
+      await unlink(temporary).catch(() => undefined);
+      // A backup that cannot be taken does not authorise skipping the write, but it must be visible.
+      throw new Error(`REGISTRY_BACKUP_FAILED: ${(error as Error).message}`);
+    }
+  }
   await atomicWriteJson(path, registry);
-  await chmod(path, 0o600).catch(() => undefined);
+  await chmod(path, 0o600);
 }
 
 /** Pure: set the two-phase intent marker on one record. */
@@ -185,9 +211,22 @@ export function pendingOverdue(record: RegistryRecordV2, nowMs: number, dispatch
   return nowMs - started > dispatchTimeoutMs;
 }
 
-/** §2.1 rule 4: exact identifier match first, then any record of the same project. */
-export function recordForIdentifier(registry: RegistryV2, projectId: string, identifier: string): RegistryRecordV2 | null {
+/** §2.1 rule 4: exact identifier match first, and only a **NEW-ISSUE** dispatch may fall back to any record of
+ * the same project. A `control` event for an unknown card must not be handed the project's current session:
+ * that would resume one issue's conversation for another's command. */
+export function recordForIdentifier(registry: RegistryV2, projectId: string, identifier: string, kind: 'new-issue' | 'control' = 'new-issue'): RegistryRecordV2 | null {
   const exact = registry.agents.find((agent) => agent.issueIds.includes(identifier));
   if (exact) return exact;
+  if (kind === 'control') return null;
   return registry.agents.find((agent) => agent.projectId === projectId) ?? null;
+}
+
+/**
+ * §2.1 rule 4: a record reused for a new identifier gains that identifier, and its title follows. Without
+ * this, the next lookup for the new card matches nothing and falls back to "any record of the project",
+ * which resumes whichever conversation happened to be there.
+ */
+export function adoptIdentifier(record: RegistryRecordV2, identifier: string, title: string | null, updatedAt: string): RegistryRecordV2 {
+  if (record.issueIds.includes(identifier)) return record;
+  return { ...record, issueIds: [...record.issueIds, identifier], ...(title === null ? {} : { title }), updatedAt };
 }

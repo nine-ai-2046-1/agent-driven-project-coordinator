@@ -39,7 +39,9 @@ function reasonFor(name: HarnessName, version: string | null, sessionLifecycle: 
   if (name === 'doubao') {
     // `--version` prints "doubao 2.39.1"; the message already says Doubao, so only quote the number.
     const shown = version?.replace(/^\s*doubao\s+/i, '') ?? '';
-    if (sessionLifecycle) return `Doubao ${shown} meets the ${doubaoVersionFloor} floor: --resume echoes the session id, --list --all exposes sessions, and a dead id returns 712017001/712017004, so the coordinator session lifecycle is supported; setup installs skills and the worker role, never commands`;
+    // The floor buys the session lifecycle, not coordinator support: the adapter still refuses Doubao in
+    // this release, so the message says what was proven and what is installed, and nothing more.
+    if (sessionLifecycle) return `Doubao ${shown} meets the ${doubaoVersionFloor} floor: --resume echoes the session id, --list --all exposes sessions, and a dead id returns 712017001/712017004, so the session lifecycle facts this release relies on hold; setup installs skills and the worker role, never commands, and the coordinator adapter still declines Doubao until P2`;
     if (version === null) return `Doubao CLI found but its version could not be read; session lifecycle stays unsupported until ${doubaoVersionFloor} or newer is proven`;
     return `Doubao ${shown} is below the tested floor ${doubaoVersionFloor}; session lifecycle is not claimed, static assets only`;
   }

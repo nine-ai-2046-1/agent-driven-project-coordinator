@@ -49,7 +49,62 @@ test('staleness needs a silent heartbeat AND a gone process', () => {
   assert.equal(staleReason(token(young), silent, now, timings, probe(false), host), 'heartbeat-silent-and-process-gone');
   // A recycled pid is gone even though `kill(pid,0)` says otherwise.
   assert.equal(staleReason(token({ ...young, pidStartedAt: 'old-start' }), silent, now, timings, probe(true, 'new-start'), host), 'heartbeat-silent-and-process-gone');
-  assert.equal(staleReason(token({ host: 'another-machine' }), fresh, now, timings, probe(true), host), 'host-mismatch');
+  // A different hostname is a hint, not a verdict: a renamed machine must never displace a live owner.
+  assert.equal(staleReason(token({ ...young, host: 'another-machine' }), fresh, now, timings, probe(true), host), null);
+  assert.equal(staleReason(token({ ...young, host: 'another-machine' }), silent, now, timings, probe(true), host), 'host-mismatch-and-silent');
+});
+
+test('a lock file with no token is reclaimed only once it is old', async () => {
+  const locks = await dir();
+  try {
+    const file = lockPath(locks, 'workspace');
+    await writeFile(file, '', { mode: 0o600 });
+    // Young: the token may still be being written by a publisher that has not linked yet.
+    await assert.rejects(acquireLock(locks, 'workspace', null, { host, probe: probe(true), timings }), LockBusy);
+    const old = new Date(Date.now() - 60_000);
+    await utimes(file, old, old);
+    const handle = await acquireLock(locks, 'workspace', null, { host, probe: probe(true), timings });
+    assert.equal((await readFile(file, 'utf8')).length > 0, true);
+    assert.equal(await handle.release(), true);
+  } finally { await rm(locks, { recursive: true, force: true }); }
+});
+
+test('an old reclaim mutex is only removed when it still holds the id we judged', async () => {
+  const locks = await dir();
+  try {
+    const file = lockPath(locks, 'workspace');
+    await writeFile(file, JSON.stringify(token()), { mode: 0o600 });
+    const past = new Date(Date.now() - 60_000);
+    await utimes(file, past, past);
+    // A mutex owned by a live reclaimer: the corpse rule must not fire, and the acquire must lose cleanly.
+    const mutex = `${file}.reclaim`;
+    await writeFile(mutex, JSON.stringify({ lockId: 'live-reclaimer', pid: 1 }), { mode: 0o600 });
+    const fresh = new Date();
+    await utimes(mutex, fresh, fresh);
+    await assert.rejects(acquireLock(locks, 'workspace', null, { host, probe: probe(false), timings }), LockBusy);
+    // The live reclaimer's mutex is still there, untouched.
+    assert.equal(JSON.parse(await readFile(mutex, 'utf8')).lockId, 'live-reclaimer');
+  } finally { await rm(locks, { recursive: true, force: true }); }
+});
+
+test('a displaced owner learns it lost instead of beating on the successor', async () => {
+  const locks = await dir();
+  try {
+    const handle = await acquireLock(locks, 'workspace', null, { host, probe: probe(true), timings });
+    const file = handle.file;
+    await writeFile(file, JSON.stringify(token({ lockId: 'successor' })), { mode: 0o600 });
+    await handle.heartbeat();
+    assert.equal(handle.lost(), true);
+    assert.throws(() => handle.assertHeld());
+    await handle.release();
+  } finally { await rm(locks, { recursive: true, force: true }); }
+});
+
+test('lock names may not escape the lock directory or take the workspace name', () => {
+  assert.throws(() => lockPath('/tmp/locks', '../../etc/passwd'));
+  assert.throws(() => lockPath('/tmp/locks', 'NIN/1'));
+  assert.equal(lockPath('/tmp/locks', 'NIN-1'), '/tmp/locks/NIN-1.lock');
+  assert.equal(lockPath('/tmp/locks', 'workspace.lock'), '/tmp/locks/workspace.lock');
 });
 
 test('a hung owner that keeps beating is caught by the acquiredAt backstop', () => {

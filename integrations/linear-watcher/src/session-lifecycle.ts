@@ -39,20 +39,23 @@ export function sweepRecord(record: RegistryRecordV2, cardStatus: string, option
   let retired = false;
   let droppedPrevious = false;
 
-  if (next.state === 'active' && isClosedStatus(cardStatus)) {
+  // Closed means closed whatever the session state: an `unverified` or `orphaned` record on a Done card
+  // would otherwise keep its id alive forever, and a card that stays closed is exactly when the id is dead.
+  if (isClosedStatus(cardStatus) && next.state !== 'retired') {
     const closedAt = Date.parse(next.updatedAt);
     if (!Number.isNaN(closedAt) && options.nowMs - closedAt > grace) {
-      next = { ...next, state: 'retired', sessionId: null, previousSessionId: next.sessionId ?? next.previousSessionId, pending: null, updatedAt: now };
+      next = { ...next, state: 'retired', sessionId: null, previousSessionId: next.sessionId ?? next.previousSessionId, previousSessionAt: next.sessionId === null ? (next.previousSessionAt ?? null) : now, pending: null, updatedAt: now };
       retired = true;
     }
   }
 
   // Rule 7: the retained id is *deleted*, not rotated — a `.bak` copy of a retired id is still a resume
-  // target for anyone reading the file by hand.
+  // target for anyone reading the file by hand. The clock runs from when the id was retained, never from
+  // `updatedAt`, which every dispatch refreshes: that would renew the id indefinitely.
   if (next.previousSessionId !== null && !retired) {
-    const since = Date.parse(next.updatedAt);
+    const since = Date.parse(next.previousSessionAt ?? next.updatedAt);
     if (!Number.isNaN(since) && options.nowMs - since > retention) {
-      next = { ...next, previousSessionId: null, updatedAt: now };
+      next = { ...next, previousSessionId: null, previousSessionAt: null, updatedAt: now };
       droppedPrevious = true;
     }
   }
@@ -80,13 +83,17 @@ export type DispatchGuard =
  */
 export function guardDispatch(record: RegistryRecordV2 | null, host: string): DispatchGuard {
   if (record === null) return { allowed: true, mode: 'spawn' };
-  if (record.host !== '' && record.host !== host) return { allowed: false, reason: `HOST_MISMATCH: written on ${record.host}` };
+  // A blank host is not "any host": it is a record that cannot say where its id lives, which is a
+  // `doctor` question, not a licence to resume. Same for a hostname comparison that is not exact.
+  if (record.host === '') return { allowed: false, reason: 'HOST_UNKNOWN: the record does not say which machine holds this session; run `watcher doctor`' };
+  if (record.host !== host) return { allowed: false, reason: `HOST_MISMATCH: written on ${record.host}` };
   if (record.state === 'unverified') return { allowed: false, reason: 'UNVERIFIED: resolve the evidence first; this issue is skipped until then' };
   if (record.state === 'orphaned') {
     // A replacement may be spawned, but only with the old id kept for audit — never a resume into a gap.
     return record.sessionId === null ? { allowed: true, mode: 'spawn' } : { allowed: false, reason: 'ORPHANED: the recorded id is gone; clear it before resuming' };
   }
   if (record.state === 'retired') return { allowed: false, reason: 'RETIRED: reopen the card to start a new conversation' };
+  if (record.state !== 'active') return { allowed: false, reason: `UNKNOWN_STATE: ${String(record.state)} is not a state this watcher may dispatch from` };
   if (record.sessionId === null) return { allowed: true, mode: 'spawn' };
   return { allowed: true, mode: 'resume' };
 }
@@ -101,8 +108,9 @@ export interface UnverifiedEvidence {
   listing: ListingEvidence;
   /** §2.4.1's hint: the listing carries `cwd` only sometimes, so it can recover an id but never prove one. */
   baselineUpdatedAt: string | null;
-  cardCommentAfterPending: boolean;
-  gitActivityAfterPending: boolean;
+  /** `null` means "not observed by this caller", which is *not* the same as "no comment". */
+  cardCommentAfterPending: boolean | null;
+  gitActivityAfterPending: boolean | null;
 }
 
 export type UnverifiedExit =
@@ -115,6 +123,10 @@ export type UnverifiedExit =
  * §2.3.1: the only exit from `unverified`, as three cheap reads. Auto-resolution is limited to the rows
  * that make a *positive* statement about the conversation; anything the listing cannot support stays
  * unverified for a human or `adpc doctor`, and the default direction of every unknown is "do not dispatch".
+ *
+ * The retry row is the narrowest of the three and is the one review round 1 found too permissive: it needs
+ * the listing's `updated_at` **unchanged**, **no** comment on the card, and **no** git activity. A caller
+ * that did not look at comments or at the working tree passes `null`, and `null` is not `false`.
  */
 export function resolveUnverified(evidence: UnverifiedEvidence): UnverifiedExit {
   const { sessionId, listing } = evidence;
@@ -124,7 +136,7 @@ export function resolveUnverified(evidence: UnverifiedEvidence): UnverifiedExit 
     // A first dispatch has no id to look for, so rows 1 and 2 collapse into "did anything happen at all?".
     // If it did, the id has to be recovered from the listing before the record may go active; if it did
     // not, there is nothing to resume and a retry is a human decision, not a second guess.
-    if (evidence.cardCommentAfterPending || evidence.gitActivityAfterPending) {
+    if (evidence.cardCommentAfterPending === true || evidence.gitActivityAfterPending === true) {
       return { outcome: 'unverified', retry: false, reason: 'the run left traces but reported no id; recover it from the listing by cwd and time before going active' };
     }
     return { outcome: 'unverified', retry: false, reason: 'the first dispatch never reported an id; nothing to resume, and a silent first dispatch is a human decision' };
@@ -135,10 +147,21 @@ export function resolveUnverified(evidence: UnverifiedEvidence): UnverifiedExit 
 
   const baseline = evidence.baselineUpdatedAt === null ? null : Date.parse(evidence.baselineUpdatedAt);
   const updated = entry.updatedAt === null ? null : Date.parse(entry.updatedAt);
-  if (baseline !== null && updated !== null && Number.isNaN(baseline) === false && updated > baseline) {
+  if (baseline === null || Number.isNaN(baseline)) {
+    // No baseline means no comparison: "it looks idle" without a reference point is a guess.
+    return { outcome: 'unverified', retry: false, reason: 'no context baseline was recorded for this session, so "unchanged" cannot be established' };
+  }
+  if (updated === null || Number.isNaN(updated)) {
+    return { outcome: 'unverified', retry: false, reason: 'the listing carries no readable updated_at for this session' };
+  }
+  if (updated > baseline) {
     return { outcome: 'active', via: 'updated-at-moved', retry: false, comment: 'CHECK-PROGRESS', sessionId };
   }
-  return { outcome: 'active', via: 'never-started', retry: true, sessionId };
+  // Unchanged, and only unchanged: all three conditions must be positively established before a retry.
+  if (evidence.cardCommentAfterPending === false && evidence.gitActivityAfterPending === false) {
+    return { outcome: 'active', via: 'never-started', retry: true, sessionId };
+  }
+  return { outcome: 'unverified', retry: false, reason: 'updated_at is unchanged but comment/git evidence was not established, so "never started" is not proven' };
 }
 
 /** The state a verdict writes, so the adapter never invents one inline. */

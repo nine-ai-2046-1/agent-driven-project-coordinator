@@ -28,6 +28,20 @@ export async function checked(command: string, args: string[], cwd: string, labe
 
 export interface TimedResult extends CommandResult { timedOut: boolean }
 
+/** Keeps at most `OUTPUT_LIMIT_BYTES` of captured output, dropping from the front: callers read the tail. */
+const OUTPUT_LIMIT_BYTES = 1_000_000;
+
+function trim(frames: Buffer[]): void {
+  let total = 0;
+  for (const frame of frames) total += frame.length;
+  while (total > OUTPUT_LIMIT_BYTES && frames.length > 1) {
+    total -= frames.shift()!.length;
+  }
+  if (frames.length === 1 && total > OUTPUT_LIMIT_BYTES) {
+    frames[0] = frames[0]!.subarray(total - OUTPUT_LIMIT_BYTES);
+  }
+}
+
 /**
  * Run a child with a hard wall-clock ceiling. Returns instead of throwing when the ceiling is hit.
  *
@@ -85,8 +99,10 @@ async function runTimed(options: { command: string; args: string[]; cwd: string;
         timers.push(setTimeout(() => resolveOnce(null), settleMs));
       }, graceMs));
     }, timeoutMs));
-    child.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk));
-    child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
+    // Bounded capture: a chatty child must not be able to grow the watcher's RSS for the whole timeout, and
+    // the tail is all any caller of this module reads (a verdict envelope, a diagnostic).
+    child.stdout?.on('data', (chunk: Buffer) => { stdout.push(chunk); trim(stdout); });
+    child.stderr?.on('data', (chunk: Buffer) => { stderr.push(chunk); trim(stderr); });
     child.once('error', (error) => { if (settled) return; settled = true; for (const item of timers) clearTimeout(item); reject(error); });
     child.once('close', (code) => resolveOnce(code));
     if (input !== undefined && child.stdin) {

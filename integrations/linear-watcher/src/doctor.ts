@@ -65,7 +65,10 @@ function parseVersion(value: string): number[] | null {
 function below(actual: string, floor: string): boolean {
   const a = parseVersion(actual);
   const b = parseVersion(floor);
-  if (a === null || b === null) return false;
+  // An unparseable version is not "assume new enough": the floor exists because older builds were tested to
+  // fail, so a version this code cannot read is reported rather than trusted.
+  if (a === null) return true;
+  if (b === null) return false;
   for (let index = 0; index < 3; index++) {
     if (a[index]! !== b[index]!) return a[index]! < b[index]!;
   }
@@ -75,10 +78,12 @@ function below(actual: string, floor: string): boolean {
 async function readLockToken(path: string): Promise<{ token: LockToken; mtimeMs: number } | null> {
   try {
     const raw = await readFile(path, 'utf8');
-    const parsed = JSON.parse(raw) as LockToken;
-    if (typeof parsed?.lockId !== 'string') return null;
+    const parsed = JSON.parse(raw) as Partial<LockToken>;
+    // Validate the same four fields the lock module needs: a token missing `pid` or `host` would make the
+    // staleness check throw halfway through the report instead of producing a finding.
+    if (typeof parsed?.lockId !== 'string' || typeof parsed.pid !== 'number' || typeof parsed.host !== 'string' || typeof parsed.acquiredAt !== 'string') return null;
     const info = await stat(path);
-    return { token: parsed, mtimeMs: info.mtimeMs };
+    return { token: parsed as LockToken, mtimeMs: info.mtimeMs };
   } catch {
     return null;
   }
@@ -94,6 +99,13 @@ async function lockFiles(workspaceDir: string): Promise<string[]> {
     }
   }
   return files;
+}
+
+/** The scope the registry believes: every record with a session speaks for its own project. */
+function deriveRecordedScope(agents: { projectId: string; sessionId: string | null }[]): ScopeRecord | undefined {
+  const projects = [...new Set(agents.filter((agent) => agent.sessionId !== null).map((agent) => agent.projectId))];
+  if (projects.length === 0) return undefined;
+  return { kind: 'project', projectId: projects.join(',') };
 }
 
 export async function runDoctor(inputs: DoctorInputs): Promise<DoctorReport> {
@@ -174,8 +186,12 @@ export async function runDoctor(inputs: DoctorInputs): Promise<DoctorReport> {
 
   // Scope: a widening without `--all-projects` is the one mechanical protection against an unrelated card
   // being dispatched, so it has to be visible here and not only in the start path (§2.2).
-  if (inputs.recordedScope && inputs.argvScope) {
-    const recorded = inputs.recordedScope;
+  //
+  // `recordedScope` is derived from the records when the caller did not pass it: the scope the *registry*
+  // believes is what the next dispatch will act on, and that is the thing argv has to agree with.
+  const recordedScope = inputs.recordedScope ?? deriveRecordedScope(agents);
+  if (recordedScope && inputs.argvScope) {
+    const recorded = recordedScope;
     const argv = inputs.argvScope;
     if (recorded.kind === 'project' && argv.kind === 'all' && argv.explicit !== true) {
       findings.push({ code: 'SCOPE_EXPANDED', severity: 'error', subject: 'scope', detail: 'the record says one project, argv says all and did not pass --all-projects' });
