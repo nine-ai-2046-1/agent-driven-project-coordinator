@@ -17,6 +17,8 @@ assumptions the CLI does not satisfy.
 
 - Add `doubao` as a fourth harness in the existing adapter layer (`HarnessName`, capability
   map, probe, setup assets, coordinator adapter, dispatch).
+- Make `--project-id` optional: with an id the watcher serves that project only; without one it serves
+  every issue assigned to its Linear account, grouped by each issue's own project, still one dispatch per tick.
 - Replace "directory proves session ownership" with an **issue-keyed mapping table** in
   `agent-registry.json`: one session per issue, one workspace per Linear project, no per-issue
   folders. The dispatcher records the `session_id` that `--output-format json` returns and resumes

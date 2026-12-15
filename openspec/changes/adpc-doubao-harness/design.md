@@ -16,6 +16,7 @@ commands and outcomes are in [Appendix A](#appendix-a--probe-log).
 | D6 | Concurrent dispatch to one session | **Forbidden** by a per-session lock; busy means "defer to the next tick" | A second `--resume` **preempts** the run in flight and the first exits 1 *(probe 6)* |
 | D7 | Agent definition / slash commands | Not installed; worker role ships as `~/.project-coordinator/WORKER.md` | No custom-agent or command directory exists in the CLI; `COORDINATOR.md` already states plain text equals its slash command |
 | D8 | ACP (`doubao acp serve`) | **Not adopted** — a dispatch is one synchronous call and needs no control plane | A terminal session and an app conversation are the same conversation, so a human can already watch and read it; the preemption problem ACP would solve (`session_busy`) is handled by the session lock (D6). Probes 12–15 are kept as deferred evidence only |
+| D9 | Which projects does a watcher serve? | `--project-id` becomes optional: present → that project only; absent → **every issue assigned to the viewer, across projects** | Owner request; the poll is already one read per tick, so dropping the filter costs nothing and grouping by the issue's own project id keeps dispatch routing unchanged |
 
 ## 2. Session identity: an issue-keyed mapping table
 
@@ -75,6 +76,36 @@ Rules:
    `status: "orphaned"` and only a later dispatch may spawn a replacement, stating so on the card.
 5. The registry is git-ignored runtime state, written atomically; it is the only place the mapping
    exists, so a lost registry means new sessions, never silent re-use of a wrong chat.
+
+### 2.1 Scope: one project, or every assigned issue
+
+`--project-id` is a **filter, not a requirement**:
+
+| Invocation | Scope |
+|---|---|
+| `adpc watcher start --project-id P-NIN-22` | only that project's issues |
+| `adpc watcher start` (no project id) | **every** issue assigned to the watcher's Linear account, in any project |
+
+Mechanics that keep the existing model intact:
+
+1. **Discovery**: the same poll read, minus the `--project` flag. Each returned issue already carries its
+   own project, so the poll partitions the result by `issue.projectId` after the status policy is applied.
+   No new API call, no new shape.
+2. **Queue keying**: `pendingNewIssues` / `backlogDispatched` / `lastSeenStatus` stay keyed by the real
+   project id derived from the issue, so switching a watcher from one project to all-projects does not
+   invalidate its state file — the keys simply gain siblings.
+3. **Dispatch**: the message is still `NEW-ISSUE <projectId>` with the *derived* id, so the worker brief,
+   the workspace lookup and the registry routing are unchanged. One dispatch per tick across the whole
+   scope, which preserves the single-claim model (NIN-389).
+4. **Monitor exclusion**: the monitor project is never dispatchable, in either mode. Today the guard is
+   `monitor.projectId === options.projectId`; with no project id it becomes "the issue's project must not
+   be the monitor project", which is strictly safer.
+5. **Manifest**: the watcher records its scope (`{"kind":"project","projectId":…}` or `{"kind":"all"}`) so
+   `status --json` answers "what is this watcher watching" without reading argv (see task 3.6).
+
+Consequence to accept: in all-projects mode, an unrelated card assigned to the watcher account *will* be
+picked up. That is the requested behaviour, and the escape hatches are the ones ADPC already has — leave a
+card in `Todo`, do not assign it, or scope the watcher back to one project.
 
 ## 3. Dispatch contract
 
@@ -196,6 +227,7 @@ confidentiality but **data loss and false success**, which are the rows the lock
 | CLI has no cwd for sessions | medium | probe 4 | mapping table (D2) — identity is asserted by the dispatcher, not read from the CLI |
 | Version drift (internal package, auto-update) | medium | CLI ships as an unsigned internal bundle | probe records `doubao --version` into the registry entry's `cliVersion`; minimum floor check |
 | One account, many concurrent processes | medium | CLI notes say to exit other processes on the same account; 2–3 concurrent runs succeeded *(probe 5)* | keep per-session serialisation; do not assume a server-side concurrency guarantee |
+| All-projects mode picks up unrelated cards | medium | D9 (requested) | accepted: leave the card in `Todo`, do not assign it, or scope the watcher back to one project; one dispatch per tick keeps the blast radius at a single run |
 | Evidence weaker via `--export` | low | export returns `[{query,response}]` only | use `--output-format json` per run |
 
 ## 8. Out of scope (deliberately)
@@ -212,13 +244,15 @@ confidentiality but **data loss and false success**, which are the rows the lock
 - Cross-device `AGENT-LIST` fed by `--list --json` (eventually consistent, so best-effort only).
 - Doubao's native sub-agent threads as an in-session worker model (server-side, not exposed through a stable contract).
 - Human-in-the-loop via the Doubao app: the protocol's no-human rule still applies even though a human *can* now type into a worker's chat.
+- A per-project exclusion list for all-projects mode: if it is ever needed, exclude by *not assigning*
+  or by running a project-scoped watcher, not by growing a second filter surface.
 - `-p -` stdin briefs (removes the argv exposure) — cheap, but it changes the shared dispatch signature, so it waits for the `Dispatcher` refactor in P2.
 
 ## 9. Phases
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| P1 | harness registration, probe, static assets, CLI dispatcher, registry mapping + session lock, docs, tests | `npm --prefix packages/adpc run check` + watcher tests green; a real Linear card driven end to end by `doubao` |
+| P1 | harness registration, probe, static assets, CLI dispatcher, registry mapping + session lock, optional `--project-id` scope, docs, tests | `npm --prefix packages/adpc run check` + watcher tests green; a real Linear card driven end to end by `doubao` |
 | P2 | `Dispatcher` interface extraction so the watcher stops naming `opencode` in errors, plus per-session queue reporting | adversarial test: two dispatches on one session never preempt |
 | P3 | `stream-json` liveness, per-card permission/model profile, cross-device inventory, stdin briefs | evidence-backed, one PR each |
 
