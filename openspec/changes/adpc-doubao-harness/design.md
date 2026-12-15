@@ -163,12 +163,21 @@ dispatcher protocol" — but it is a repo file, so setup must never write it sil
 
 ## 7. Risks
 
+**Deployment model (read this before the table):** this harness is built for **one authorised
+operator** — the person who owns the Doubao account and the ADPC project — plus people already
+authorised on both. It is not a public or multi-tenant distribution, and no third party gets a
+Doubao login through it. That does not delete the findings below; it fixes their price. The two
+security rows marked **accepted** are consequences of a trusted single-tenant deployment and are
+listed so nobody later reads `always_allow` as an accident. What still costs real money is not
+confidentiality but **data loss and false success**, which are the rows the lock and the
+`is_error` rule exist for.
+
 | Risk | Severity | Evidence | Mitigation |
 |---|---|---|---|
 | Preemption destroys an in-flight run | high | probe 6 | folder lock; busy → defer (D6) |
-| Unattended default silently denies escalations | high | probe 9 (`permission_denials`, no user prompt) | fixed `always_allow`; denials surfaced on the card |
-| `always_allow` also removes the sandbox | high | probe 10 (write outside workspace succeeds) | documented in `SECURITY.md`; workers confined to `projects/<id>/` by instruction *and* by review |
-| Transcripts live in Doubao cloud, visible in the app | high | probes 1–2 (session id == app conversation id) | confidentiality note; no secrets in briefs; per-project opt-in |
+| Unattended default silently denies escalations | high | probe 9 (`permission_denials`, no user prompt) | fixed `always_allow`; denials still surfaced on the card, because a denied run is a run that may fake progress |
+| `always_allow` also removes the sandbox | high — **accepted** | probe 10 (write outside workspace succeeds) | accepted under the deployment model; still documented in `SECURITY.md`, and workers stay confined to `projects/<id>/` by instruction and by review |
+| Transcripts live in Doubao cloud, visible in the app | high — **accepted** | probes 1–2 (session id == app conversation id) | accepted under the deployment model (same account the operator already uses); keep secrets out of briefs as hygiene, not as a guarantee |
 | No custom agent type | medium | no agent directory in the CLI bundle | `WORKER.md` + prompt; acceptance depends on the model following instructions |
 | CLI has no cwd for sessions | medium | probe 4 | record file (D2) — identity is asserted by the dispatcher, not read from the CLI |
 | Version drift (internal package, auto-update) | medium | CLI ships as an unsigned internal bundle | probe records `doubao --version` into `session.json.cliVersion`; minimum floor check |

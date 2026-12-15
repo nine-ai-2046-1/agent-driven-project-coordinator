@@ -54,5 +54,6 @@ None. This change extends two existing capability specs.
 - Behaviour: OpenCode, Copilot and Cursor paths are unchanged; no existing session record,
   manifest or state file changes shape.
 - Security posture: unattended Doubao workers run with approvals disabled **and** with the CLI
-  sandbox effectively open. This is an accepted, documented consequence of the permission
-  profile, not a hidden default.
+  sandbox effectively open. Accepted under an explicit deployment model — one authorised operator
+  and people already authorised on the same Doubao account and ADPC project, never a public or
+  multi-tenant distribution — and documented, not a hidden default.
