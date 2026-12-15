@@ -86,6 +86,11 @@ Rules:
 | `adpc watcher start --project-id P-NIN-22` | only that project's issues |
 | `adpc watcher start` (no project id) | **every** issue assigned to the watcher's Linear account, in any project |
 
+**What `0.1.7` actually does today (finding):** `--project-id` is not required at all — `options.ts`
+seeds `projectId: 'P-NIN-22'`, and `linear.ts` always passes `--project <id>`. So omitting the flag
+today does not widen anything; it silently watches the coordinator project, and nothing on disk says
+so. This change removes that default: absent means *all assigned issues*, and the scope is recorded.
+
 Mechanics that keep the existing model intact:
 
 1. **Discovery**: the same poll read, minus the `--project` flag. Each returned issue already carries its
@@ -227,6 +232,7 @@ confidentiality but **data loss and false success**, which are the rows the lock
 | CLI has no cwd for sessions | medium | probe 4 | mapping table (D2) — identity is asserted by the dispatcher, not read from the CLI |
 | Version drift (internal package, auto-update) | medium | CLI ships as an unsigned internal bundle | probe records `doubao --version` into the registry entry's `cliVersion`; minimum floor check |
 | One account, many concurrent processes | medium | CLI notes say to exit other processes on the same account; 2–3 concurrent runs succeeded *(probe 5)* | keep per-session serialisation; do not assume a server-side concurrency guarantee |
+| Silent `P-NIN-22` default hides a misconfigured watcher | medium | `options.ts:31/43`, `linear.ts:126` | removed by D9: no default, scope recorded in the manifest and shown by `status --json` |
 | All-projects mode picks up unrelated cards | medium | D9 (requested) | accepted: leave the card in `Todo`, do not assign it, or scope the watcher back to one project; one dispatch per tick keeps the blast radius at a single run |
 | Evidence weaker via `--export` | low | export returns `[{query,response}]` only | use `--output-format json` per run |
 

@@ -26,13 +26,14 @@ Status: design only. No runtime file changes in this change folder yet.
 
 ## 3. Watcher scope — optional project id
 
-- [ ] 3.1 Make `--project-id` optional in `options.ts`/`cli.ts`/`watcher-lifecycle.ts`; verify `watcher start`, `restart`, `status` and `stop` all work with and without it.
+- [ ] 3.1 Make `--project-id` optional in `options.ts`/`cli.ts`/`watcher-lifecycle.ts` **and delete the silent `P-NIN-22` default**; verify `watcher start`, `restart`, `status` and `stop` all work with and without it, and that omitting it no longer watches the coordinator project.
 - [ ] 3.2 Drop the `--project` filter from the poll read in all-projects mode and partition the result by each issue's own project id; verify one Linear read per tick and unchanged partition behaviour for a project-scoped watcher.
 - [ ] 3.3 Keep the state file keys as real project ids and verify a scope switch neither replays the Backlog nor loses `backlogDispatched`/`lastSeenStatus`.
 - [ ] 3.4 Enforce one dispatch per tick across the whole scope; verify two queued projects produce one dispatch per tick.
-- [ ] 3.5 Extend the monitor exclusion from "project id equality" to "the issue's project is not the monitor project"; verify a monitor card is invisible in all-projects mode.
-- [ ] 3.6 Record `scope` in the watcher manifest (`{"kind":"project","projectId":…}` or `{"kind":"all"}`) and surface it in `watcher status --json`; verify a restart re-derives the project id without retyping `--project-id`.
-- [ ] 3.7 Document the consequence: in all-projects mode any card assigned to the watcher account is in scope.
+- [ ] 3.5 Keep the control-plane guard meaningful: `pc-start-coordinator`/`pc-stop-coordinator` either still require a project id or compare by workspace, so the monitor project can still be refused. Verify both a monitor-scoped workspace and an all-projects watcher are refused/limited correctly.
+- [ ] 3.6 Extend the monitor exclusion from "project id equality" to "the issue's project is not the monitor project"; verify a monitor card is invisible in all-projects mode.
+- [ ] 3.7 Record `scope` in the watcher manifest (`{"kind":"project","projectId":…}` or `{"kind":"all"}`) and surface it in `watcher status --json`; verify a restart re-derives the project id without retyping `--project-id`.
+- [ ] 3.8 Document the consequence: in all-projects mode any card assigned to the watcher account is in scope.
 
 ## 4. P2 — Dispatcher interface and watcher neutrality
 
