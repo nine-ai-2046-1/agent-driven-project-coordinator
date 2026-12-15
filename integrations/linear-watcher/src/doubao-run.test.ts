@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { SessionMissingError, type Dispatch } from './dispatch.js';
+import { DoubaoListingDeferred, type DoubaoDispatchOutcome } from './doubao-dispatch.js';
+import { runDoubaoCard, type DoubaoRunRequest } from './doubao-run.js';
+import { acquireLock, releaseAll } from './locks.js';
+import { readRegistry, writeRegistry, type RegistryV2 } from './registry-store.js';
+
+const host = 'test-host';
+const dispatch: Dispatch = { projectId: 'P-NIN-22', message: 'NEW-ISSUE NIN-123', kind: 'new-issue', issueId: 'NIN-123' };
+
+async function workspace(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-run-'));
+  await mkdir(join(root, 'locks'), { recursive: true });
+  return root;
+}
+
+const ok = (sessionId: string, verdict: DoubaoDispatchOutcome['verdict'] = 'success'): DoubaoDispatchOutcome => ({
+  mode: 'spawn', command: ['doubao'], executed: true, verdict, requestedSessionId: null,
+  result: { verdict: verdict === 'dry-run' ? 'unverified' : verdict, sessionId, content: 'done', codes: [], denials: [], stdoutTail: '' }
+});
+
+function request(over: Partial<DoubaoRunRequest> & { run: DoubaoRunRequest['run'] }): DoubaoRunRequest {
+  return {
+    workspaceDir: '',
+    projectWorkspace: '/tmp/repo',
+    projectId: 'P-NIN-22',
+    dispatch,
+    identifier: 'NIN-123',
+    host,
+    ...over
+  } as DoubaoRunRequest;
+}
+
+test('a first dispatch spawns, records the id and clears pending', async () => {
+  const dir = await workspace();
+  try {
+    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    assert.equal(result.outcome, 'dispatched');
+    assert.equal(result.outcome === 'dispatched' && result.mode, 'spawn');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.equal(read.ok, true);
+    const record = read.ok ? read.registry.agents[0] : undefined;
+    assert.equal(record?.sessionId, '38459709161696514');
+    assert.equal(record?.pending, null);
+    assert.equal(record?.state, 'active');
+    assert.equal(record?.host, host);
+    assert.equal(record?.lastRun?.verdict, 'success');
+    assert.equal(record?.lastRun?.contextTrust, 'clean');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a second dispatch resumes the recorded conversation', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    let seen: string | undefined;
+    const second = await runDoubaoCard(request({ workspaceDir: dir, run: async (options) => { seen = options.sessionId; return { ...ok('38459709161696514'), mode: 'resume', requestedSessionId: '38459709161696514' }; } }));
+    assert.equal(seen, '38459709161696514', 'the resume id comes from the record, not from the caller');
+    assert.equal(second.outcome === 'dispatched' && second.mode, 'resume');
+    assert.equal(second.outcome === 'dispatched' && second.attempt, 2, 'the attempt counter belongs to the record');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a busy workspace defers the second issue instead of dropping it', async () => {
+  const dir = await workspace();
+  try {
+    const held = await acquireLock(dir, 'workspace', null, { host });
+    let called = false;
+    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => { called = true; return ok('1'); } }));
+    assert.equal(result.outcome, 'deferred');
+    assert.match(result.outcome === 'deferred' ? result.reason : '', /workspace busy/);
+    assert.equal(called, false, 'no CLI call may happen while the workspace is busy');
+    await releaseAll([held]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a record written on another host is refused, not adopted', async () => {
+  const dir = await workspace();
+  try {
+    const registry: RegistryV2 = {
+      version: 1, schemaVersion: 2, workspace: dir, agents: [{
+        projectId: 'P-NIN-22', projectRef: '', issueIds: ['NIN-123'], sessionId: '38459709161696514', previousSessionId: null,
+        title: 't', state: 'active', status: 'idle', harness: 'doubao', cliVersion: '2.39.1', host: 'another-mac',
+        workspace: dir, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
+        lastRun: { dispatchId: 'd', attempt: 1, briefHash: 'h', startedAt: '', endedAt: '', exitCode: 0, isError: false, subtype: 'success', denials: 0, verdict: 'success', contextTrust: 'clean', errorCode: null },
+        contextBaselineAt: null, pending: null
+      }]
+    };
+    await writeRegistry(join(dir, 'agent-registry.json'), registry);
+    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => { throw new Error('must not run'); } }));
+    assert.equal(result.outcome, 'refused');
+    assert.match(result.outcome === 'refused' ? result.reason : '', /HOST_MISMATCH/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('an overdue spawn with no id is refused instead of retried', async () => {
+  const dir = await workspace();
+  try {
+    const old = new Date(Date.now() - 3_600_000).toISOString();
+    const registry: RegistryV2 = {
+      version: 1, schemaVersion: 2, workspace: dir, agents: [{
+        projectId: 'P-NIN-22', projectRef: '', issueIds: ['NIN-123'], sessionId: null, previousSessionId: null,
+        title: 't', state: 'unverified', status: 'idle', harness: 'doubao', cliVersion: '2.39.1', host,
+        workspace: dir, createdAt: old, updatedAt: old,
+        lastRun: { dispatchId: 'd', attempt: 1, briefHash: 'h', startedAt: old, endedAt: '', exitCode: null, isError: null, subtype: null, denials: 0, verdict: 'unverified', contextTrust: 'unknown', errorCode: null },
+        contextBaselineAt: null,
+        pending: { phase: 'intent', kind: 'spawn', dispatchId: 'd-2', attempt: 2, briefHash: 'h', startedAt: old, host, pid: 1, sessionId: null }
+      }]
+    };
+    await writeRegistry(join(dir, 'agent-registry.json'), registry);
+    let called = false;
+    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => { called = true; return ok('1'); } }));
+    assert.equal(result.outcome, 'refused');
+    assert.match(result.outcome === 'refused' ? result.reason : '', /PENDING_OVERDUE/);
+    assert.equal(called, false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a missing session orphans the record and keeps the old id for audit', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => { throw new SessionMissingError('38459709161696514', 'gone'); } }));
+    assert.equal(result.outcome, 'refused');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    const record = read.ok ? read.registry.agents[0] : undefined;
+    assert.equal(record?.state, 'orphaned');
+    assert.equal(record?.sessionId, null);
+    assert.equal(record?.previousSessionId, '38459709161696514');
+    assert.equal(record?.pending, null);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('an unreadable listing defers the tick and leaves the record untouched', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => { throw new DoubaoListingDeferred('next_cursor present'); } }));
+    assert.equal(result.outcome, 'deferred');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.equal(read.ok ? read.registry.agents[0]?.state : 'x', 'active', 'a deferred tick makes no claim about the session');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a dry run reports the decision and writes nothing', async () => {
+  const dir = await workspace();
+  try {
+    const result = await runDoubaoCard(request({ workspaceDir: dir, dryRun: true, run: async () => ({ ...ok('0'), executed: false, verdict: 'dry-run', result: null }) }));
+    assert.equal(result.outcome, 'dry-run');
+    assert.equal(result.outcome === 'dry-run' && result.mode, 'spawn');
+    const decision = result.outcome === 'dry-run' ? result.decision.join('\n') : '';
+    assert.match(decision, /lock: would take locks\/workspace\.lock/);
+    await assert.rejects(readFile(join(dir, 'agent-registry.json'), 'utf8'), /ENOENT/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a v1 registry is refused with the schema reason', async () => {
+  const dir = await workspace();
+  try {
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(join(dir, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: dir, agents: [] }));
+    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('1') }));
+    assert.equal(result.outcome, 'refused');
+    assert.match(result.outcome === 'refused' ? result.reason : '', /REGISTRY_SCHEMA-VERSION|REGISTRY_SCHEMA/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
