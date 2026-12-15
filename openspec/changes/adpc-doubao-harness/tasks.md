@@ -1,0 +1,38 @@
+# Tasks
+
+Status: design only. No runtime file changes in this change folder yet.
+
+## 1. Design baseline
+
+- [x] 1.1 Record the four decisions that differ from the OpenCode adapter (session identity, preemption, permission profile, asset destinations) in `design.md`.
+- [x] 1.2 Capture the probe log (17 executions against `doubao 2.39.1`) with the exact outcomes used by each decision.
+- [x] 1.3 Define the `session.json` / `dispatch.lock` schema, the dispatch success criterion, and the fail-closed errors (`SESSION_CONFUSED`, `SESSION_MISSING`, `SESSION_ORPHANED`).
+- [ ] 1.4 `openspec validate adpc-doubao-harness --strict` passes and every requirement has at least one scenario.
+
+## 2. P1 — harness registration and CLI dispatch
+
+- [ ] 2.1 Add `doubao` to `HarnessName`, the `--harness`/`--target` validators, and the setup name list; verify an unknown value still fails with the same error text.
+- [ ] 2.2 Extend `setup-probe.ts`: binary `doubao`, version floor, `sessionLifecycle: true` only when the version floor is met, reason string citing the probe evidence.
+- [ ] 2.3 Extend `setup-assets.ts`: skills → `~/.agents/skills/<name>/SKILL.md`, worker role → `~/.project-coordinator/WORKER.md`, no command assets; verify the manifest records exactly those paths and nothing under `~/.config/doubao`.
+- [ ] 2.4 Implement `session.json` read/write with `harness`+`folder` drift checks and atomic writes; verify corrupt, symlinked, foreign-harness and foreign-folder records all fail closed.
+- [ ] 2.5 Implement `dispatch.lock` (acquire/release/stale detection on dead pid and expired deadline); verify a live lock defers and a stale lock is reclaimed.
+- [ ] 2.6 Implement the Doubao dispatcher: first spawn captures `session_id`, later dispatches resume it; success requires `exit 0 && is_error === false`; `permission_denials` is surfaced, not swallowed.
+- [ ] 2.7 Add `integrations/doubao/install.sh` mirroring the OpenCode installer against the Doubao destinations.
+- [ ] 2.8 Update docs: `docs/SETUP.md` support matrix, `README.md` quick start, `shared/docs/{setup,developer,known-gaps}.md`, and a `docs/SECURITY.md` section covering cloud-stored transcripts and the always-allow profile.
+- [ ] 2.9 Tests: `coordinator-adapter.test.ts`, `setup-probe.test.ts`, `dispatch.test.ts`, `test-setup.sh`, `test-adapter.sh`, plus one fake `doubao` fixture that scripts the JSON envelope for spawn / resume / preemption / denial.
+- [ ] 2.10 End-to-end gate: one real Linear card implemented end to end by a Doubao worker, driven by the watcher, with the delivery comment carrying `tool_calls` evidence.
+- [ ] 2.11 Version bump (`node packages/adpc/scripts/bump-version.mjs minor`) once runtime code lands; the design-only PR carries the `skip-version-bump` label instead.
+
+## 3. P2 — Dispatcher interface and ACP
+
+- [ ] 3.1 Extract `Dispatcher` (discover / spawn / resume / busy / cancel) so `opencode` and `doubao` implementations are interchangeable and the `DISPATCH_TIMEOUT: opencode dispatch` regex in `watcher.ts` becomes harness-neutral.
+- [ ] 3.2 Add the ACP client (`session/new|load|list|prompt|cancel`, `session/update` stream) with the sidecar lifecycle and a hard timeout.
+- [ ] 3.3 Map `session_busy` to "defer", `stopReason` to the run verdict, and `available_commands`/`modes` to capability reporting; never depend on `_ext/*` for correctness.
+- [ ] 3.4 Adversarial verification: two dispatches on one folder must never preempt a live run on either surface (CLI lock, ACP busy).
+
+## 4. P3 — Doubao-specific value
+
+- [ ] 4.1 Replace the TTL-based staleness guess with `--output-format stream-json` liveness for Doubao folders.
+- [ ] 4.2 Per-card permission/model profile (`plan` mode for read-only cards, `--effort` for heavy cards), with Auto remaining the default.
+- [ ] 4.3 Cross-device `AGENT-LIST` fed by `--list --json` / ACP `session/list`, marked best-effort because listings are eventually consistent.
+- [ ] 4.4 `-p -` stdin briefs so dispatch text never appears in `ps` or shell history.
