@@ -134,8 +134,10 @@ async function setupHarness(harness: HarnessName, options: { paths: AdpcPaths; h
 }
 
 async function assertDestination(path: string, home: string, state: string): Promise<void> {
-  const globalProtocol = join(home, '.project-coordinator', 'COORDINATOR.md');
-  if (!isWithin(home, path) || (isWithin(join(home, '.project-coordinator'), path) && path !== globalProtocol)) throw new Error(`refusing setup destination outside harness roots: ${path}`);
+  // `~/.project-coordinator` is ADPC's own directory, so exactly two files there may be written: the
+  // protocol every harness reads, and the worker role a headless harness has to be handed by name.
+  const globalFiles = [join(home, '.project-coordinator', 'COORDINATOR.md'), join(home, '.project-coordinator', 'WORKER.md')];
+  if (!isWithin(home, path) || (isWithin(join(home, '.project-coordinator'), path) && !globalFiles.includes(path))) throw new Error(`refusing setup destination outside harness roots: ${path}`);
   assertSafeParent(path, [home]);
   assertOwned(path);
   assertSafeParent(state, [dirname(state)]);

@@ -137,8 +137,13 @@ test('doubao installs skills under the user skill root and never commands', asyn
     await readFile(join(root, '.agents', 'skills', 'pc-start-coordinator', 'SKILL.md'));
     await assert.rejects(readFile(join(root, '.doubao', 'skills', 'pc-start-coordinator', 'SKILL.md')));
     await assert.rejects(readFile(join(root, '.config', 'doubao', 'skills', 'pc-start-coordinator', 'SKILL.md')));
+    const worker = await readFile(join(root, '.project-coordinator', 'WORKER.md'), 'utf8');
+    assert.match(worker, /~\/\.agents\/skills\/pc-start-coordinator\/SKILL\.md/, 'the role file names each skill and its path');
+    assert.doesNotMatch(worker, /^---\n/, 'no front matter: a Doubao run would not honour it');
+    assert.match(worker, /Skills are named, never auto-disclosed/);
     const manifest = JSON.parse(await readFile(join(f.paths.state, 'setup', 'doubao.json'), 'utf8'));
     assert.equal(manifest.harness, 'doubao');
+    assert.ok(manifest.entries.some((entry: { path: string }) => entry.path.endsWith('.project-coordinator/WORKER.md')), 'the role file is recorded');
     assert.ok(manifest.entries.every((entry: { path: string }) => !entry.path.includes('.config/doubao') && !entry.path.includes('.doubao/skills')), 'nothing under ~/.config/doubao');
   } finally { await rm(root, { recursive: true, force: true }); }
 });

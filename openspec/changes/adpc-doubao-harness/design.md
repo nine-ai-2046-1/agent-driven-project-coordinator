@@ -334,7 +334,8 @@ string: `{"type":"text","content":"…"}`. Evidence quoted on a card is read fro
 | 1 | true | `error_during_execution` with `errors: ["The response was interrupted and is incomplete."]` | — | **preempted/aborted** | release claim `kind:error`, retry next tick (attempt counter); see the reconciliation rule in §4.3.1 before a third retry |
 | any | true | `error_during_execution` with `errors[0]` containing `错误码 712017001` *(probe 22)* | — | **SESSION_MISSING** | no session was created or touched (the envelope carries no `session_id`); mark `orphaned`, spawn a replacement on a later dispatch |
 | any | true | `error_during_execution` with `errors[0]` containing `错误码 712017004` *(probe 23)* | — | **SESSION_MISSING (deleted)** | same handling; the id is a tombstone and can never be resumed |
-| any | true | anything else | — | **failed** | release claim `kind:error`, `errors[]` quoted on the card |
+| any | true | anything else — no code, no interruption message | — | **unverified** | the CLI refused for a reason we cannot name, so the side effects are unknown: the record blocks and the evidence path decides. **Not** `failed`, and never an automatic retry *(review round 3)* |
+| any | true | a named pre-work refusal (arguments rejected, unauthenticated) | — | **failed** | safe to retry, because nothing ran: attempt cap plus backoff, `errors[]` quoted on the card |
 | 0 | false | any subtype that is not a known success value | — | **unverified** | record `pending` stays, card gets `CHECK-PROGRESS` next tick |
 | ≠0 | — | no JSON envelope at all | — | **unverified (crash)** | same as above; retry only through `CHECK-PROGRESS` |
 | killed by timeout | — | no envelope | — | **unknown** | `unverified` + preflight next tick: if `updated_at` moved, the run really happened |
@@ -361,9 +362,17 @@ three of these failures share that subtype:
 | `errors:["违反约束条件（错误码 712017004）"]` | the id was deleted, so it cannot be resumed *(probe 23)* |
 
 So the adapter classifies in this order, and stops at the first match: (1) the error-code table, (2) the
-interrupted-response message → `preempted`, (3) any other `is_error` → `failed`. Reading the subtype
-alone would turn "this conversation is gone" into "retry until it works", which is precisely the loop
-this design exists to avoid.
+interrupted-response message → `preempted`, (3) a named pre-work refusal → `failed`, (4) anything
+else → `unverified`. Reading the subtype alone would turn "this conversation is gone" into "retry until
+it works", which is precisely the loop this design exists to avoid; and reading step (3) too broadly
+would turn "we do not know what happened" into a retry with a side effect. The code is extracted
+**numerically** (`712017001`, `712017004`) — the Chinese prose around it is a CLI string that may be
+reworded in any release, while the number is the contract.
+
+This precedence is implemented and tested in `integrations/linear-watcher/src/doubao-dispatch.ts`
+(`classifyDoubaoRun`, 2026-12-16), with a fake-CLI fixture per row and one real spawn/resume pair
+against `doubao 2.39.1`; the same module refuses a resume whose id a complete `--list --all` does not
+contain, before it runs.
 
 Two supporting observations that keep the fail-closed direction: none of the three failure envelopes
 carries a `session_id`, so a failed resume can never be mistaken for a spawn that created a session;
