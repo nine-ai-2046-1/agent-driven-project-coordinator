@@ -146,6 +146,70 @@ test('an unreadable listing defers the tick and leaves the record untouched', as
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test('a reopened card past the grace window spawns a new conversation and keeps the old id', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.equal(read.ok, true);
+    if (!read.ok) return;
+    const retired: RegistryV2 = {
+      version: 1,
+      schemaVersion: 2,
+      workspace: dir,
+      agents: [{ ...read.registry.agents[0]!, state: 'retired', sessionId: null, previousSessionId: '38459709161696514' }]
+    };
+    await writeRegistry(join(dir, 'agent-registry.json'), retired);
+
+    let seen: string | undefined = 'unset';
+    const result = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'InProgress', run: async (options) => { seen = options.sessionId; return ok('38460857792752130'); } }));
+    assert.equal(seen, undefined, 'a retired card must not resume the old id');
+    assert.equal(result.outcome, 'dispatched');
+    const after = await readRegistry(join(dir, 'agent-registry.json'));
+    const record = after.ok ? after.registry.agents[0] : undefined;
+    assert.equal(record?.sessionId, '38460857792752130');
+    assert.equal(record?.previousSessionId, '38459709161696514', 'the retired id stays for audit');
+    assert.equal(record?.state, 'active');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a card still closed past the window refuses to dispatch', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.equal(read.ok, true);
+    if (!read.ok) return;
+    const old = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+    await writeRegistry(join(dir, 'agent-registry.json'), {
+      version: 1, schemaVersion: 2, workspace: dir, agents: [{ ...read.registry.agents[0]!, updatedAt: old }]
+    });
+    let called = false;
+    const result = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Done', run: async () => { called = true; return ok('1'); } }));
+    assert.equal(result.outcome, 'refused');
+    assert.match(result.outcome === 'refused' ? result.reason : '', /RETIRED/);
+    assert.equal(called, false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('an unverified record blocks the issue until the evidence is resolved', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.equal(read.ok, true);
+    if (!read.ok) return;
+    await writeRegistry(join(dir, 'agent-registry.json'), {
+      version: 1, schemaVersion: 2, workspace: dir, agents: [{ ...read.registry.agents[0]!, state: 'unverified' }]
+    });
+    let called = false;
+    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => { called = true; return ok('1'); } }));
+    assert.equal(result.outcome, 'refused');
+    assert.match(result.outcome === 'refused' ? result.reason : '', /UNVERIFIED/);
+    assert.equal(called, false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('a dry run reports the decision and writes nothing', async () => {
   const dir = await workspace();
   try {

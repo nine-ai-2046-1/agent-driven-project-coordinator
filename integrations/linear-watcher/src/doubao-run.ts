@@ -2,6 +2,7 @@ import { hostname } from 'node:os';
 import { DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, type Dispatch } from './dispatch.js';
 import { dispatchDoubao, DoubaoListingDeferred, type DoubaoDispatchOutcome, type DoubaoVerdict } from './doubao-dispatch.js';
 import { LockBusy, acquireAll, releaseAll, type AcquireOptions } from './locks.js';
+import { guardDispatch, isClosedStatus, reopenRecord, stateForVerdict, sweepRecord } from './session-lifecycle.js';
 import { clearPending, pendingOverdue, readRegistry, recordForIdentifier, withPending, writeRegistry, type RegistryPending, type RegistryRecordV2, type RegistryRun, type RegistryV2 } from './registry-store.js';
 
 /**
@@ -29,6 +30,8 @@ export interface DoubaoRunRequest {
   binary?: string;
   now?: () => number;
   host?: string;
+  /** The card's status at tick time: closed cards past the grace window are swept before the guard runs. */
+  cardStatus?: string;
   lockOptions?: AcquireOptions;
   /** Injected in tests; defaults to the real adapter. */
   run?: (options: { message: string; workspaceDir: string; sessionId?: string; dryRun?: boolean; timeoutMs?: number; binary?: string }) => Promise<DoubaoDispatchOutcome>;
@@ -102,14 +105,14 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
   if (!read.ok) return { outcome: 'refused', reason: `REGISTRY_${read.reason.toUpperCase()}: ${read.detail}` };
 
   const registry: RegistryV2 = read.ok ? read.registry : { version: 1, schemaVersion: 2, workspace: request.workspaceDir, agents: [] };
-  const existing = recordForIdentifier(registry, request.projectId, request.identifier);
+  const found = recordForIdentifier(registry, request.projectId, request.identifier);
+  const swept = found !== null && request.cardStatus !== undefined ? sweepRecord(found, request.cardStatus, { nowMs: now() }) : null;
+  // A swept record whose card is open again is reopened here: retirement is decided by the status at sweep
+  // time, so a card closed and reopened inside the window keeps its session (§2.3).
+  const base = swept?.record ?? found;
+  const existing = base !== null && request.cardStatus !== undefined && !isClosedStatus(request.cardStatus) ? reopenRecord(base, now()) : base;
   const at = new Date(now()).toISOString();
 
-  // The host rule (§7.2): a record written on another machine is not dispatched from this one. Adopting it
-  // here would spawn a second conversation for a card whose transcript lives elsewhere.
-  if (existing && existing.host !== '' && existing.host !== host) {
-    return { outcome: 'refused', reason: `HOST_MISMATCH: the record was written on ${existing.host}; see the migration recipe in design §7.2` };
-  }
   if (existing?.defects?.length) {
     return { outcome: 'refused', reason: `RECORD_DEFECTIVE: ${request.identifier} is missing ${existing.defects.join(', ')}; it is unverified, not a hit` };
   }
@@ -120,8 +123,12 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     return { outcome: 'refused', reason: `PENDING_OVERDUE: attempt ${String(existing.pending?.attempt)} started ${String(existing.pending?.startedAt)} and never reported a session; not retrying blindly` };
   }
 
-  const resumeId = existing?.sessionId ?? undefined;
-  const mode: 'spawn' | 'resume' = resumeId === undefined ? 'spawn' : 'resume';
+  // Every forbidden arrow in §2.3 is one guard: another host (§7.2), `unverified` (blocks the issue),
+  // `retired` (reopen the card instead), `orphaned` with a stale id, or a plain resume.
+  const guard = guardDispatch(existing, host);
+  if (!guard.allowed) return { outcome: 'refused', reason: guard.reason };
+  const mode: 'spawn' | 'resume' = guard.mode;
+  const resumeId = mode === 'resume' ? existing?.sessionId ?? undefined : undefined;
   const attempt = (existing?.lastRun?.attempt ?? 0) + 1;
   const dispatchId = `${request.identifier}-${String(attempt)}-${String(now())}`;
   const pending: RegistryPending = {
@@ -194,7 +201,7 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       {
         ...withIntent,
         sessionId,
-        state: outcome.verdict === 'success' || outcome.verdict === 'degraded' ? 'active' : 'unverified',
+        state: stateForVerdict(outcome.verdict),
         status: 'idle',
         lastRun: runRecord(pending, outcome, finishedAt)
       },
