@@ -18,7 +18,7 @@ export interface SetupOptions {
   probes?: Partial<Record<HarnessName, HarnessProbe>>;
 }
 
-const names: HarnessName[] = ['opencode', 'copilot', 'cursor'];
+const names: HarnessName[] = ['opencode', 'copilot', 'cursor', 'doubao'];
 
 export async function setup(options: SetupOptions = {}): Promise<SetupReport> {
   const paths = options.paths ?? getPaths();
@@ -164,7 +164,7 @@ async function payloadVersion(payload: string): Promise<string> {
 async function loadManifest(path: string): Promise<SetupManifest | null> {
   if (!await exists(path)) return null;
   const value = await readJson(path) as Partial<SetupManifest>;
-  if (value.schemaVersion !== 1 || !['opencode', 'copilot', 'cursor'].includes(value.harness ?? '') || !Array.isArray(value.entries)) throw new Error(`invalid setup manifest: ${path}`);
+  if (value.schemaVersion !== 1 || !['opencode', 'copilot', 'cursor', 'doubao'].includes(value.harness ?? '') || !Array.isArray(value.entries)) throw new Error(`invalid setup manifest: ${path}`);
   return value as SetupManifest;
 }
 async function loadAllEntries(state: string): Promise<SetupEntry[]> {

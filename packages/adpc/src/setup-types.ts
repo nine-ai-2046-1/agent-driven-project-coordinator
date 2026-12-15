@@ -1,4 +1,4 @@
-export type HarnessName = 'opencode' | 'copilot' | 'cursor';
+export type HarnessName = 'opencode' | 'copilot' | 'cursor' | 'doubao';
 
 export interface HarnessProbe {
   name: HarnessName;

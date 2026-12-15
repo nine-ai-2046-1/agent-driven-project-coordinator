@@ -41,7 +41,9 @@ function cursorRule(): string {
   return `---\ndescription: Project Coordinator dispatcher protocol\nalwaysApply: false\n---\n\nWhen a message is shaped like \`{TYPE} [ID]\`, load the \`pc-start-coordinator\` skill if the dispatcher role is not active, then follow the protocol in \`~/.project-coordinator/COORDINATOR.md\`.\n`;
 }
 function skillDestination(name: HarnessName, home: string, skill: string): string {
-  const root = name === 'opencode' ? join(home, '.config', 'opencode', 'skills') : join(home, `.${name}`, 'skills');
+  // Doubao reads `~/.agents/skills` (probe 24/24b). It is a user-level directory, not a per-tool one,
+  // which is also why a skill has to be *named* in the brief: headless runs do not disclose it.
+  const root = name === 'opencode' ? join(home, '.config', 'opencode', 'skills') : name === 'doubao' ? join(home, '.agents', 'skills') : join(home, `.${name}`, 'skills');
   return join(root, skill, 'SKILL.md');
 }
 async function sortedFiles(directory: string): Promise<string[]> {

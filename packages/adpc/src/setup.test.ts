@@ -31,9 +31,9 @@ test('setup installs only detected harnesses and records capability matrix', asy
   const root = await mkdtemp(join(tmpdir(), 'adpc-setup-'));
   try {
     const f = await fixture(root);
-    const report = await setup({ ...f, probes: { opencode: detected('opencode'), copilot: missing('copilot'), cursor: detected('cursor') } });
+    const report = await setup({ ...f, probes: { opencode: detected('opencode'), copilot: missing('copilot'), cursor: detected('cursor'), doubao: missing('doubao') } });
     assert.equal(report.ok, true);
-    assert.deepEqual(report.results.map((item) => [item.harness, item.status]), [['opencode', 'changed'], ['copilot', 'missing'], ['cursor', 'changed']]);
+    assert.deepEqual(report.results.map((item) => [item.harness, item.status]), [['opencode', 'changed'], ['copilot', 'missing'], ['cursor', 'changed'], ['doubao', 'missing']]);
     await readFile(join(root, '.config', 'opencode', 'agents', 'project-coordinator.md'));
     await readFile(join(root, '.cursor', 'rules', 'project-coordinator.mdc'));
     await assert.rejects(readFile(join(root, '.copilot', 'agents', 'project-coordinator.agent.md')));
@@ -95,10 +95,10 @@ test('late harness addition changes only the new harness', async () => {
   const root = await mkdtemp(join(tmpdir(), 'adpc-setup-late-'));
   try {
     const f = await fixture(root);
-    await setup({ ...f, probes: { opencode: detected('opencode'), copilot: missing('copilot'), cursor: missing('cursor') } });
+    await setup({ ...f, probes: { opencode: detected('opencode'), copilot: missing('copilot'), cursor: missing('cursor'), doubao: missing('doubao') } });
     const openManifest = await readFile(join(f.paths.state, 'setup', 'opencode.json'));
-    const report = await setup({ ...f, probes: { opencode: detected('opencode'), copilot: detected('copilot'), cursor: missing('cursor') } });
-    assert.deepEqual(report.results.map((item) => item.status), ['unchanged', 'changed', 'missing']);
+    const report = await setup({ ...f, probes: { opencode: detected('opencode'), copilot: detected('copilot'), cursor: missing('cursor'), doubao: missing('doubao') } });
+    assert.deepEqual(report.results.map((item) => item.status), ['unchanged', 'changed', 'missing', 'missing']);
     assert.deepEqual(await readFile(join(f.paths.state, 'setup', 'opencode.json')), openManifest);
     const agent = await readFile(join(root, '.copilot', 'agents', 'project-coordinator.agent.md'), 'utf8');
     assert.match(agent, /target: github-copilot/);
@@ -126,3 +126,19 @@ test('project runtime and symlinked destinations are never mutated', async () =>
 });
 
 function dirname(path: string): string { const index = path.lastIndexOf('/'); return index <= 0 ? '/' : path.slice(0, index); }
+
+test('doubao installs skills under the user skill root and never commands', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-setup-doubao-'));
+  try {
+    const f = await fixture(root);
+    const report = await setup({ ...f, target: 'doubao', probes: { doubao: detected('doubao') } });
+    assert.equal(report.ok, true);
+    assert.equal(report.results[0]?.status, 'changed');
+    await readFile(join(root, '.agents', 'skills', 'pc-start-coordinator', 'SKILL.md'));
+    await assert.rejects(readFile(join(root, '.doubao', 'skills', 'pc-start-coordinator', 'SKILL.md')));
+    await assert.rejects(readFile(join(root, '.config', 'doubao', 'skills', 'pc-start-coordinator', 'SKILL.md')));
+    const manifest = JSON.parse(await readFile(join(f.paths.state, 'setup', 'doubao.json'), 'utf8'));
+    assert.equal(manifest.harness, 'doubao');
+    assert.ok(manifest.entries.every((entry: { path: string }) => !entry.path.includes('.config/doubao') && !entry.path.includes('.doubao/skills')), 'nothing under ~/.config/doubao');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
