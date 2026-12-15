@@ -17,19 +17,20 @@ assumptions the CLI does not satisfy.
 
 - Add `doubao` as a fourth harness in the existing adapter layer (`HarnessName`, capability
   map, probe, setup assets, coordinator adapter, dispatch).
-- Replace "directory proves session ownership" with a **folder-scoped session record**:
-  `<worker-folder>/.project-coordinator/session.json`, written by the dispatcher from the
-  `session_id` that `--output-format json` returns, and resumed explicitly thereafter.
+- Replace "directory proves session ownership" with an **issue-keyed mapping table** in
+  `agent-registry.json`: one session per issue, one workspace per Linear project, no per-issue
+  folders. The dispatcher records the `session_id` that `--output-format json` returns and resumes
+  exactly that id; the resume echo is the identity check.
 - Make the dispatch success criterion `exit 0 AND is_error:false`, because a preempted run
   exits non-zero with `subtype:error_during_execution`.
-- Add a per-folder exclusive dispatch lock so the watcher never preempts a live run.
+- Add a per-session exclusive dispatch lock so the watcher never preempts a live run.
 - Fix the unattended invocation profile: `--permission-mode always_allow`, no `--model`
-  (Auto), `-C <worker-folder>`, brief as one prompt argument.
+  (Auto), `-C <workspace>`, brief as one prompt argument.
 - Install Doubao static assets where the CLI actually reads them: `~/.agents/skills/`
   globally, plus `~/.project-coordinator/WORKER.md` for the worker role. No command assets,
   because the protocol already accepts plain text as its slash command.
 - Do **not** adopt ACP (`doubao acp serve`). A dispatch is a single synchronous call, the session id
-  is captured by the dispatcher, preemption is prevented by a folder lock, and a terminal session is
+  is captured by the dispatcher, preemption is prevented by a session lock, and a terminal session is
   the same conversation the app already shows — so a control plane would add a daemon and a second
   code path for no operational gain. The probe evidence is kept in `design.md` in case that changes.
 

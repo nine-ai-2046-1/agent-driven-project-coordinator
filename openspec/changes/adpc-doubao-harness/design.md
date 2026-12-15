@@ -9,66 +9,78 @@ commands and outcomes are in [Appendix A](#appendix-a--probe-log).
 | # | Question | Decision | Basis |
 |---|---|---|---|
 | D1 | Same repo or a Doubao-only fork? | **Same repo**, fourth harness, no fork | The adapter seams already exist; a fork duplicates 2.8k CLI + 1.4k watcher lines and diverges on every upstream fix (0.1.4→0.1.7 shipped in two weeks) |
-| D2 | How is a session identified? | **Folder-scoped session record file**, not a directory field from the CLI | `--list --json` has no `directory` *(probe 4)*; a resume works from any cwd *(probe 3)* |
-| D3 | How does a worker continue? | `doubao --resume <id> -C <folder> -p <brief>` | Works headless and keeps context *(probes 1, 2)* |
+| D2 | How is a session identified? | **Issue-keyed mapping table** in the existing `agent-registry.json`: one session per issue, one shared workspace per Linear project, no per-issue folders | `--list --json` has no `directory` *(probe 4)*, a resume works from any cwd *(probe 3)*, and ADPC already maps issues to sessions |
+| D3 | How does a worker continue? | `doubao --resume <id> -C <workspace> -p <brief>` | Works headless and keeps context *(probes 1, 2)*; the id comes from the registry, not from a path |
 | D4 | Model selection | **Unset** (CLI default `Auto`) | Owner decision; no per-card model policy in milestone 1 |
 | D5 | Permission profile | **`--permission-mode always_allow`**, mandatory | The default `ask_always` is unusable unattended: escalations are auto-denied and surfaced only as `permission_denials` *(probe 9)* |
-| D6 | Concurrent dispatch to one session | **Forbidden** by a per-folder lock; busy means "defer to the next tick" | A second `--resume` **preempts** the run in flight and the first exits 1 *(probe 6)* |
+| D6 | Concurrent dispatch to one session | **Forbidden** by a per-session lock; busy means "defer to the next tick" | A second `--resume` **preempts** the run in flight and the first exits 1 *(probe 6)* |
 | D7 | Agent definition / slash commands | Not installed; worker role ships as `~/.project-coordinator/WORKER.md` | No custom-agent or command directory exists in the CLI; `COORDINATOR.md` already states plain text equals its slash command |
-| D8 | ACP (`doubao acp serve`) | **Not adopted** — a dispatch is one synchronous call and needs no control plane | A terminal session and an app conversation are the same conversation, so a human can already watch and read it; the preemption problem ACP would solve (`session_busy`) is handled by the folder lock (D6). Probes 12–15 are kept as deferred evidence only |
+| D8 | ACP (`doubao acp serve`) | **Not adopted** — a dispatch is one synchronous call and needs no control plane | A terminal session and an app conversation are the same conversation, so a human can already watch and read it; the preemption problem ACP would solve (`session_busy`) is handled by the session lock (D6). Probes 12–15 are kept as deferred evidence only |
 
-## 2. Session identity: a record file, not a directory proof
+## 2. Session identity: an issue-keyed mapping table
 
-OpenCode's `resumeOpenCode()` re-derives ownership by matching `directory === cwd` from
-`opencode session list --format json`, and dispatch refuses a session it cannot prove belongs to
-the workspace. Doubao CLI cannot supply that proof:
+OpenCode re-derives ownership by matching `directory === cwd` from its own session list. Doubao
+cannot supply that, and does not need to:
 
 - `doubao --list --json` returns `session_id`, `title`, `updated_at` only *(probe 4)*.
-- `--resume <id> -C <unrelated-dir>` succeeds *(probe 3)*, so the CLI will happily continue a
-  session whose real workspace is elsewhere.
+- `--resume <id> -C <unrelated-dir>` succeeds *(probe 3)* → cwd is not part of a session's identity.
 
-Rather than fake the proof, the dispatcher **creates** it. The first spawn captures the
-`session_id` from the run's JSON output *(probe 1)* and writes it to a folder-scoped record; every
-later dispatch resumes that id explicitly. A missing or corrupt record means "no session here" →
-create one. The folder is the identity, and the record is the only thing that binds a folder to a
-chat id.
+ADPC already owns the right structure: `agent-registry.json` maps a project and its issue
+identifiers to a session id. The Doubao adapter therefore **uses the registry as the mapping
+table** — `issue identifier → session id` — instead of inventing a file per folder.
 
 ```
-<workspace>/projects/<project-id>/<issue-or-scope>/
+<workspace>/                      # the project workspace; ONE per Linear project
+  agent-registry.json             # the mapping table (existing file, extended fields)
   .project-coordinator/
-    session.json      # this change
-    dispatch.lock     # this change
-  <cloned repos...>
+    adpc-session.json             # dispatcher session (existing, unchanged)
+    locks/<sessionId>.lock        # this change
+  projects/<project-id>/<repo>/   # cloned repos (existing layout, unchanged)
 ```
+
+Why no per-issue folder: the workspace is already scoped to one Linear project
+(`projects/<project-id>/` holds every clone), the CLI resumes any session from any cwd, and the
+mapping table — not a path — is what tells the dispatcher which chat to continue. Folder splitting
+was an observed ability of the OpenCode harness, not a property ADPC depends on.
+
+Registry agent entry, extended for this harness:
 
 ```json
 {
-  "schemaVersion": 1,
-  "harness": "doubao",
-  "folder": "/abs/path/projects/P-NIN-22/NIN-123",
+  "projectRef": "project-coordinator-ddf9e34f7582",
+  "projectId": "P-NIN-22",
+  "issueIds": ["NIN-123"],
   "sessionId": "38459709161696514",
+  "title": "[P-NIN-22] NIN-123 — NEW-ISSUE",
+  "status": "active",
+  "harness": "doubao",
   "cliVersion": "2.39.1",
-  "createdAt": "2026-12-15T12:41:02.000Z",
-  "updatedAt": "2026-12-15T12:58:44.000Z",
-  "lastRun": { "startedAt": "2026-12-15T12:58:02.000Z", "endedAt": "2026-12-15T12:58:44.000Z", "exitCode": 0, "isError": false, "subtype": "success" }
+  "lastRun": { "startedAt": "…", "endedAt": "…", "exitCode": 0, "isError": false, "subtype": "success" },
+  "createdAt": "…",
+  "updatedAt": "…"
 }
 ```
 
 Rules:
 
-1. `harness` and `folder` must match the folder being dispatched; a mismatch is
-   `SESSION_CONFUSED` and fails closed (same class as the existing OpenCode drift check).
-2. A session id that no longer resolves (the user deleted the chat in the app) is not
-   "recreated silently": the run fails with `SESSION_MISSING`, the record is marked
-   `status: "orphaned"`, and the next dispatch starts a fresh session and says so in the
-   Linear comment.
-3. The record is runtime state: already covered by `.gitignore` for `.project-coordinator/`.
+1. **Lookup order for `NEW-ISSUE`**: exact `issueIds` match → that session; else an existing record
+   for the same `projectId` (append the identifier, the current behaviour); else spawn a new
+   session. `CHECK-PROGRESS` / `FEEDBACK` / `REVISION` stay exact-match on `issueIds`.
+2. **One session per issue** is the default shape for Doubao. A worker may still hold several
+   identifiers only when the dispatcher explicitly appends one (a follow-up card in the same repo).
+3. **Identity is verified by echo, not by path**: the `--resume` JSON must return
+   `session_id === requested id` *(probe 2)*, and the record's `harness` and `projectId` must match
+   the dispatch. Any mismatch is `SESSION_CONFUSED` and fails closed.
+4. **Deleted chat**: a recorded id that no longer resolves is `SESSION_MISSING`; the record is marked
+   `status: "orphaned"` and only a later dispatch may spawn a replacement, stating so on the card.
+5. The registry is git-ignored runtime state, written atomically; it is the only place the mapping
+   exists, so a lost registry means new sessions, never silent re-use of a wrong chat.
 
 ## 3. Dispatch contract
 
 ```
 doubao --resume <sessionId> \        # omitted on first spawn
-       -C <folder> \
+       -C <workspace> \
        --permission-mode always_allow \
        -p "<brief>" \
        --output-format json
@@ -76,7 +88,7 @@ doubao --resume <sessionId> \        # omitted on first spawn
 
 | Field | Use |
 |---|---|
-| `session_id` | Persist into `session.json`; on resume it must equal the requested id, otherwise `SESSION_CONFUSED` |
+| `session_id` | Persist into `agent-registry.json`; on resume it must equal the requested id, otherwise `SESSION_CONFUSED` |
 | `subtype` / `is_error` | The success criterion is `exit 0 AND is_error === false` |
 | `permission_denials[]` | Non-empty means the run was degraded: attach the denial text to the Linear comment instead of reporting success |
 | `tool_calls[]` | Evidence payload for the delivery comment (this is why `--export` is not the primary evidence source) |
@@ -86,22 +98,24 @@ Why `is_error` and not just the exit code: a preempted run exits **1** with
 incomplete."]` *(probe 6)*. A future CLI build could plausibly return 0 with `is_error:true`;
 the pair is cheap and unambiguous.
 
-## 4. Concurrency: no join semantics, so serialise per folder
+## 4. Concurrency: no join semantics, so serialise per session
 
 OpenCode joins a follow-up to the run in flight. Doubao does not: the second call wins and the
 first is destroyed *(probe 6)*. Two consequences:
 
-1. `dispatch.lock` inside `.project-coordinator/` holds `{pid, sessionId, startedAt, expiresAt}`.
-   A fresh lock means the folder is busy → the watcher defers to the next tick and logs
-   `DEFERRED: folder busy`. Release happens on process exit; a dead pid or an expired
+1. `locks/<sessionId>.lock` inside `.project-coordinator/` holds `{pid, sessionId, startedAt,
+   expiresAt}`. A fresh lock means that session is busy → the watcher defers to the next tick and
+   logs `DEFERRED: session busy`. Release happens on process exit; a dead pid or an expired
    `expiresAt` makes the lock stale, never a permanent block (same fail-open rule as
-   `MAX_CLOCK_SKEW_MS` in `dispatch.ts`).
-2. The watcher's existing `busy-ttl` (30m) claim stays as the *project-level* guard. The folder
-   lock is the *session-level* guard; they are deliberately separate because one project can host
-   several worker folders.
+   `MAX_CLOCK_SKEW_MS` in `dispatch.ts`). The lock is keyed by **session**, not by folder, because
+   one workspace now hosts several sessions.
+2. The watcher's existing `busy-ttl` claim stays as the *project-level* guard. The session lock is
+   the *session-level* guard; they are deliberately separate, because a project can legitimately
+   run several sessions (one per issue) at once — and a single doubao account demonstrably runs
+   concurrent sessions fine *(probe 5)*.
 
-The lock is local to the machine that owns the folder. A second machine dispatching the same
-folder is out of scope (the session list is cross-device, but the workspace is not).
+The lock is local to the machine that owns the workspace. A second machine dispatching the same
+project is out of scope (the session list is cross-device, but the workspace is not).
 
 ### 4.1 Human visibility: one conversation, two windows
 
@@ -126,7 +140,7 @@ Two consequences that the protocol must state rather than assume away:
 
 This is exactly why a control plane is unnecessary for milestone 1: observability comes from the
 product, and the only automation-facing hazards (preemption, lost session id) are handled by the
-record file and the lock — both local files, no daemon.
+mapping table and the lock — both local files, no daemon.
 
 
 ## 5. Static assets
@@ -151,8 +165,8 @@ dispatcher protocol" — but it is a repo file, so setup must never write it sil
 | Capability | OpenCode | Doubao | Consequence |
 |---|---|---|---|
 | Explicit session continuation | `run --session` | `--resume <id> -p` | parity |
-| Directory-scoped ownership proof | `session list` `directory` | none | replaced by the record file (D2) |
-| Follow-up joins running run | yes | **no** — preempts | serialise per folder (D6) |
+| Directory-scoped ownership proof | `session list` `directory` | none | replaced by the issue-keyed mapping table (D2) |
+| Follow-up joins running run | yes | **no** — preempts | serialise per session (D6) |
 | Custom agent definition | `agents/*.md`, `mode: subagent` | none | worker role is prompt + `WORKER.md`; "no grand-children" becomes prompt discipline, not a hard constraint |
 | Slash commands | `commands/*.md` | none | protocol's plain-text grammar carries it |
 | Session storage | local | **cloud IM conversation**, visible in the app and across devices | security/confidentiality review required (see 7) |
@@ -174,14 +188,14 @@ confidentiality but **data loss and false success**, which are the rows the lock
 
 | Risk | Severity | Evidence | Mitigation |
 |---|---|---|---|
-| Preemption destroys an in-flight run | high | probe 6 | folder lock; busy → defer (D6) |
+| Preemption destroys an in-flight run | high | probe 6 | session lock; busy → defer (D6) |
 | Unattended default silently denies escalations | high | probe 9 (`permission_denials`, no user prompt) | fixed `always_allow`; denials still surfaced on the card, because a denied run is a run that may fake progress |
 | `always_allow` also removes the sandbox | high — **accepted** | probe 10 (write outside workspace succeeds) | accepted under the deployment model; still documented in `SECURITY.md`, and workers stay confined to `projects/<id>/` by instruction and by review |
 | Transcripts live in Doubao cloud, visible in the app | high — **accepted** | probes 1–2 (session id == app conversation id) | accepted under the deployment model (same account the operator already uses); keep secrets out of briefs as hygiene, not as a guarantee |
 | No custom agent type | medium | no agent directory in the CLI bundle | `WORKER.md` + prompt; acceptance depends on the model following instructions |
-| CLI has no cwd for sessions | medium | probe 4 | record file (D2) — identity is asserted by the dispatcher, not read from the CLI |
-| Version drift (internal package, auto-update) | medium | CLI ships as an unsigned internal bundle | probe records `doubao --version` into `session.json.cliVersion`; minimum floor check |
-| One account, many concurrent processes | medium | CLI notes say to exit other processes on the same account; 2–3 concurrent runs succeeded *(probe 5)* | keep folder serialisation; do not assume a server-side concurrency guarantee |
+| CLI has no cwd for sessions | medium | probe 4 | mapping table (D2) — identity is asserted by the dispatcher, not read from the CLI |
+| Version drift (internal package, auto-update) | medium | CLI ships as an unsigned internal bundle | probe records `doubao --version` into the registry entry's `cliVersion`; minimum floor check |
+| One account, many concurrent processes | medium | CLI notes say to exit other processes on the same account; 2–3 concurrent runs succeeded *(probe 5)* | keep per-session serialisation; do not assume a server-side concurrency guarantee |
 | Evidence weaker via `--export` | low | export returns `[{query,response}]` only | use `--output-format json` per run |
 
 ## 8. Out of scope (deliberately)
@@ -189,9 +203,9 @@ confidentiality but **data loss and false success**, which are the rows the lock
 - **ACP sidecar dispatcher — rejected, not deferred.** It would buy `session/list` with a `cwd`, a
   `session_busy` error instead of preemption, `session/cancel`, streaming updates and per-card modes.
   None of those is needed: a dispatch is one synchronous call whose verdict is already in the JSON
-  envelope, the session id is captured by the dispatcher, preemption is prevented by the folder lock,
+  envelope, the session id is captured by the dispatcher, preemption is prevented by the session lock,
   and human read-back is a product feature (§4.1). It would add a long-lived process, an unstable
-  `_ext` surface and a second code path for every later change. Revisit only if the folder lock proves
+  `_ext` surface and a second code path for every later change. Revisit only if the session lock proves
   insufficient in real use.
 - `stream-json` liveness and replacement of `busy-ttl` guessing (same single call, so it stays a
   cheap P3 candidate).
@@ -204,13 +218,13 @@ confidentiality but **data loss and false success**, which are the rows the lock
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| P1 | harness registration, probe, static assets, CLI dispatcher, folder record + lock, docs, tests | `npm --prefix packages/adpc run check` + watcher tests green; a real Linear card driven end to end by `doubao` |
-| P2 | `Dispatcher` interface extraction so the watcher stops naming `opencode` in errors, plus per-folder queue reporting | adversarial test: two dispatches on one folder never preempt |
+| P1 | harness registration, probe, static assets, CLI dispatcher, registry mapping + session lock, docs, tests | `npm --prefix packages/adpc run check` + watcher tests green; a real Linear card driven end to end by `doubao` |
+| P2 | `Dispatcher` interface extraction so the watcher stops naming `opencode` in errors, plus per-session queue reporting | adversarial test: two dispatches on one session never preempt |
 | P3 | `stream-json` liveness, per-card permission/model profile, cross-device inventory, stdin briefs | evidence-backed, one PR each |
 
 ## Appendix A — probe log
 
-Machine: macOS (darwin-arm64), `doubao 2.39.1`, account `深圳豆包同學`, folder `/tmp/adpc-probe*`.
+Machine: macOS (darwin-arm64), `doubao 2.39.1`, account `深圳豆包同學`, scratch folders `/tmp/adpc-probe*`.
 All commands ran headless; `--output-format json` output is quoted verbatim where short.
 
 | # | Command (abridged) | Outcome |
@@ -219,7 +233,7 @@ All commands ran headless; `--output-format json` output is quoted verbatim wher
 | 2 | `doubao --resume 38460639805498114 -C /tmp --permission-mode always_allow -p "承接上一輪…"` | exit 0; answered from the earlier turn (`a.txt`、`err1.log`); JSON echoes `session_id` |
 | 3 | same as 2 but `-C /tmp` while the session was created in `/tmp/adpc-probe` | succeeded → cwd is not part of session identity |
 | 4 | `doubao --list --limit 3 --json` | `{"type":"session_list","count":3,"sessions":[{"session_id","title","updated_at"}]…}` — no directory field |
-| 5 | two concurrent `-p` runs in different folders | both exit 0 |
+| 5 | two concurrent `-p` runs in different folders | both exit 0 (concurrency is per session, not per account) |
 | 6 | long `--resume` run + second `--resume` on the same id 8s later | long run: `{"subtype":"error_during_execution","is_error":true,"errors":["The response was interrupted and is incomplete."]}`, exit 1 |
 | 7 | `AGENTS.md` with `MAGIC-ADPC-1234`, then ask | model quoted the code → project instructions are loaded |
 | 8 | `.agents/skills/adpc-selftest/SKILL.md` in the project, then ask | file discovered on disk, **not** in the disclosed skill list (`另有 1 個未列明嘅 skill`) |
