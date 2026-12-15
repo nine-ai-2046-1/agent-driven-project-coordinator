@@ -88,8 +88,13 @@ export interface LockHandle {
   stopHeartbeat(): void;
   /** True once the beat found a different owner at this path. */
   lost(): boolean;
-  /** Called before the side effect that must not happen twice: a verdict write, a dispatch. */
-  assertHeld(): void;
+  /**
+   * Called before the side effect that must not happen twice: a dispatch, an intent write, a verdict.
+   *
+   * It re-reads the file instead of trusting the cached flag: a process that was suspended (laptop lid,
+   * SIGSTOP, a long `ps`) has not beaten, so its flag still says "held" while the lock has been reclaimed.
+   */
+  assertHeld(): Promise<void>;
 }
 
 /**
@@ -197,6 +202,10 @@ async function reclaim(
       if (rejudged === null) throw new LockBusy(file, again.token, 'the lock became live while it was being reclaimed');
       if (judged !== null && again.token.lockId !== judged.lockId) throw new LockBusy(file, again.token, 'the lock changed while it was being reclaimed');
     }
+    // Re-prove we still hold the mutex immediately before the rename. A reclaimer that stalled past three
+    // heartbeats can be stale-broken by the next one, and waking up to rename the file *now* would move a
+    // lock its successor already owns. Verification is what turns "probably still mine" into a refusal.
+    await assertMutexHeld(`${file}.reclaim`, mine.lockId);
     const scratch = `${file}.stale.${mine.lockId}`;
     try { await rename(file, scratch); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new LockBusy(file, null, 'the lock vanished while it was being reclaimed');
@@ -213,9 +222,13 @@ async function reclaim(
 }
 
 /**
- * The mutex that makes reclaim single-file. It carries its own `lockId`, and it is only ever removed after
- * a rename that proves the file still holds that id — a bare unlink would let a slow reclaimer delete the
- * mutex a *different* reclaimer had just taken, which is how two reclaimers become one dual owner.
+ * The mutex that makes reclaim single-file. It carries its own `lockId`, it beats while it is held, and it is
+ * only ever removed after a rename that proves the file still holds that id.
+ *
+ * The heartbeat is the fix for the second half of the round-1 blocker: without it, a reclaimer that stalled
+ * (a slow `ps`, a suspended process) looked dead after three heartbeats, was stale-broken by the next
+ * reclaimer, and then woke up holding a mutex that was no longer its own. Beating keeps the window closed, and
+ * the verify before rename catches whatever is left of it.
  */
 async function withReclaimMutex(
   file: string,
@@ -229,15 +242,19 @@ async function withReclaimMutex(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     if (await publishAtomically(mutex, payload, `${mine.lockId}-mutex`)) {
-      try { await body(); } finally { await removeIfOurs(mutex, mutexId); }
+      const beat = setInterval(() => { void utimes(mutex, new Date(), new Date()).catch(() => undefined); }, context.timings.heartbeatIntervalMs);
+      beat.unref();
+      try { await body(); } finally {
+        clearInterval(beat);
+        await removeIfOurs(mutex, mutexId);
+      }
       return;
     }
     const held = await readMutexOrNull(mutex);
     const info = await stat(mutex).catch(() => null);
     const ageMs = info === null ? 0 : context.now() - info.mtimeMs;
-    // A reclaimer that died holding the mutex must not block reclaim forever. Age is the only signal — the
-    // pid may be gone and reused — so it is compared against three heartbeats, and removal is still
-    // identity-checked.
+    // A reclaimer that *died* holding the mutex must not block reclaim forever. The age is measured against
+    // the heartbeat the holder writes, so a slow live reclaimer never looks dead; removal is identity-checked.
     if (held !== null && ageMs > 3 * context.timings.heartbeatIntervalMs) {
       await removeIfOurs(mutex, held.lockId);
       continue;
@@ -245,6 +262,14 @@ async function withReclaimMutex(
     throw new LockBusy(file, null, 'another reclaimer is active');
   }
   throw new LockBusy(file, null, 'another reclaimer is active');
+}
+
+/** `LockLost` unless the mutex at `path` still carries *our* id. */
+async function assertMutexHeld(path: string, ownerLockId: string): Promise<void> {
+  const held = await readMutexOrNull(path);
+  if (held === null || held.lockId !== `${ownerLockId}:mutex`) {
+    throw new LockLost(path);
+  }
 }
 
 /** Remove `path` only after a rename proves it still holds `lockId`. */
@@ -292,7 +317,14 @@ function handleFor(file: string, token: LockToken, timings: LockTimings): LockHa
     token,
     heartbeat: beat,
     lost: () => displaced,
-    assertHeld: () => { if (displaced) throw new LockLost(file); },
+    async assertHeld(): Promise<void> {
+      const live = await readTokenOrNull(file);
+      if (live === null || live.lockId !== token.lockId) {
+        displaced = true;
+        if (timer) { clearInterval(timer); timer = null; }
+        throw new LockLost(file);
+      }
+    },
     async release(): Promise<boolean> {
       if (timer) { clearInterval(timer); timer = null; }
       const scratch = `${file}.released.${token.lockId}`;
@@ -397,4 +429,12 @@ async function readMutexOrNull(file: string): Promise<{ lockId: string } | null>
 
 function cryptoRandom(): string {
   return `${process.pid.toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
+}
+
+/**
+ * Fence every handle a caller holds before it performs a side effect. The workspace lock is the one that
+ * serialises the run, so losing *any* of them means this process no longer speaks for the card.
+ */
+export async function assertAllHeld(handles: LockHandle[]): Promise<void> {
+  for (const handle of handles) await handle.assertHeld();
 }

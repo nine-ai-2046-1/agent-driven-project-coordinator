@@ -1,7 +1,7 @@
 import { hostname } from 'node:os';
 import { DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, type Dispatch } from './dispatch.js';
 import { dispatchDoubao, DoubaoListingDeferred, listDoubaoSessions, type DoubaoDispatchOutcome, type DoubaoVerdict, type SessionListing } from './doubao-dispatch.js';
-import { LockBusy, acquireAll, releaseAll, type AcquireOptions } from './locks.js';
+import { LockBusy, acquireAll, assertAllHeld, releaseAll, type AcquireOptions } from './locks.js';
 import { guardDispatch, isClosedStatus, reopenRecord, resolveUnverified, stateForVerdict, sweepRecord } from './session-lifecycle.js';
 import { adoptIdentifier, clearPending, pendingOverdue, readRegistry, recordForIdentifier, withPending, writeRegistry, type RegistryPending, type RegistryRecordV2, type RegistryRun, type RegistryV2 } from './registry-store.js';
 
@@ -73,7 +73,8 @@ function blankRecord(request: DoubaoRunRequest, host: string, at: string): Regis
     updatedAt: at,
     lastRun: null,
     contextBaselineAt: null,
-    pending: null
+    pending: null,
+    consecutivePreempted: 0
   };
 }
 
@@ -107,7 +108,8 @@ function briefHashOf(message: string): string {
 
 type EvidenceStep =
   | { step: 'ready'; record: RegistryRecordV2; note?: string }
-  | { step: 'refused'; reason: string };
+  /** A refusal may still be a *fact about the record*: `updated_at` moved, so the record must be rewritten. */
+  | { step: 'refused'; reason: string; record?: RegistryRecordV2 };
 
 /**
  * §2.3.1 before any run: a `pending` or an `unverified` record is resolved against the listing first, never
@@ -135,17 +137,50 @@ async function resolveBeforeDispatch(record: RegistryRecordV2, listing: () => Pr
   switch (exit.outcome) {
     case 'active': {
       const updatedAt = exit.sessionId === null ? null : (evidence.complete ? evidence.sessions.find((entry) => entry.sessionId === exit.sessionId)?.updatedAt ?? null : null);
-      return {
-        step: 'ready',
-        record: clearPending({ ...record, state: 'active', status: 'idle', sessionId: exit.sessionId, contextBaselineAt: updatedAt ?? record.contextBaselineAt }, at),
-        ...(exit.via === 'updated-at-moved' ? { note: `CHECK-PROGRESS: ${exit.sessionId} moved since the baseline; ask the card for a progress comment` } : {})
-      };
+      const settled = clearPending({ ...record, state: 'active', status: 'idle', sessionId: exit.sessionId, contextBaselineAt: updatedAt ?? record.contextBaselineAt }, at);
+      // `updated-at-moved` is a *positive* statement that the run happened (design §2.3.1: `retry: false`).
+      // Dispatching the same brief again would be a second run for work that already produced output, so this
+      // path only records the finding and asks the card to report progress.
+      if (exit.via === 'updated-at-moved') {
+        return { step: 'refused', record: settled, reason: `PROGRESS_UNREPORTED: ${exit.sessionId} has moved past the baseline, so the last run did work; post CHECK-PROGRESS on the card instead of dispatching the same brief again` };
+      }
+      return { step: 'ready', record: settled };
     }
     case 'orphaned':
       // The id is gone from the listing: keep it for audit and let the guard spawn a replacement.
       return { step: 'ready', record: clearPending({ ...record, state: 'orphaned', sessionId: null, previousSessionId: sessionId, previousSessionAt: at }, at) };
-    case 'unverified':
+    case 'unverified': {
+      // §3.2 gives `preempted` one reconcile retry: the conversation was taken by another writer, so the brief
+      // has to be sent again — but only while the consecutive count says so. Beyond that the card escalates
+      // instead of colliding a third time.
+      const preempted = record.lastRun?.verdict === 'preempted';
+      const streak = record.consecutivePreempted ?? 0;
+      if (preempted && streak < 2) {
+        return {
+          step: 'ready',
+          record: clearPending({ ...record, state: 'active', status: 'idle' }, at),
+          note: `PREEMPTED_RECONCILE: dispatch ${String(streak)} of 2 lost the conversation to another writer; resending the brief once`
+        };
+      }
       return { step: 'refused', reason: `UNVERIFIED: ${exit.reason}` };
+    }
+  }
+}
+
+/**
+ * `contextBaselineAt` is defined as the session's `updated_at` **re-read after the run** (§2.1 rule 3), never
+ * `lastRun.startedAt`: comparing the listing against our own clock is the tautology round 2 caught. When the
+ * listing cannot be read, the baseline is `null` — "no baseline" is honest, and it makes the next unverified
+ * resolution say "cannot compare" instead of "unchanged".
+ */
+async function baselineAfter(listing: () => Promise<SessionListing>, sessionId: string | null): Promise<string | null> {
+  if (sessionId === null) return null;
+  try {
+    const evidence = await listing();
+    if (!evidence.complete) return null;
+    return evidence.sessions.find((entry) => entry.sessionId === sessionId)?.updatedAt ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -218,15 +253,31 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       return { outcome: 'refused', reason: `PENDING_OVERDUE: attempt ${String(record.pending?.attempt)} started ${String(record.pending?.startedAt)} and never reported a session; not retrying blindly` };
     }
 
+    // The gate runs before the evidence read: once a card has lost the same conversation twice, no amount of
+    // evidence makes a third dispatch safe, and resolving first would only spend a `--list` to say so.
+    const preemptedSoFar = record?.consecutivePreempted ?? 0;
+    if (preemptedSoFar >= 2) {
+      return { outcome: 'refused', reason: `PREEMPTED_ESCALATE: ${String(preemptedSoFar)} consecutive preemptions; a human has to close or re-session the card before another dispatch` };
+    }
+
     // Any `pending` (overdue or not) or any `unverified` record goes through the evidence exit first: a
     // resume of an unproven conversation is the exact blind retry §2.3.1 forbids.
     let note: string | undefined;
     if (record !== null && (record.pending !== null || record.state === 'unverified')) {
       const resolved = await resolveBeforeDispatch(record, listing, at);
-      if (resolved.step === 'refused') return { outcome: 'refused', reason: resolved.reason };
+      if (resolved.step === 'refused') {
+        // The refusal itself can be the verdict: persist what the evidence proved (e.g. the run happened),
+        // then refuse. Writing it makes the next tick agree with this one instead of rediscovering it.
+        if (resolved.record !== undefined) {
+          await assertAllHeld(locks);
+          await writeRegistry(registryPath, { ...registry, workspace: request.workspaceDir, agents: upsert(registry.agents, resolved.record) });
+        }
+        return { outcome: 'refused', reason: resolved.reason };
+      }
       record = resolved.record;
       note = resolved.note;
     }
+
 
     const guard = guardDispatch(record, host);
     if (!guard.allowed) return { outcome: 'refused', reason: guard.reason };
@@ -248,8 +299,13 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
 
     const base = record ?? blankRecord(request, host, at);
     const withIntent = withPending(base, pending);
+    // Fence before the intent marker: an intent written by a process that already lost the lock is a phantom
+    // pending that the next tick has to resolve.
+    await assertAllHeld(locks);
     await writeRegistry(registryPath, { ...registry, workspace: request.workspaceDir, agents: upsert(registry.agents, withIntent) });
 
+    // Fence again immediately before the call: this is the one side effect that cannot be undone.
+    await assertAllHeld(locks);
     let outcome: DoubaoDispatchOutcome;
     try {
       outcome = await (request.run ?? dispatchDoubao)({
@@ -263,10 +319,12 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       // A listing we could not read is a deferred tick with no side effect: the intent marker is removed,
       // because leaving it behind turns a listing outage into an `overdue` record that refuses the card.
       if (error instanceof DoubaoListingDeferred) {
+        await assertAllHeld(locks);
         await writeRegistry(registryPath, { ...registry, workspace: request.workspaceDir, agents: upsert(registry.agents, clearPending(base, at)) });
         return { outcome: 'deferred', reason: error.detail };
       }
       if (error instanceof SessionMissingError) {
+        await assertAllHeld(locks);
         const finishedAt = new Date(now()).toISOString();
         const orphaned = clearPending({ ...withIntent, state: 'orphaned', previousSessionId: resumeId ?? null, previousSessionAt: resumeId === null ? (withIntent.previousSessionAt ?? null) : finishedAt, sessionId: null }, finishedAt);
         await writeRegistry(registryPath, { ...registry, workspace: request.workspaceDir, agents: upsert(registry.agents, orphaned) });
@@ -279,19 +337,23 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     const sessionId = outcome.result?.sessionId ?? resumeId ?? null;
     const verdict: DoubaoVerdict = outcome.verdict === 'dry-run' ? 'unverified' : outcome.verdict;
     const settledRun = runRecord(pending, outcome, finishedAt);
+    const clean = verdict === 'success' || verdict === 'degraded';
     const settled: RegistryRecordV2 = {
       ...withIntent,
       sessionId,
       state: stateForVerdict(verdict),
       status: 'idle',
       lastRun: settledRun,
-      ...(verdict === 'success' || verdict === 'degraded' ? { contextBaselineAt: settledRun.startedAt } : {})
+      // The counter has to survive a preemption for the gate above to mean anything: `pending` is kept, so
+      // `lastRun.attempt` alone cannot say whether the last two runs both lost the conversation.
+      consecutivePreempted: verdict === 'preempted' ? preemptedSoFar + 1 : 0,
+      ...(clean ? { contextBaselineAt: await baselineAfter(listing, sessionId) } : {})
     };
     // An `unverified` verdict is the evidence chain, not the end of it: the pending marker stays so the next
     // tick resolves §2.3.1 against the listing instead of spawning a second conversation for this card.
     const next = verdict === 'unverified' || verdict === 'preempted' ? { ...settled } : clearPending(settled, finishedAt);
-    // Fencing: if the beat found a different owner at this path, this process no longer speaks for the card.
-    locks[0]?.assertHeld();
+    // Fencing: every lock is re-read, not just remembered, before the verdict becomes a fact on disk.
+    await assertAllHeld(locks);
     await writeRegistry(registryPath, { ...registry, workspace: request.workspaceDir, agents: upsert(registry.agents, next) });
     return { outcome: 'dispatched', verdict, mode: outcome.mode, sessionId, attempt, ...(note === undefined ? {} : { note }) };
   } finally {

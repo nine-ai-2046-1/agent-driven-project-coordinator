@@ -134,6 +134,19 @@ test('an unreadable listing never auto-clears anything', () => {
   assert.equal(exit.retry, false);
 });
 
+test('a listing that predates the baseline proves nothing, even with no card comment and no git move', () => {
+  const exit = resolveUnverified({
+    sessionId: '38459709161696514',
+    listing: { complete: true, sessions: [{ sessionId: '38459709161696514', updatedAt: '2026-12-15T23:00:00Z' }] },
+    baselineUpdatedAt: '2026-12-16T00:00:00Z',
+    cardCommentAfterPending: false,
+    gitActivityAfterPending: false
+  });
+  assert.equal(exit.outcome, 'unverified', 'an older stamp is not an unchanged stamp');
+  assert.equal(exit.retry, false);
+  assert.match(exit.reason, /older than the recorded baseline/);
+});
+
 test('a first dispatch that never reported an id is never retried automatically', () => {
   const silent = resolveUnverified({
     sessionId: null,

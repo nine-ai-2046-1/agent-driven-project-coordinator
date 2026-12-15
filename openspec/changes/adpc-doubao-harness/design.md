@@ -224,12 +224,18 @@ whoever resolves it must first look, and the look is three cheap reads, not a gu
 
 | Evidence (after `pending.startedAt`) | Reading | Resolution |
 |---|---|---|
-| id present in `--list --all` **and** `updated_at` moved | the run happened, the envelope was lost | `active`, `lastRun.verdict="unverified-resolved"`, `contextBaselineAt` refreshed, one `CHECK-PROGRESS` comment on the card. **No retry.** |
-| id present, `updated_at` unchanged, no new card comment, no new git activity | the run never got going | `active`, one retry permitted (`attempt+1`) — the **only** path where a retry is allowed |
+| id present in `--list --all` **and** `updated_at` moved | the conversation was written to, but nobody proved what it delivered | `refused` with `PROGRESS_UNREPORTED`, the settled record written under the lock, one `CHECK-PROGRESS` comment on the card. **No dispatch, no retry** — "something happened" is not "the brief was delivered", so the tick records the fact and stops *(review round 2)* |
+| id present, `updated_at` unchanged, no new card comment, no new git activity | the run never got going | `active`, one retry permitted (`attempt+1`) — the **only** path where a dispatch retry is allowed (and, for a `preempted` run, only while `consecutivePreempted < 2`; §4.3.1) |
+| id present, `updated_at` **older** than `contextBaselineAt` | the listing and the record disagree about this conversation | `unverified` — an older stamp is not an unchanged stamp, and the record may be pointing at the wrong conversation *(review round 2)* |
 | id absent from `--list --all` | the conversation is gone | `orphaned` → next dispatch spawns a replacement, `previousSessionId` kept |
 | the listing itself fails, or two sources disagree | cannot tell | stays `unverified`, the card gets an escalation comment with the evidence collected, and the issue is skipped until a human or the doctor resolves it |
 
-Who resolves it: the next tick may resolve the first three rows automatically, because each is a
+The baseline the middle rows compare against is the `updated_at` the listing reports **after** the run
+settled, re-read by `baselineAfter()` — not `pending.startedAt`, which is our own clock and would make
+"moved" a tautology *(review round 2, blocker #5)*. A listing that cannot be re-read leaves the
+baseline `null`, which the middle rows treat as "no comparison" and therefore as `unverified`.
+
+Who resolves it: the next tick may resolve the rows that make a positive statement automatically, because each is a
 positive statement about the conversation; the fourth row requires `adpc doctor` (or a human) and is
 never auto-cleared. Default-fail direction: no dispatch, no retry, no "probably fine".
 
@@ -464,6 +470,17 @@ recycled pid makes a dead lock look alive.
   three-process one.
 - **Hold time** is short (registry read → write) except for the spawn case, where the spawn itself is
   inside the issue lock because its only output is the new id.
+- **The reclaim mutex is a lock like any other.** `.reclaim` is created with `link()` and, while held,
+  is heartbeated every 30 s and re-verified (`assertMutexHeld`) immediately before the `rename` that
+  takes the stale lock away. Round 2 is right that a mutex without a heartbeat is a 3-heartbeat alarm
+  clock: a reclaimer that stalls would come back to find its mutex declared stale, a second reclaimer
+  inside, and both of them renaming successors. A heartbeat plus a read-before-rename makes a stalled
+  reclaimer fail loudly (`LockLost`) instead of moving a lock it no longer owns.
+- **Holding is a live claim, not a remembered one.** `assertHeld()` is `async` and re-reads the file
+  (`readTokenOrNull`) rather than trusting the cached flag, and `assertAllHeld(handles)` re-reads every
+  lock a run holds. It is called before each write and before each dispatch — intent, spawn/resume,
+  deferred, session-missing and verdict — because a suspended process wakes up with a stale belief about
+  its own lock, and the write it is about to make is exactly the write the lock exists to guard.
 
 **In-lock vs out-of-lock work.** The registry, the preflight read and the verdict write are inside; the
 Linear side effects are **outside**:
@@ -532,6 +549,21 @@ preemption. Retrying forever is how a card oscillates between two half-finished 
 4. The attempt counter is never reset by a preemption, only by a definite verdict (`success`,
    `degraded`, `failed`). A run that keeps being interrupted therefore reaches a human instead of
    consuming the queue forever.
+
+**What the code does today (review round 2).** The count lives on the record as
+`consecutivePreempted`, is incremented on every `preempted` verdict and cleared on every definite one.
+`runDoubaoCard` enforces the stop **before** it spends a listing read:
+
+- `consecutivePreempted === 1` with an inconclusive evidence read → one resend, reported as
+  `note: "PREEMPTED_RECONCILE: dispatch 1 of 2 lost the conversation…"`. This is the reconcile pass of
+  step 2: the resend *is* the reconcile, because the adapter cannot read `git` state on the card's
+  behalf and a reconcile comment without one would be prose.
+- `consecutivePreempted >= 2` → `refused` with `PREEMPTED_ESCALATE` and no dispatch. That is step 3,
+  applied one strike earlier than written above: two collisions are already evidence that a human owns
+  the conversation, and the cost of being wrong is one stalled card rather than a third half-run.
+- The card-facing half (the reconcile comment, `AssigneeHaveFeedback`) belongs to the caller that owns
+  Linear — `runDoubaoCard` returns the reason and never writes a comment itself (§4.1). Wiring that
+  caller is P2; until then the escalation is visible in the run report and the failure list.
 
 ### 4.4 What rejecting ACP costs (D8)
 

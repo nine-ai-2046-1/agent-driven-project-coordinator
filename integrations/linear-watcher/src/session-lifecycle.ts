@@ -157,6 +157,11 @@ export function resolveUnverified(evidence: UnverifiedEvidence): UnverifiedExit 
   if (updated > baseline) {
     return { outcome: 'active', via: 'updated-at-moved', retry: false, comment: 'CHECK-PROGRESS', sessionId };
   }
+  if (updated < baseline) {
+    // Older than what we recorded: the listing and the record disagree about this conversation, which is not
+    // "unchanged" and certainly not "never started". Only a human (or `doctor`) can say which is right.
+    return { outcome: 'unverified', retry: false, reason: `the listing's updated_at (${entry.updatedAt ?? ''}) is older than the recorded baseline (${evidence.baselineUpdatedAt})` };
+  }
   // Unchanged, and only unchanged: all three conditions must be positively established before a retry.
   if (evidence.cardCommentAfterPending === false && evidence.gitActivityAfterPending === false) {
     return { outcome: 'active', via: 'never-started', retry: true, sessionId };

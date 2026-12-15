@@ -95,8 +95,19 @@ test('a displaced owner learns it lost instead of beating on the successor', asy
     await writeFile(file, JSON.stringify(token({ lockId: 'successor' })), { mode: 0o600 });
     await handle.heartbeat();
     assert.equal(handle.lost(), true);
-    assert.throws(() => handle.assertHeld());
+    await assert.rejects(handle.assertHeld(), /LOCK_LOST/);
     await handle.release();
+  } finally { await rm(locks, { recursive: true, force: true }); }
+});
+
+test('assertHeld re-reads the file, so a suspended owner cannot write a stale verdict', async () => {
+  const locks = await dir();
+  try {
+    const handle = await acquireLock(locks, 'workspace', null, { host, probe: probe(true), timings });
+    // No heartbeat between the swap and the check: the cached flag still says "held".
+    await writeFile(handle.file, JSON.stringify(token({ lockId: 'successor' })), { mode: 0o600 });
+    assert.equal(handle.lost(), false);
+    await assert.rejects(handle.assertHeld(), /LOCK_LOST/);
   } finally { await rm(locks, { recursive: true, force: true }); }
 });
 

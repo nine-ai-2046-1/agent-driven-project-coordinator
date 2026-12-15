@@ -215,27 +215,69 @@ test('an unverified record blocks the issue until the evidence is resolved', asy
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('a resolved unverified record with a moved listing resumes instead of staying blocked', async () => {
+test('a moved listing is recorded as work done, never re-dispatched', async () => {
   const dir = await workspace();
   try {
     await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
     const read = await readRegistry(join(dir, 'agent-registry.json'));
     assert.equal(read.ok, true);
     if (!read.ok) return;
-    const baseline = '2026-12-16T00:00:00Z';
     await writeRegistry(join(dir, 'agent-registry.json'), {
       version: 1, schemaVersion: 2, workspace: dir,
-      agents: [{ ...read.registry.agents[0]!, state: 'unverified', contextBaselineAt: baseline, pending: null }]
+      agents: [{ ...read.registry.agents[0]!, state: 'unverified', contextBaselineAt: '2026-12-16T00:00:00Z', pending: null }]
     });
-    let resumed: string | undefined;
+    let called = false;
     const result = await runDoubaoCard(request({
       workspaceDir: dir,
       listing: async () => ({ complete: true, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: '2026-12-16T00:10:00Z', cwd: null }] }),
-      run: async (options) => { resumed = options.sessionId; return { ...ok('38459709161696514'), mode: 'resume', requestedSessionId: '38459709161696514' }; }
+      run: async () => { called = true; return ok('38459709161696514'); }
     }));
-    assert.equal(result.outcome, 'dispatched');
-    assert.equal(resumed, '38459709161696514');
-    assert.match(result.outcome === 'dispatched' ? result.note ?? '' : '', /CHECK-PROGRESS/);
+    // §2.3.1 `updated-at-moved` is `retry: false`: the run happened, so the answer is a progress request.
+    assert.equal(result.outcome, 'refused');
+    assert.match(result.outcome === 'refused' ? result.reason : '', /PROGRESS_UNREPORTED/);
+    assert.equal(called, false);
+    const after = await readRegistry(join(dir, 'agent-registry.json'));
+    const record = after.ok ? after.registry.agents[0] : undefined;
+    assert.equal(record?.state, 'active');
+    assert.equal(record?.pending, null);
+    assert.equal(record?.contextBaselineAt, '2026-12-16T00:10:00Z');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a clean verdict records the baseline the listing reports, not our own start stamp', async () => {
+  const dir = await workspace();
+  try {
+    let calls = 0;
+    await runDoubaoCard(request({
+      workspaceDir: dir,
+      listing: async () => {
+        calls += 1;
+        // One read per run: the baseline must be *this* read, not the run's own clock.
+        return { complete: true as const, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: '2026-12-16T00:20:00Z', cwd: null }] };
+      },
+      run: async () => ok('38459709161696514')
+    }));
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    const record = read.ok ? read.registry.agents[0] : undefined;
+    assert.equal(record?.contextBaselineAt, '2026-12-16T00:20:00Z');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('two preemptions in a row stop the card instead of looping', async () => {
+  const dir = await workspace();
+  try {
+    const listing = async () => ({ complete: true as const, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: '2026-12-16T00:00:00Z', cwd: null }] });
+    const preempted = async (): Promise<DoubaoDispatchOutcome> => ({ ...ok('38459709161696514'), mode: 'resume', requestedSessionId: '38459709161696514', verdict: 'preempted', result: { verdict: 'preempted', sessionId: '38459709161696514', content: null, codes: [], denials: [], stdoutTail: '', reason: 'interrupted' } });
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const first = await runDoubaoCard(request({ workspaceDir: dir, listing, run: preempted }));
+    assert.equal(first.outcome === 'dispatched' ? first.verdict : '', 'preempted');
+    const second = await runDoubaoCard(request({ workspaceDir: dir, listing, run: preempted }));
+    assert.equal(second.outcome === 'dispatched' ? second.verdict : '', 'preempted');
+    let called = false;
+    const third = await runDoubaoCard(request({ workspaceDir: dir, listing, run: async () => { called = true; return preempted(); } }));
+    assert.equal(third.outcome, 'refused');
+    assert.match(third.outcome === 'refused' ? third.reason : '', /PREEMPTED_ESCALATE/);
+    assert.equal(called, false);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

@@ -67,6 +67,12 @@ export interface RegistryRecordV2 {
   /** `updated_at` of the session as re-read *after* the run, never `lastRun.endedAt` (§2.1 rule 3). */
   contextBaselineAt: string | null;
   pending: RegistryPending | null;
+  /**
+   * How many runs in a row were preempted. The gate is the reason this is stored rather than derived: a
+   * preempted run keeps its `pending`, so `lastRun.attempt` alone cannot say whether the *last two* runs both
+   * lost the session to another writer.
+   */
+  consecutivePreempted?: number;
   /** Required fields this record failed to carry; a non-empty list makes the record `unverified`. */
   defects?: string[];
 }
@@ -116,6 +122,7 @@ function normaliseRecord(raw: Record<string, unknown>): RegistryRecordV2 {
     lastRun: (raw['lastRun'] as RegistryRun | null) ?? null,
     contextBaselineAt: typeof raw['contextBaselineAt'] === 'string' ? raw['contextBaselineAt'] : null,
     pending: (raw['pending'] as RegistryPending | null) ?? null,
+    ...(Number.isSafeInteger(raw['consecutivePreempted']) ? { consecutivePreempted: raw['consecutivePreempted'] as number } : {}),
     ...(defects.length > 0 ? { defects } : {})
   };
 }
