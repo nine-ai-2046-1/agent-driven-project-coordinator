@@ -5,11 +5,11 @@ This is the operator- and agent-facing contract for the polling watcher. It docu
 comment on the wrong status, a card moved back to `Backlog` that nobody re-picked, an escalation written to a
 status nobody was listening to, and a rejection that only existed for one tick.
 
-Line numbers are for `main` = `b5c5f00` (0.3.1); any later merge that touches these five files shifts them, so
+Line numbers are for `main` = `b5c5f00` (0.3.1); any later merge that touches these six files shifts them, so
 re-check the anchors in the same PR that moves the code — an out-of-date anchor is how this document first went
 wrong. Normative sources, in order: `src/types.ts` (`StatusPolicy`, defaults), `src/dispatch.ts` (the decisions),
-`src/watcher.ts` (order and persistence), `src/validate.ts` (flags), `src/watcher-notes.ts` (what the watcher
-itself writes). If they disagree with this file, the code wins and this file is the bug.
+`src/watcher.ts` (order and persistence), `src/validate.ts` (flags), `src/linear.ts` (what gets read at all, and
+therefore what is even visible to the gates), `src/watcher-notes.ts` (what the watcher itself writes). If they disagree with this file, the code wins and this file is the bug.
 
 ## 1. The status is the instruction; the comment is only the payload
 
@@ -46,7 +46,7 @@ Two things the code does **not** distinguish, although humans do:
 | In `queue`, marker already set | Nothing. The queue is rebuilt from the live snapshot every tick, so a card that merely **stays** in `Backlog` is not re-run | `dispatch.ts:110` |
 | Seen in **any** status outside `queue` | Marker deleted, so a later return to `queue` is eligible again | `dispatch.ts:104` |
 | Queued, then dispatched | `NEW-ISSUE`, then the id is removed from the queue; **at most one new card per tick** | `watcher.ts:218-231`, `dispatch.ts:156-165` |
-| Queued, but the project is busy | Deferred while the project's session is `active` inside the busy TTL (default 30 min, `dispatch.ts:13`) — and this is **completely silent**: `nextNewIssueDispatch` returns before `runCard`, so no note is posted. The `[DEFERRED]` note comes from a different path: the doubao harness's deferred *outcome*, after three consecutive deferrals (`watcher.ts:174-176`) | `dispatch.ts:63-65`, `dispatch.ts:156-159` |
+| Queued, but the project is busy | Deferred while the project's session is `active` inside the busy TTL (default 30 min, `dispatch.ts:13`) — and this is **completely silent**: `nextNewIssueDispatch` returns before `runCard`, so no note is posted. The `DEFERRED_CAP` note comes from a different path: the doubao harness's deferred *outcome*, after three consecutive deferrals (`watcher.ts:174-176`) | `dispatch.ts:63-65`, `dispatch.ts:156-159` |
 | In `feedback`, latest comment is new and non-viewer | `FEEDBACK`; the comment id is recorded only **after** a successful dispatch | `dispatch.ts:72-77`, `watcher.ts:204-205` |
 | In `feedback`, latest comment is the viewer's, or already processed | Nothing. A viewer comment can therefore **mask** an older non-viewer comment indefinitely | `dispatch.ts:73` |
 | Latest comment body is `[CHECK-PROGRESS]` / `[CHECK-AGENTS]` | Delivered as a control command, not as prose | `dispatch.ts:74-75` |
@@ -71,14 +71,15 @@ Three consequences that are easy to miss:
 
   Inert means inert **to this watcher's dispatch**, not "nobody will ever read it". The reviewer is the one who
   listens on this status, and their tooling is not this watcher: a reviewer agent that wakes on new comment
-  activity does pick the comment up. So a comment written while the card sits on `ReadyForReview` reaches the
-  **reviewer** and never the worker — which is the correct audience, and the reason this is not a lost handoff.
+  activity does pick the comment up. So a comment written while the card sits on `ReadyForReview` does not
+  dispatch to the worker while the card sits here; it may reach a reviewer whose tooling watches comments — which
+  is the correct audience, and the reason this is not a lost handoff.
 
   Splitting that claim by its evidence, because only half of it is ours: the code half is `watcher.ts:193` — the
   comment loop `continue`s on any status not in `policy.feedback` — and that is a fact about our dispatch. The
   other half (the reviewer's own reader waking on comment activity) is **not in this repo** and cannot be
-  anchored here; it is observed behaviour in the NIN workflow, and it would keep holding even if this watcher
-  never ran. Treat the code half as normative and this half as observation.
+  anchored here; it is observed behaviour in the NIN workflow. Treat the code half as normative and this half as
+  observation.
 - **Cards outside the watcher's scope are not seen at all.** With `--project-id` set, a card in another project
   never gets its marker cleared and never has its transition observed.
 
@@ -134,12 +135,12 @@ wrong — is the handback.
 | Who you are | Who you need | What to do |
 | --- | --- | --- |
 | Requester / reviewer handing work **to** the worker | worker | Move to a `feedback` status the worker listens on (`InProgress` for ordinary changes; `ReviewHaveFeedback` if your deployment adds it to `--feedback-status`, §5.4), and comment what to change |
-| Worker handing work **back** for review | reviewer / requester | Move to **`ReadyForReview`** — the status move is the whole signal, and a comment there is inert by default (§2). Comment for the human record, not to wake anyone |
+| Worker handing work **back** for review | reviewer / requester | Move to **`ReadyForReview`** — the status move is the whole signal, and a comment there is inert by default (§2). Comment for the human record and for the reviewer, not to wake the worker |
 | Worker has a question | requester | `AssigneeHaveFeedback` + comment (see §5.2 for what that status does and does not do) |
 | Requester answers | worker | Back to the worker's `feedback` status + comment |
-| Nobody has started it yet | worker | New card, `Backlog`, assigned — the **only** moment `Backlog` is the right answer |
+| Nobody has started it yet | worker | New card: born in `Triage` via CLI/API, so move it to **`Backlog`** *and* assign it — the only moment `Backlog` is the right answer, and assigning without the move wakes nobody (§6) |
 
-Not exceptions, but mistakes: use `ReviewHaveFeedback` for worker→reviewer (that name is reviewer→worker in our
+Mistakes, not exceptions: using `ReviewHaveFeedback` for worker→reviewer (that name is reviewer→worker in our
 workflow); re-`Backlog` a card that has already been picked, unless you watched it leave the queue and come
 back (§3.2); park anything in `Todo`; rely on a comment alone.
 
@@ -199,7 +200,7 @@ code does, and it only ever goes to the project's main worker session.
 | `ReviewRejected` | unstarted | the worker: rejected, do it again | `REVISION` on entry; `FEEDBACK` for follow-up comments (both are defaults) |
 | `ReadyForReview` | completed | the reviewer / requester: reading zone | **none** — deliberately not a feedback status (§2) |
 | `ReviewAccepted` | completed | the owner, for closing out | none |
-| `AssigneeHaveFeedback` | started | **worker → requester**: a question is waiting | none under the parking-spot model (§5.2); `FEEDBACK` to the *worker* if you add it to `feedback`, as §5.4 does |
+| `AssigneeHaveFeedback` | started | **worker → requester**: a question is waiting | none under the parking-spot model (§5.2); commented on by the requester, so it is not a `feedback` entry (§5.4 adds `ReviewHaveFeedback`, not this one) |
 | `Agent-idle` | backlog | an agent's own state marker | none |
 | `Agent-working` | started | an agent's own state marker | none |
 | `Done` | completed | nobody | none; marker cleared |
@@ -211,21 +212,22 @@ Two rows in that table are traps in practice, and both are about creation rather
 - A card created from the CLI or the API is born in `Triage`. It is not in `queue`, so **assigning it dispatches
   nothing** — the assignee is never woken. Set the assignee *and* move it to `Backlog`; only the move into
   `queue` produces `NEW-ISSUE`. `Triage` is a creation default, not a stage of your workflow.
-- `Todo` is equally silent, but with no way out: it is in no list at all. Neither status is a "hold here and
+- `Todo` is equally silent, and has no watcher-driven way out: it is in no list at all. Neither status is a "hold here and
   someone will pick it up later" status, and the watcher will never complain that a card is sitting in either.
 
 Where that comes from, in code rather than in style (all of it on `b5c5f00`):
 
-- Visibility is not dispatch. `linear.ts:119-131` reads *every* issue assigned to the viewer with no status
+- Visibility is not dispatch. `linear.ts:119-138` reads *every* issue assigned to the viewer with no status
   filter, so a `Triage` card is in `visible` on every tick — and still does nothing, because both dispatch
   gates are status gates: `queueNewIssues` only adds statuses in `policy.queue` and prunes everything else
   (`dispatch.ts:101-110`, gates at `104` and `109`), and the comment loop `continue`s before
   `commentDispatch` unless the status is in `policy.feedback` or entering `revision` (`watcher.ts:193`).
 - `Triage` and `Todo` are in none of the three default lists (`types.ts:107-111`: `queue: ['Backlog']`,
   `feedback: ['InProgress', 'InReview', 'ReviewRejected']`, `revision: ['ReviewRejected']`), which is exactly
-  why assignment alone cannot wake anyone. Nothing in the code special-cases `triage` as a *type*: `statusType`
-  is parsed and validated (`validate.ts:64`) and then never read, so every gate is an exact string compare on
-  the status name.
+  why assignment alone cannot wake anyone in this watcher. Nothing special-cases `triage` as a *type*: `statusType`
+  is parsed and validated (`validate.ts:64`) and no dispatch gate reads it, so every gate is an exact string
+  compare on the status name. (Said narrowly — "no gate reads it", not "nothing reads it", which these sources do
+  not prove.)
 
 ## 7. Known gaps
 
@@ -236,7 +238,7 @@ Where that comes from, in code rather than in style (all of it on `b5c5f00`):
 - **Comment delivery is "latest only"**: no replay, a newer viewer comment masks an older non-viewer one, and
   editing a processed comment does not re-send it.
 - **Capacity is invisible on the board**: a card can wait behind the busy gate and the one-per-tick rule with
-  nothing posted at all — the busy gate has no note; the `[DEFERRED]` after three ticks belongs to the doubao
+  nothing posted at all — the busy gate has no note; the `DEFERRED_CAP` note after three ticks belongs to the doubao
   harness's deferred outcome, not to that gate.
 - **Scope**: cards outside the watched project(s) are not seen at all — no marker clearing, no transitions.
 - **`ReadyForReview` inert is configuration**, not enforced code; nothing warns you if you add it to `feedback`.
