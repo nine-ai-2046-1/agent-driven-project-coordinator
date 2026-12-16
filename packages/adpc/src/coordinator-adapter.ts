@@ -15,10 +15,12 @@ export const capabilities: Record<HarnessName, AdapterCapability> = {
   opencode: { harness: 'opencode', staticIntegration: true, sessionLifecycle: true, startSupported: true, stopSupported: true, reason: 'OpenCode supports explicit project session continuation with --session' },
   copilot: { harness: 'copilot', staticIntegration: true, sessionLifecycle: false, startSupported: false, stopSupported: false, reason: 'No supported scripted Copilot session continuation is evidenced' },
   cursor: { harness: 'cursor', staticIntegration: true, sessionLifecycle: false, startSupported: false, stopSupported: false, reason: 'No supported scripted Cursor session continuation is evidenced' },
-  // Registered so the harness name is total, refused so the capability stays honest: the Doubao
-  // dispatcher is task 2.8, and `setup-probe` already reports whether the CLI *itself* can continue a
-  // session (version floor 2.39.1). This entry is about what adpc can do, not what doubao can do.
-  doubao: { harness: 'doubao', staticIntegration: true, sessionLifecycle: false, startSupported: false, stopSupported: false, reason: 'Doubao CLI dispatch lands in P1 (task 2.8); coordinator start/stop is refused until the adapter ships' }
+  // Doubao has no coordinator session to resume: there is no `--session` to hand a prompt to, and the
+  // conversation lives in the watcher's own registry record (§2.1). So start/stop manage the poller and
+  // nothing else — `sessionLifecycle: false` is the honest answer to "can adpc continue a Doubao session",
+  // while `startSupported: true` answers "can adpc run the Doubao watcher", which is the question an
+  // operator asks when they type `pc-start-coordinator doubao`.
+  doubao: { harness: 'doubao', staticIntegration: true, sessionLifecycle: false, startSupported: true, stopSupported: true, reason: 'Doubao owns its conversation in the watcher registry record; start/stop manage the poller only' }
 };
 
 export interface CoordinatorOptions { paths: AdpcPaths; harness: HarnessName; cwd?: string; intervalMs: number; projectId: string; version: string; force?: boolean; graceMs?: number; executable?: string; watcherPayload?: string; monitorConfig?: string }
@@ -26,8 +28,9 @@ export interface CoordinatorOptions { paths: AdpcPaths; harness: HarnessName; cw
 export async function startCoordinator(options: CoordinatorOptions): Promise<CoordinatorReport> {
   const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
   const capability = capabilities[options.harness];
-  if (!capability.sessionLifecycle || !capability.startSupported) throw unsupported(options.harness, 'start');
+  if (!capability.startSupported) throw unsupported(options.harness, 'start');
   if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
+  if (options.harness === 'doubao') return await startDoubaoWatcher(options);
   const session = await loadExistingSession(options);
   await ensureAgentRegistry(session.canonicalCwd);
   await resumeOpenCode(options, session.sessionId, '/pc-start-coordinator');
@@ -40,14 +43,33 @@ export async function startCoordinator(options: CoordinatorOptions): Promise<Coo
 export async function stopCoordinator(options: CoordinatorOptions): Promise<CoordinatorReport> {
   const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
   const capability = capabilities[options.harness];
-  if (!capability.sessionLifecycle || !capability.stopSupported) throw unsupported(options.harness, 'stop');
+  if (!capability.stopSupported) throw unsupported(options.harness, 'stop');
   if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-stop monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
+  if (options.harness === 'doubao') return await stopDoubaoWatcher(options);
   const session = await loadExistingSession(options);
   const watcher = await stopWatcher({ paths: options.paths, cwd: session.canonicalCwd, force: options.force ?? false, ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }) });
   await resumeOpenCode(options, session.sessionId, '/pc-stop-coordinator');
   const inactive: CoordinatorSession = { ...session, status: 'inactive', updatedAt: now() };
   await atomicJson(sessionPath(session.canonicalCwd), inactive);
   return { ok: true, harness: options.harness, sessionId: inactive.sessionId, canonicalCwd: inactive.canonicalCwd, watcherStatus: watcher.status === 'stopped' ? 'stopped' : 'stopped', updatedAt: inactive.updatedAt, changed: true };
+}
+
+/**
+ * The Doubao start path: no session file, no `resumeOpenCode`, no fabricated session id. The registry
+ * record the watcher writes on its first dispatch *is* the session, so there is nothing to pre-bind here —
+ * and pretending otherwise would leave an `adpc-session.json` claiming a session that does not exist.
+ */
+async function startDoubaoWatcher(options: CoordinatorOptions): Promise<CoordinatorReport> {
+  const cwd = canonicalCwd(options.cwd ?? process.cwd());
+  await ensureAgentRegistry(cwd);
+  const watcher = await startWatcher({ paths: options.paths, cwd, intervalMs: options.intervalMs, projectId: options.projectId, version: options.version, harness: 'doubao', ...(options.watcherPayload ? { payload: options.watcherPayload } : {}), ...(options.monitorConfig ? { monitorConfig: options.monitorConfig } : {}) });
+  return { ok: true, harness: 'doubao', sessionId: '', canonicalCwd: cwd, watcherStatus: 'running', updatedAt: now(), changed: watcher.changed };
+}
+
+async function stopDoubaoWatcher(options: CoordinatorOptions): Promise<CoordinatorReport> {
+  const cwd = canonicalCwd(options.cwd ?? process.cwd());
+  const watcher = await stopWatcher({ paths: options.paths, cwd, force: options.force ?? false, ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }) });
+  return { ok: true, harness: 'doubao', sessionId: '', canonicalCwd: cwd, watcherStatus: watcher.status === 'running' ? 'running' : 'stopped', updatedAt: now(), changed: true };
 }
 
 export async function loadExistingSession(options: Pick<CoordinatorOptions, 'cwd'|'harness'>): Promise<CoordinatorSession> {

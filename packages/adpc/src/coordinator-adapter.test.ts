@@ -107,3 +107,32 @@ test('coordinator command rejects freshly configured monitor project before sess
 test('capability records distinguish static support from lifecycle support', () => {
   assert.equal(capabilities.opencode.sessionLifecycle, true); assert.equal(capabilities.copilot.staticIntegration, true); assert.equal(capabilities.copilot.sessionLifecycle, false); assert.equal(capabilities.cursor.sessionLifecycle, false);
 });
+
+test('Doubao can run the watcher without pretending to own a resumable session', () => {
+  // Two different questions, two different answers: P1's dispatcher makes the poller runnable, and the
+  // absence of `--session` keeps session lifecycle honest. Collapsing them is how a harness ends up
+  // advertising a resume it will refuse at runtime.
+  assert.equal(capabilities.doubao.startSupported, true);
+  assert.equal(capabilities.doubao.stopSupported, true);
+  assert.equal(capabilities.doubao.sessionLifecycle, false);
+});
+
+test('Doubao start needs no adpc-session.json and hands the watcher --harness doubao', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-doubao-start-'));
+  try {
+    const f = await fixture(root);
+    const report = await startCoordinator({ paths: f.paths, harness: 'doubao', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.2.0', watcherPayload: f.payload });
+    assert.equal(report.harness, 'doubao');
+    assert.equal(report.sessionId, '', 'no session id is invented for a harness that has no session to bind');
+    assert.equal(report.watcherStatus, 'running');
+    const registry = await readFile(join(f.project, 'agent-registry.json'), 'utf8');
+    assert.match(registry, /"agents"\s*:\s*\[\]/, 'the record the watcher fills in starts empty');
+    // The session file the fixture seeded is OpenCode's; a Doubao start must neither resume it nor rewrite it.
+    const session = JSON.parse(await readFile(join(f.project, '.project-coordinator', 'adpc-session.json'), 'utf8'));
+    assert.equal(session.harness, 'opencode');
+    assert.equal(session.status, 'inactive');
+    const calls = await readFile(f.calls, 'utf8').catch(() => '');
+    assert.equal(calls.includes('pc-start-coordinator'), false, 'no coordinator prompt is sent to any CLI');
+    await stopCoordinator({ paths: f.paths, harness: 'doubao', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.2.0' });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

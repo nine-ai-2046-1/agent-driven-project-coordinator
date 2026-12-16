@@ -1,15 +1,18 @@
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, commentDispatch, dispatchOpenCode, isFreshActive, nextNewIssueDispatch, queueNewIssues, revisionDispatch, staleActiveAgents, type Dispatch } from './dispatch.js';
+import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, commentDispatch, nextNewIssueDispatch, queueNewIssues, revisionDispatch, staleActiveAgents, type Dispatch } from './dispatch.js';
+import { dispatcherFor, type CardContext, type Harness } from './dispatcher.js';
 import { getLatestComment, getProjectIssues, validateProjectAuth } from './linear.js';
-import { acquireLock, atomicWriteJson, readJsonFile, readRegularFile, withDeadline } from './process.js';
+import { acquireLock, atomicWriteJson, readJsonFile, withDeadline } from './process.js';
 import { DEFAULT_STATUS_POLICY, type Options, type Registry, type WatcherState } from './types.js';
 import { loadValidatedState, parseRegistry } from './validate.js';
-import { releaseClaim } from './release.js';
 import { filterMonitorIssues, loadMonitorBoundary } from './monitor.js';
 import { reconcileMonitor, type ReconcileResult } from './reconcile.js';
+import { checkVersionOnce } from './version-policy.js';
+import { postProgressNote } from './watcher-notes.js';
 
-export interface PollResult { dispatches: number; queued: number; deferred: boolean; monitor?: ReconcileResult }
+/** `version` is present only for the Doubao harness, so a caller can tell "refused" from "waiting on a floor". */
+export interface PollResult { dispatches: number; queued: number; deferred: boolean; monitor?: ReconcileResult; version?: string }
 
 async function loadRegistry(workspaceDir: string): Promise<Registry> {
   const path = join(workspaceDir, 'agent-registry.json');
@@ -43,29 +46,6 @@ function seedLegacyDispatched(state: WatcherState): void {
   if (state.backlogSeeded) return;
   for (const issueId of state.dispatchedNewIssues) state.backlogDispatched[issueId] = true;
   state.backlogSeeded = true;
-}
-
-/**
- * A dispatch child that times out has already been started, so it may well have delivered the work before the
- * deadline killed it. Retrying on the next tick would then run the same issue twice, which is the failure mode
- * that matters to an operator. So a `DISPATCH_TIMEOUT` on `opencode run` counts as dispatched and is logged as
- * unconfirmed; every other failure still propagates and leaves the state untouched.
- */
-async function dispatchOrRecordUnconfirmed(
-  candidates: string[],
-  event: Dispatch,
-  workspaceDir: string,
-  dryRun: boolean,
-  dispatchTimeoutMs: number
-): Promise<boolean> {
-  try {
-    return await dispatchToFirstLiveSession(candidates, event, workspaceDir, dryRun, dispatchTimeoutMs) !== null;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (!/^DISPATCH_TIMEOUT: opencode dispatch/.test(message)) throw error;
-    console.error(`linear-watcher: DISPATCH_UNCONFIRMED ${event.issueId ?? event.projectId} — ${message}; recorded as dispatched so the next tick does not run it twice`);
-    return true;
-  }
 }
 
 export async function poll(options: Options): Promise<PollResult> {
@@ -102,6 +82,53 @@ export async function poll(options: Options): Promise<PollResult> {
   seedLegacyDispatched(state);
   queueNewIssues(state, options.projectId, visible, policy);
 
+  const harness: Harness = options.harness ?? 'opencode';
+  const dispatcher = dispatcherFor(harness);
+  // 2.14: below the tested floor nothing is dispatched; above it the operator is told once per new version
+  // instead of once per tick, which is the difference between a notice and a log flood.
+  const version = harness === 'doubao' ? await checkVersionOnce(state, options) : null;
+  if (version?.below === true) {
+    await atomicWriteJson(options.statePath, state);
+    return { dispatches: 0, queued: state.pendingNewIssues[options.projectId]?.length ?? 0, deferred: true, ...(version.version === null ? {} : { version: version.version }) };
+  }
+
+  const runCard = async (issue: typeof visible[number], event: Dispatch, comment?: Awaited<ReturnType<typeof getLatestComment>>): Promise<boolean> => {
+    const context: CardContext = {
+      workspaceDir,
+      projectWorkspace: projectDir,
+      projectId: options.projectId,
+      identifier: issue.identifier,
+      dispatch: event,
+      issue,
+      ...(comment === undefined ? {} : { comment }),
+      cardStatus: issue.status,
+      registry,
+      nowMs,
+      busyTtlMs,
+      dryRun: options.dryRun,
+      timeoutMs: dispatchTimeoutMs,
+      ...(version?.version == null ? {} : { cliVersion: version.version })
+    };
+    const outcome = await dispatcher.run(context);
+    switch (outcome.kind) {
+      case 'dispatched':
+        if (outcome.note) console.error(`linear-watcher: ${issue.identifier} ${outcome.note}`);
+        return true;
+      case 'dry-run':
+        console.log(JSON.stringify({ ok: true, dryRun: true, issue: issue.identifier, command: outcome.command, decision: outcome.decision }));
+        return true;
+      case 'deferred':
+        console.error(`linear-watcher: deferring ${issue.identifier} — ${outcome.reason}`);
+        return false;
+      case 'refused':
+        console.error(`linear-watcher: refusing ${issue.identifier} — ${outcome.reason}`);
+        // §2.3.1: the refusal can be a fact the card owes the operator, and only the caller can write it.
+        if (harness === 'doubao') await postProgressNote(projectDir, issue.identifier, outcome.reason, { dryRun: options.dryRun, memory: state });
+        else if (/no worker session/.test(outcome.reason)) throw new Error(outcome.reason);
+        return false;
+    }
+  };
+
   for (const issue of visible) {
     const previousStatus = state.lastSeenStatus[issue.identifier];
     const revision = revisionDispatch(issue, previousStatus, policy);
@@ -118,9 +145,7 @@ export async function poll(options: Options): Promise<PollResult> {
       event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier]);
     }
     if (!event) continue;
-    const candidates = await dispatchCandidates(registry, options.projectId, workspaceDir, issue.identifier, nowMs, busyTtlMs);
-    if (candidates.length === 0) throw new Error(`no worker session is assigned to ${issue.identifier}`);
-    if (await dispatchOrRecordUnconfirmed(candidates, event, workspaceDir, options.dryRun, dispatchTimeoutMs)) {
+    if (await runCard(issue, event, comment)) {
       if (comment && comment.author.id !== viewer.id) state.processedComments[issue.identifier] = comment.id;
       // Record the observed status together with the dispatch it caused: a throw later in the tick must not
       // leave the transition unrecorded, or the same REVISION is delivered twice.
@@ -135,13 +160,14 @@ export async function poll(options: Options): Promise<PollResult> {
 
   const event = nextNewIssueDispatch(registry, state, options.projectId, nowMs, busyTtlMs);
   if (event?.issueId) {
-    const candidates = await dispatchCandidates(registry, options.projectId, workspaceDir, undefined, nowMs, busyTtlMs);
-    if (await dispatchOrRecordUnconfirmed(candidates, event, workspaceDir, options.dryRun, dispatchTimeoutMs)) {
+    const issue = visible.find((candidate) => candidate.identifier === event.issueId) ?? { identifier: event.issueId, projectId: options.projectId } as typeof visible[number];
+    const comment = harness === 'doubao' ? await getLatestComment(projectDir, event.issueId) : undefined;
+    if (await runCard(issue, event, comment)) {
       removeDispatched(state, options.projectId, event.issueId);
       dispatches++;
       await atomicWriteJson(options.statePath, state);
     } else {
-      console.error(`linear-watcher: deferring ${event.issueId} — no live coordinator/worker session in agent-registry.json or .project-coordinator/adpc-session.json`);
+      console.error(`linear-watcher: ${event.issueId} stays queued — the dispatcher refused or deferred it`);
     }
   }
 
@@ -156,79 +182,8 @@ export async function poll(options: Options): Promise<PollResult> {
   return result;
 }
 
-/**
- * Ordered dispatch targets. A *fresh* active record wins, then the configured coordinator session,
- * then any other non-deactivated record, and only then a stale active record.
- *
- * The ordering matters: a stale active record is no longer a capacity claim, so it must not outrank the
- * configured coordinator to the point where a deleted worker session makes every poll throw before any
- * work or monitor update happens (observed shape of NIN-389).
- */
-export async function dispatchCandidates(
-  registry: Registry,
-  projectId: string,
-  workspaceDir: string,
-  issueId?: string,
-  nowMs: number = Date.now(),
-  busyTtlMs: number = DEFAULT_BUSY_TTL_MS
-): Promise<string[]> {
-  const agents = registry.agents.filter((agent) => agent.projectId === projectId);
-  const freshActive = agents.filter((agent) => isFreshActive(agent, nowMs, busyTtlMs));
-  // Idle records and expired `active` records are kept apart on purpose: an expired claim is *not* a live
-  // target, so it must never be tried ahead of an agent that is merely idle and still exists.
-  const idleAgents = agents.filter((agent) => agent.status !== 'deactivated' && agent.status !== 'active');
-  const staleActive = agents.filter((agent) => agent.status === 'active' && !isFreshActive(agent, nowMs, busyTtlMs));
-  const ordered: string[] = [];
-  const push = (sessionId: string | undefined): void => { if (sessionId && !ordered.includes(sessionId)) ordered.push(sessionId); };
-  if (issueId) {
-    const owner = agents.find((agent) => agent.issueIds.includes(issueId) && agent.status !== 'deactivated');
-    if (owner && agentFresh(owner, nowMs, busyTtlMs)) push(owner.sessionId);
-  }
-  for (const agent of freshActive) push(agent.sessionId);
-  push(await readCoordinatorSession(workspaceDir));
-  for (const agent of idleAgents) push(agent.sessionId);
-  for (const agent of staleActive) push(agent.sessionId);
-  if (issueId) {
-    const owner = agents.find((agent) => agent.issueIds.includes(issueId) && agent.status !== 'deactivated');
-    if (owner && !agentFresh(owner, nowMs, busyTtlMs)) push(owner.sessionId);
-  }
-  return ordered;
-}
-
-function agentFresh(agent: Registry['agents'][number], nowMs: number, busyTtlMs: number): boolean { return isFreshActive(agent, nowMs, busyTtlMs); }
-
-async function readCoordinatorSession(workspaceDir: string): Promise<string | undefined> {
-  try {
-    const raw = JSON.parse(await readRegularFile(join(workspaceDir, '.project-coordinator', 'adpc-session.json'))) as { sessionId?: unknown };
-    return typeof raw.sessionId === 'string' && raw.sessionId.length > 0 ? raw.sessionId : undefined;
-  } catch { return undefined; }
-}
-
-async function dispatchToFirstLiveSession(candidates: string[], event: ReturnType<typeof nextNewIssueDispatch>, workspaceDir: string, dryRun: boolean, timeoutMs: number): Promise<string | null> {
-  if (!event) return null;
-  const dispatchEvent: NonNullable<ReturnType<typeof nextNewIssueDispatch>> = event;
-  for (const sessionId of candidates) {
-    // The claim this run owns is released the moment the run ends, so the next tick can move immediately
-    // instead of waiting out the whole busy TTL. The agent's own heartbeat still wins: the release is a CAS
-    // that only touches a claim written at or after this run started.
-    const runStartedAtMs = Date.now();
-    try {
-      const exitCode = await dispatchOpenCode(sessionId, dispatchEvent, workspaceDir, dryRun, timeoutMs);
-      await releaseClaim(workspaceDir, dispatchEvent.projectId, sessionId, runStartedAtMs, { kind: 'completed', exitCode }, dispatchEvent.issueId);
-      return sessionId;
-    } catch (error) {
-      if (error instanceof SessionMissingError) {
-        console.error(`linear-watcher: SESSION_MISSING ${error.sessionId} — trying the next candidate`);
-        continue;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      const timedOut = message.startsWith('DISPATCH_TIMEOUT:');
-      await releaseClaim(workspaceDir, dispatchEvent.projectId, sessionId, runStartedAtMs, timedOut ? { kind: 'timeout', exitCode: 124 } : { kind: 'error' }, dispatchEvent.issueId);
-      throw error;
-    }
-  }
-  return null;
-}
+/** Re-exported so the existing tests keep one import for "which candidates, in which order". */
+export { dispatchCandidates } from './dispatcher.js';
 
 export async function pollWithLock(options: Options): Promise<PollResult> {
   const release = await acquireLock(options.lockPath);

@@ -1,4 +1,5 @@
-import { realpath, stat } from 'node:fs/promises';
+import { chmod, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LinearComment, LinearIssue, LinearViewer } from './types.js';
 import { fsGuard, runWithTimeout } from './process.js';
@@ -131,4 +132,27 @@ export async function getLatestComment(cwd: string, issueId: string): Promise<Li
   const comments = parseComments(parseJson(raw, `comments for ${issueId}`));
   comments.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   return comments.at(-1);
+}
+
+/**
+ * A note to the card. `--body-file`, not `--body`: the text is assembled from a refusal reason and can carry
+ * Linear content, and an argv-length or quoting failure would turn a diagnostic into a broken dispatch.
+ */
+export async function addComment(cwd: string, issueId: string, body: string, dryRun = false): Promise<void> {
+  if (dryRun) return;
+  const dir = await mkdtemp(`${tmpdir()}/adpc-note-`);
+  const path = `${dir}/body.md`;
+  try {
+    await writeFile(path, body, { mode: 0o600 });
+    await chmod(path, 0o600);
+    await runLinear(cwd, ['comment', 'add', '--issue', issueId, '--body-file', path, '--json'], `linear comment add ${issueId}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Status moves are the caller's decision, never a side effect of a retry: this only performs the one asked for. */
+export async function setIssueStatus(cwd: string, issueId: string, status: string, dryRun = false): Promise<void> {
+  if (dryRun) return;
+  await runLinear(cwd, ['issue', 'status', issueId, status, '--json'], `linear issue status ${issueId}`);
 }

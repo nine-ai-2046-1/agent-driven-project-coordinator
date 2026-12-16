@@ -58,6 +58,11 @@ export interface WatcherState {
   lastSeenStatus: Record<string, string>;
   /** One-shot marker: the 0.1.3 audit trail has already been folded into `backlogDispatched`. */
   backlogSeeded: boolean;
+  /** 2.14: the CLI version last seen, and which versions have already been announced. */
+  cliVersion?: string | null;
+  versionWarnings?: Record<string, true>;
+  /** identifier -> the last note code posted for it (and when), so one fact is not re-posted every tick. */
+  notes?: Record<string, { code: string; at: string }>;
 }
 
 /**
@@ -108,4 +113,11 @@ export interface Options {
   dispatchTimeoutMs?: number;
   /** Defaults to DEFAULT_STATUS_POLICY; every list is overridable from the CLI. */
   statusPolicy?: StatusPolicy;
+  /**
+   * Which dispatcher this tick uses. `opencode` stays the default so an existing install is unaffected by the
+   * fourth harness existing; `doubao` is opted into at start (`--harness doubao`).
+   */
+  harness?: 'opencode' | 'doubao';
+  /** Worker CLI binary for the Doubao harness. */
+  binary?: string;
 }

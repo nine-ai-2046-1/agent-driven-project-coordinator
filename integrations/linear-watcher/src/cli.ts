@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from './validate.js';
 import { hostname } from 'node:os';
 import { runDoctor } from './doctor.js';
+import { clearPreemptionStreak } from './doubao-run.js';
 import { pollWithLock } from './watcher.js';
 import { runIntervalLoop } from './loop.js';
 
@@ -18,7 +19,7 @@ const defaults = {
   monitorConfigPath: resolve(process.env.XDG_CONFIG_HOME ?? resolve(process.env.HOME ?? '', '.config'), 'adpc', 'config.json'),
   projectId: 'P-NIN-22'
 };
-const usage = `Usage: watcher.sh [doctor] [--every 5m] [--project-dir <path>] [--workspace-dir <path>] [--project-id P-NIN-22] [--busy-ttl 30m] [--dispatch-timeout 15m] [--dry-run]\n\nLinear auth is required in --project-dir. Omit --every for one shot.`;
+const usage = `Usage: watcher.sh [doctor | clear-streak <ISSUE>] [--harness opencode|doubao] [--binary <path>] [--every 5m] [--project-dir <path>] [--workspace-dir <path>] [--project-id P-NIN-22] [--busy-ttl 30m] [--dispatch-timeout 15m] [--dry-run]\n\nLinear auth is required in --project-dir. Omit --every for one shot.\n\`clear-streak\` is the human exit from PREEMPTED_ESCALATE: it zeroes the counter and nothing else.`;
 
 async function once(options: Awaited<ReturnType<typeof parseOptions>>): Promise<void> {
   const result = await pollWithLock(options);
@@ -41,8 +42,22 @@ async function doctor(): Promise<void> {
   if (!report.ok) process.exitCode = 1;
 }
 
+/**
+ * `watcher clear-streak <ISSUE>` — the only write the CLI performs outside a tick. It exists because
+ * §4.3.1 escalates to a human: without a documented, narrow way to say "I looked, try again", the escalation
+ * is a dead end and an operator's next move is to hand-edit the registry.
+ */
+async function clearStreak(identifier: string | undefined): Promise<void> {
+  if (!identifier) throw new Error('clear-streak requires an issue identifier like NIN-123');
+  const options = parseOptions();
+  const result = await clearPreemptionStreak(options.workspaceDir, identifier);
+  console.log(JSON.stringify({ ok: result.changed, ...result }));
+  if (!result.changed) process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
   if (process.argv[2] === 'doctor') { await doctor(); return; }
+  if (process.argv[2] === 'clear-streak') { await clearStreak(process.argv[3]); return; }
   let options;
   try { options = parseOptions(); }
   catch (error) {

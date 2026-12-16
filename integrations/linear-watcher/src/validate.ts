@@ -173,11 +173,26 @@ export function parseState(value: unknown): WatcherState {
       if (issueIdPattern.test(key) && typeof value === 'string' && value.length > 0) lastSeenStatus[key] = value;
     }
   }
-  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts, backlogDispatched, lastSeenStatus, backlogSeeded: root['backlogSeeded'] === true };
+  const versionWarnings: Record<string, true> = {};
+  const rawWarnings = root['versionWarnings'];
+  if (rawWarnings && typeof rawWarnings === 'object' && !Array.isArray(rawWarnings)) {
+    for (const [key, value] of Object.entries(rawWarnings as Record<string, unknown>)) if (value === true) versionWarnings[key] = true;
+  }
+  const notes: Record<string, { code: string; at: string }> = {};
+  const rawNotes = root['notes'];
+  if (rawNotes && typeof rawNotes === 'object' && !Array.isArray(rawNotes)) {
+    for (const [key, value] of Object.entries(rawNotes as Record<string, unknown>)) {
+      if (!issueIdPattern.test(key) || !value || typeof value !== 'object') continue;
+      const entry = value as Record<string, unknown>;
+      if (typeof entry['code'] === 'string' && typeof entry['at'] === 'string') notes[key] = { code: entry['code'], at: entry['at'] };
+    }
+  }
+  const cliVersion = typeof root['cliVersion'] === 'string' ? root['cliVersion'] : null;
+  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts, backlogDispatched, lastSeenStatus, backlogSeeded: root['backlogSeeded'] === true, cliVersion, versionWarnings, notes };
 }
 
 export function emptyState(): WatcherState {
-  return { version: 1, processedComments: {}, pendingNewIssues: {}, dispatchedNewIssues: [], observedBusyCounts: {}, backlogDispatched: {}, lastSeenStatus: {}, backlogSeeded: false };
+  return { version: 1, processedComments: {}, pendingNewIssues: {}, dispatchedNewIssues: [], observedBusyCounts: {}, backlogDispatched: {}, lastSeenStatus: {}, backlogSeeded: false, cliVersion: null, versionWarnings: {}, notes: {} };
 }
 
 export function parseDuration(raw: string): number {
@@ -195,13 +210,13 @@ export async function loadValidatedState(path: string): Promise<WatcherState> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyState(); throw error; }
 }
 
-export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'dryRun' | 'busyTtlMs' | 'dispatchTimeoutMs' | 'statusPolicy'>): Options {
+export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'dryRun' | 'busyTtlMs' | 'dispatchTimeoutMs' | 'statusPolicy' | 'harness' | 'binary'>): Options {
   let everyMs: number | undefined;
   let dryRun = false;
   let busyTtlMs = envDuration('ADPC_BUSY_TTL');
   let dispatchTimeoutMs = envDuration('ADPC_DISPATCH_TIMEOUT');
   const statusPolicy: StatusPolicy = { ...DEFAULT_STATUS_POLICY, queue: [...DEFAULT_STATUS_POLICY.queue], feedback: [...DEFAULT_STATUS_POLICY.feedback], revision: [...DEFAULT_STATUS_POLICY.revision] };
-  const options = { ...defaults };
+  const options: Options = { ...defaults, dryRun: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--queue-status' || arg === '--feedback-status' || arg === '--revision-status') {
@@ -247,6 +262,14 @@ export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'd
       const value = argv[++i];
       if (!value || !projectIdPattern.test(value)) throw new Error('--project-id must be canonical like P-NIN-22');
       options.projectId = value;
+    } else if (arg === '--harness') {
+      const value = argv[++i];
+      if (value !== 'opencode' && value !== 'doubao') throw new Error('--harness must be opencode or doubao');
+      options.harness = value;
+    } else if (arg === '--binary') {
+      const value = argv[++i];
+      if (!value) throw new Error('--binary requires a path or a command name');
+      options.binary = value;
     } else if (arg === '--dry-run') {
       dryRun = true;
     } else if (arg === '--help' || arg === '-h') {

@@ -73,6 +73,8 @@ export interface RegistryRecordV2 {
    * lost the session to another writer.
    */
   consecutivePreempted?: number;
+  /** The card status at the last settled run: a duplicate brief is only a duplicate on an unchanged card. */
+  lastCardStatus?: string | null;
   /** Required fields this record failed to carry; a non-empty list makes the record `unverified`. */
   defects?: string[];
 }
@@ -122,7 +124,12 @@ function normaliseRecord(raw: Record<string, unknown>): RegistryRecordV2 {
     lastRun: (raw['lastRun'] as RegistryRun | null) ?? null,
     contextBaselineAt: typeof raw['contextBaselineAt'] === 'string' ? raw['contextBaselineAt'] : null,
     pending: (raw['pending'] as RegistryPending | null) ?? null,
-    ...(Number.isSafeInteger(raw['consecutivePreempted']) ? { consecutivePreempted: raw['consecutivePreempted'] as number } : {}),
+    // A hand-edited negative streak would make the gate (`>= 2`) unreachable and let a card preempt forever,
+    // so the value is clamped on read rather than trusted: the file is operator-writable by design.
+    ...(typeof raw['lastCardStatus'] === 'string' ? { lastCardStatus: raw['lastCardStatus'] } : {}),
+    ...(Number.isSafeInteger(raw['consecutivePreempted'])
+      ? { consecutivePreempted: Math.max(0, raw['consecutivePreempted'] as number) }
+      : {}),
     ...(defects.length > 0 ? { defects } : {})
   };
 }

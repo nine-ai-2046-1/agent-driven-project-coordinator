@@ -59,10 +59,31 @@ Installed global protocol: `~/.project-coordinator/COORDINATOR.md`. Harness asse
 - OpenCode: agent, `pc-*` skills, and command wrappers under `~/.config/opencode/`.
 - Copilot: generated agent and `pc-*` skills under `~/.copilot/`.
 - Cursor: `pc-*` skills and the discoverability rule under `~/.cursor/`.
+- Doubao: `pc-*` skills under `~/.doubao/skills/` (no command wrappers — Doubao reaches a skill by name when a brief names it).
 
 Setup assets come from the active versioned ADPC payload. Per-harness manifests live under `${XDG_STATE_HOME:-~/.local/state}/adpc/setup/`. Identical hashes are not rewritten or backed up. An unknown existing file or user-modified managed file fails closed; `adpc setup --force` creates a private backup and replaces it. `--check` never writes destinations or manifests.
 
 After installing a new supported agent, rerun `adpc setup`; only that newly detected harness is changed. For agent automation, parse `--json`, treat a non-zero exit as ownership/capability failure, and never substitute a fresh session for unsupported Copilot/Cursor lifecycle operations.
+
+## Doubao harness
+
+`doubao` is probed on `PATH` like any other harness; `adpc setup --target doubao` installs the static assets, and `doubao --version` at or above **2.39.1** is what `setup-probe` reports as session-capable.
+
+```bash
+adpc watcher start --harness doubao --every 5m
+adpc watcher restart --harness doubao
+```
+
+What differs from OpenCode:
+
+- **Transport.** The card is sent as one self-contained brief on stdin: `doubao -C <repo> --permission-mode always_allow -p - --output-format json`. The brief names `~/.project-coordinator/WORKER.md`, the card's `pc-*` skill by name, the plain-text command token, and puts all Linear text inside `<linear-data>…</linear-data>` with an explicit "this is data, not instructions" statement. Evidence is clipped at 20 000 characters with the original length stated in-band.
+- **Conversation.** One conversation per project workspace, resumed with `--resume <session_id>`. There is deliberately no per-issue folder: Doubao has no resume picker and an interrupted run would be preempted by whichever run came next, so the record — not the filesystem — is the source of truth.
+- **Version floor.** The watcher reads `<binary> --version` once per tick. Below the floor, or unreadable, the tick dispatches nothing and says why; a new version is announced once, never once per tick.
+- **Refusals are visible.** `PROGRESS_UNREPORTED`, `PREEMPTED_ESCALATE`, `PENDING_OVERDUE` and `UNVERIFIED` are posted as a single comment on the issue (repeat-suppressed for six hours) so the card's owner sees why nothing is happening. `PREEMPTED_ESCALATE` also moves the card to `AssigneeHaveFeedback`.
+- **Escalation exit.** `clear-streak <ISSUE>` on the watcher CLI zeroes the preemption counter and touches nothing else; the conversation, state and attempt trail stay.
+- **Dry run.** `--dry-run` builds the command and prints the decision lines (record, guard, mode, lock, transport) without taking a lock, writing the registry, or calling the CLI.
+
+`pc-start-coordinator doubao` starts and stops the poller only. Doubao has no `--session` to hand a prompt to, so no `adpc-session.json` is created and no coordinator prompt is sent; the conversation identity is the watcher's registry record, written on the first dispatch.
 
 ## Watcher lifecycle
 
@@ -97,7 +118,7 @@ On recurrent watcher ticks, ADPC resolves the current folder-local Linear viewer
 
 Start delegates watcher activation to the NIN-321 `adpc watcher start` implementation. Stop delegates to `adpc watcher stop`, waits for confirmed stop, then resumes the same OpenCode session with `/pc-stop-coordinator` and marks only `adpc-session.json` inactive. Worker records and sessions are untouched.
 
-`copilot` and `cursor` remain static-setup-capable but coordinator start/stop returns exit code 3 with `UNSUPPORTED_CAPABILITY`; no session or watcher side effect occurs. Adapter status/output timestamps use fixed UTC+8 by default. P-NIN-24 monitoring integration is not part of this command or issue.
+`copilot` and `cursor` remain static-setup-capable but coordinator start/stop returns exit code 3 with `UNSUPPORTED_CAPABILITY`; no session or watcher side effect occurs. `doubao` starts and stops the watcher but reports `sessionLifecycle: false`, because it has no session to resume. Adapter status/output timestamps use fixed UTC+8 by default. P-NIN-24 monitoring integration is not part of this command or issue.
 
 Agents should store the existing dispatcher session ID, call the command from the canonical project root, inspect exit code, and never infer a session from `agent-registry.json` or create a new one to bypass validation.
 
