@@ -28,6 +28,20 @@ export async function checked(command: string, args: string[], cwd: string, labe
 
 export interface TimedResult extends CommandResult { timedOut: boolean }
 
+/** Keeps at most `OUTPUT_LIMIT_BYTES` of captured output, dropping from the front: callers read the tail. */
+const OUTPUT_LIMIT_BYTES = 1_000_000;
+
+function trim(frames: Buffer[]): void {
+  let total = 0;
+  for (const frame of frames) total += frame.length;
+  while (total > OUTPUT_LIMIT_BYTES && frames.length > 1) {
+    total -= frames.shift()!.length;
+  }
+  if (frames.length === 1 && total > OUTPUT_LIMIT_BYTES) {
+    frames[0] = frames[0]!.subarray(total - OUTPUT_LIMIT_BYTES);
+  }
+}
+
 /**
  * Run a child with a hard wall-clock ceiling. Returns instead of throwing when the ceiling is hit.
  *
@@ -37,8 +51,25 @@ export interface TimedResult extends CommandResult { timedOut: boolean }
  * As a last resort the streams are destroyed and the promise resolves on a short settle timer.
  */
 export async function runWithTimeout(command: string, args: string[], cwd: string, timeoutMs: number, graceMs = 2_000, settleMs = 500): Promise<TimedResult> {
+  return await runTimed({ command, args, cwd, timeoutMs, graceMs, settleMs });
+}
+
+/**
+ * Same ceiling, but the brief goes in on **stdin** rather than in argv.
+ *
+ * Doubao accepts `-p -` (probe 25), and that is the only way to keep the brief out of `ps`, out of shell
+ * quoting and out of ARG_MAX. A child that exits before reading (a fast failure) closes the pipe under
+ * us: `EPIPE` there is the child refusing input, not a watcher failure, so it is swallowed and the exit
+ * code decides.
+ */
+export async function runWithTimeoutInput(command: string, args: string[], cwd: string, timeoutMs: number, input: string, graceMs = 2_000, settleMs = 500): Promise<TimedResult> {
+  return await runTimed({ command, args, cwd, timeoutMs, graceMs, settleMs, input });
+}
+
+async function runTimed(options: { command: string; args: string[]; cwd: string; timeoutMs: number; graceMs: number; settleMs: number; input?: string }): Promise<TimedResult> {
+  const { command, args, cwd, timeoutMs, graceMs, settleMs, input } = options;
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: process.env, detached: true });
+    const child = spawn(command, args, { cwd, shell: false, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: process.env, detached: true });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let timedOut = false;
@@ -68,10 +99,17 @@ export async function runWithTimeout(command: string, args: string[], cwd: strin
         timers.push(setTimeout(() => resolveOnce(null), settleMs));
       }, graceMs));
     }, timeoutMs));
-    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+    // Bounded capture: a chatty child must not be able to grow the watcher's RSS for the whole timeout, and
+    // the tail is all any caller of this module reads (a verdict envelope, a diagnostic).
+    child.stdout?.on('data', (chunk: Buffer) => { stdout.push(chunk); trim(stdout); });
+    child.stderr?.on('data', (chunk: Buffer) => { stderr.push(chunk); trim(stderr); });
     child.once('error', (error) => { if (settled) return; settled = true; for (const item of timers) clearTimeout(item); reject(error); });
     child.once('close', (code) => resolveOnce(code));
+    if (input !== undefined && child.stdin) {
+      // A child that exits before reading is a normal fast failure, not a broken pipe we care about.
+      child.stdin.on('error', () => { /* EPIPE: the child refused input; the exit code is the verdict */ });
+      child.stdin.end(input);
+    }
   });
 }
 

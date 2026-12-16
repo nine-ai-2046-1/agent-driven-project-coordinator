@@ -14,7 +14,11 @@ import { logMonitorRejection } from './monitor-boundary.js';
 export const capabilities: Record<HarnessName, AdapterCapability> = {
   opencode: { harness: 'opencode', staticIntegration: true, sessionLifecycle: true, startSupported: true, stopSupported: true, reason: 'OpenCode supports explicit project session continuation with --session' },
   copilot: { harness: 'copilot', staticIntegration: true, sessionLifecycle: false, startSupported: false, stopSupported: false, reason: 'No supported scripted Copilot session continuation is evidenced' },
-  cursor: { harness: 'cursor', staticIntegration: true, sessionLifecycle: false, startSupported: false, stopSupported: false, reason: 'No supported scripted Cursor session continuation is evidenced' }
+  cursor: { harness: 'cursor', staticIntegration: true, sessionLifecycle: false, startSupported: false, stopSupported: false, reason: 'No supported scripted Cursor session continuation is evidenced' },
+  // Registered so the harness name is total, refused so the capability stays honest: the Doubao
+  // dispatcher is task 2.8, and `setup-probe` already reports whether the CLI *itself* can continue a
+  // session (version floor 2.39.1). This entry is about what adpc can do, not what doubao can do.
+  doubao: { harness: 'doubao', staticIntegration: true, sessionLifecycle: false, startSupported: false, stopSupported: false, reason: 'Doubao CLI dispatch lands in P1 (task 2.8); coordinator start/stop is refused until the adapter ships' }
 };
 
 export interface CoordinatorOptions { paths: AdpcPaths; harness: HarnessName; cwd?: string; intervalMs: number; projectId: string; version: string; force?: boolean; graceMs?: number; executable?: string; watcherPayload?: string; monitorConfig?: string }

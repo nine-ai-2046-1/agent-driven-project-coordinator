@@ -1,3 +1,9 @@
+import type { HarnessName } from './setup-types.js';
+
+const harnessNames: HarnessName[] = ['opencode', 'copilot', 'cursor', 'doubao'];
+const harnessList = 'opencode, copilot, cursor, or doubao';
+function isHarness(value: string | undefined): value is HarnessName { return value !== undefined && (harnessNames as string[]).includes(value); }
+
 export interface CliOptions {
   command: 'help' | 'version' | 'doctor' | 'upgrade' | 'rollback' | 'uninstall' | 'setup' | 'init' | 'watcher-start' | 'watcher-stop' | 'watcher-status' | 'watcher-restart' | 'watcher-sweep' | 'watchers-list' | 'pc-start' | 'pc-stop' | 'progress';
   json: boolean;
@@ -9,8 +15,8 @@ export interface CliOptions {
   dryRun?: boolean;
   sourceType: 'release' | 'source';
   payload?: string;
-  target?: 'opencode' | 'copilot' | 'cursor';
-  harness?: 'opencode' | 'copilot' | 'cursor';
+  target?: HarnessName;
+  harness?: HarnessName;
   sessionId?: string;
   agentMonitor?: string;
   interval: string;
@@ -31,10 +37,10 @@ export function parseArgs(args: string[]): CliOptions {
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) return { command: 'help', json: false, check: false, force: false, all: false, kill: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC+8' };
   let command = args[0] ?? '';
   let offset = 1;
-  let harness: 'opencode' | 'copilot' | 'cursor' | undefined;
+  let harness: HarnessName | undefined;
   if (command === 'pc-start-coordinator' || command === 'pc-stop-coordinator') {
     const candidate = args[1];
-    if (candidate !== 'opencode' && candidate !== 'copilot' && candidate !== 'cursor') throw new Error(`${command} requires opencode, copilot, or cursor`);
+    if (!isHarness(candidate)) throw new Error(`${command} requires ${harnessList}`);
     harness = candidate; command = command.startsWith('pc-start') ? 'pc-start' : 'pc-stop'; offset = 2;
   }
   if (command === 'watcher') { const action = args[1]; if (!action || !['start', 'stop', 'status', 'restart', 'sweep'].includes(action)) throw new Error('watcher requires start, stop, status, restart, or sweep'); command = `watcher-${action}`; offset = 2; }
@@ -49,8 +55,8 @@ export function parseArgs(args: string[]): CliOptions {
     else if (item === '--all') result.all = true;
     else if (item === '--kill') result.kill = true;
     else if (item === '--project-dir') { const value = args[++index]; if (!value) throw new Error('--project-dir requires a directory'); result.projectDir = value; }
-    else if (item === '--target') { const value = args[++index]; if (value !== 'opencode' && value !== 'copilot' && value !== 'cursor') throw new Error('--target must be opencode, copilot, or cursor'); result.target = value; }
-    else if (item === '--harness') { const value = args[++index]; if (value !== 'opencode' && value !== 'copilot' && value !== 'cursor') throw new Error('--harness must be opencode, copilot, or cursor'); result.harness = value; }
+    else if (item === '--target') { const value = args[++index]; if (!isHarness(value)) throw new Error(`--target must be ${harnessList}`); result.target = value; }
+    else if (item === '--harness') { const value = args[++index]; if (!isHarness(value)) throw new Error(`--harness must be ${harnessList}`); result.harness = value; }
     else if (item === '--session') { const value = args[++index]; if (!value) throw new Error('--session requires a session ID'); result.sessionId = value; }
     else if (item === '--agent-monitor') { const value = args[++index]; if (!value) throw new Error('--agent-monitor requires a project number or ID'); result.agentMonitor = value; }
     else if (item === '--payload') { const value = args[++index]; if (!value) throw new Error('--payload requires a directory'); result.payload = value; }

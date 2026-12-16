@@ -2,6 +2,8 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from './validate.js';
+import { hostname } from 'node:os';
+import { runDoctor } from './doctor.js';
 import { pollWithLock } from './watcher.js';
 import { runIntervalLoop } from './loop.js';
 
@@ -16,7 +18,7 @@ const defaults = {
   monitorConfigPath: resolve(process.env.XDG_CONFIG_HOME ?? resolve(process.env.HOME ?? '', '.config'), 'adpc', 'config.json'),
   projectId: 'P-NIN-22'
 };
-const usage = `Usage: watcher.sh [--every 5m] [--project-dir <path>] [--workspace-dir <path>] [--project-id P-NIN-22] [--busy-ttl 30m] [--dispatch-timeout 15m] [--dry-run]\n\nLinear auth is required in --project-dir. Omit --every for one shot.`;
+const usage = `Usage: watcher.sh [doctor] [--every 5m] [--project-dir <path>] [--workspace-dir <path>] [--project-id P-NIN-22] [--busy-ttl 30m] [--dispatch-timeout 15m] [--dry-run]\n\nLinear auth is required in --project-dir. Omit --every for one shot.`;
 
 async function once(options: Awaited<ReturnType<typeof parseOptions>>): Promise<void> {
   const result = await pollWithLock(options);
@@ -24,7 +26,23 @@ async function once(options: Awaited<ReturnType<typeof parseOptions>>): Promise<
 }
 function parseOptions() { return parseArgs(process.argv.slice(2), defaults); }
 
+/**
+ * `watcher doctor` — read-only (§9.2). It prints the findings and sets a non-zero exit code; there is no
+ * repair path in P1, and nothing below writes to the registry or to a lock.
+ */
+async function doctor(): Promise<void> {
+  // The real entry point passes the scope it was started with: without it the SCOPE_* checks can never fire
+  // for the one caller that actually dispatches (review round 1, should-fix).
+  let projectId = defaults.projectId;
+  try { projectId = parseOptions().projectId; } catch { /* doctor must still report with a bad argv */ }
+  const report = await runDoctor({ workspaceDir, host: hostname(), argvScope: { kind: 'project', projectId } });
+  console.log(JSON.stringify(report, null, 2));
+  if (report.migrationRecipe) console.error(report.migrationRecipe);
+  if (!report.ok) process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
+  if (process.argv[2] === 'doctor') { await doctor(); return; }
   let options;
   try { options = parseOptions(); }
   catch (error) {

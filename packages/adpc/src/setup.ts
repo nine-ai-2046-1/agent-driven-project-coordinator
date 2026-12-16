@@ -18,7 +18,7 @@ export interface SetupOptions {
   probes?: Partial<Record<HarnessName, HarnessProbe>>;
 }
 
-const names: HarnessName[] = ['opencode', 'copilot', 'cursor'];
+const names: HarnessName[] = ['opencode', 'copilot', 'cursor', 'doubao'];
 
 export async function setup(options: SetupOptions = {}): Promise<SetupReport> {
   const paths = options.paths ?? getPaths();
@@ -134,8 +134,10 @@ async function setupHarness(harness: HarnessName, options: { paths: AdpcPaths; h
 }
 
 async function assertDestination(path: string, home: string, state: string): Promise<void> {
-  const globalProtocol = join(home, '.project-coordinator', 'COORDINATOR.md');
-  if (!isWithin(home, path) || (isWithin(join(home, '.project-coordinator'), path) && path !== globalProtocol)) throw new Error(`refusing setup destination outside harness roots: ${path}`);
+  // `~/.project-coordinator` is ADPC's own directory, so exactly two files there may be written: the
+  // protocol every harness reads, and the worker role a headless harness has to be handed by name.
+  const globalFiles = [join(home, '.project-coordinator', 'COORDINATOR.md'), join(home, '.project-coordinator', 'WORKER.md')];
+  if (!isWithin(home, path) || (isWithin(join(home, '.project-coordinator'), path) && !globalFiles.includes(path))) throw new Error(`refusing setup destination outside harness roots: ${path}`);
   assertSafeParent(path, [home]);
   assertOwned(path);
   assertSafeParent(state, [dirname(state)]);
@@ -164,7 +166,7 @@ async function payloadVersion(payload: string): Promise<string> {
 async function loadManifest(path: string): Promise<SetupManifest | null> {
   if (!await exists(path)) return null;
   const value = await readJson(path) as Partial<SetupManifest>;
-  if (value.schemaVersion !== 1 || !['opencode', 'copilot', 'cursor'].includes(value.harness ?? '') || !Array.isArray(value.entries)) throw new Error(`invalid setup manifest: ${path}`);
+  if (value.schemaVersion !== 1 || !['opencode', 'copilot', 'cursor', 'doubao'].includes(value.harness ?? '') || !Array.isArray(value.entries)) throw new Error(`invalid setup manifest: ${path}`);
   return value as SetupManifest;
 }
 async function loadAllEntries(state: string): Promise<SetupEntry[]> {

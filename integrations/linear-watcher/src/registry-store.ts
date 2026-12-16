@@ -1,0 +1,239 @@
+import { chmod, copyFile, rename, stat, unlink } from 'node:fs/promises';
+import { atomicWriteJson, readJsonFile } from './process.js';
+
+/**
+ * Schema v2 of `agent-registry.json` (design §2.1).
+ *
+ * The v1 file (`{version:1, workspace, agents:[{projectId, issueIds, sessionId, status, updatedAt}]}`)
+ * stays readable by the OpenCode watcher, so a v2 write keeps `version: 1` and the v1 fields intact and
+ * adds `schemaVersion: 2` plus the per-record fields the Doubao adapter needs. A reader that *requires*
+ * v2 (this module) refuses a file without the marker instead of guessing: the registry is the only truth
+ * for session identity, so an unmarked file is a migration, not a hit.
+ */
+export const REGISTRY_SCHEMA_VERSION = 2;
+
+export type SessionState = 'active' | 'unverified' | 'orphaned' | 'retired';
+export type RegistryStatusV2 = 'active' | 'idle' | 'deactivated';
+/** First statement of intent, then the confirmed existence of an id — never a single fuzzy "running". */
+export type PendingPhase = 'intent' | 'spawned';
+
+export interface RegistryRun {
+  dispatchId: string;
+  attempt: number;
+  briefHash: string;
+  startedAt: string;
+  endedAt: string | null;
+  exitCode: number | null;
+  isError: boolean | null;
+  subtype: string | null;
+  denials: number;
+  /** Verdict name from the matrix in §3.2. A free string so a new row does not need a schema change. */
+  verdict: string;
+  contextTrust: 'clean' | 'suspect' | 'external-activity' | 'unknown';
+  errorCode: string | null;
+}
+
+export interface RegistryPending {
+  phase: PendingPhase;
+  kind: 'spawn' | 'resume';
+  dispatchId: string;
+  attempt: number;
+  briefHash: string;
+  startedAt: string;
+  host: string;
+  pid: number | null;
+  sessionId: string | null;
+}
+
+export interface RegistryRecordV2 {
+  projectId: string;
+  projectRef: string;
+  issueIds: string[];
+  sessionId: string | null;
+  /** Kept for 90 days so a retired conversation stays auditable (§2.1 rule 7). */
+  previousSessionId: string | null;
+  /** When `previousSessionId` was retained; the retention clock runs from here, not from `updatedAt`. */
+  previousSessionAt?: string | null;
+  title: string;
+  state: SessionState;
+  status: RegistryStatusV2;
+  harness: 'doubao';
+  cliVersion: string;
+  host: string;
+  workspace: string;
+  createdAt: string;
+  updatedAt: string;
+  lastRun: RegistryRun | null;
+  /** `updated_at` of the session as re-read *after* the run, never `lastRun.endedAt` (§2.1 rule 3). */
+  contextBaselineAt: string | null;
+  pending: RegistryPending | null;
+  /**
+   * How many runs in a row were preempted. The gate is the reason this is stored rather than derived: a
+   * preempted run keeps its `pending`, so `lastRun.attempt` alone cannot say whether the *last two* runs both
+   * lost the session to another writer.
+   */
+  consecutivePreempted?: number;
+  /** Required fields this record failed to carry; a non-empty list makes the record `unverified`. */
+  defects?: string[];
+}
+
+export interface RegistryV2 {
+  version: 1;
+  schemaVersion: typeof REGISTRY_SCHEMA_VERSION;
+  workspace: string;
+  agents: RegistryRecordV2[];
+}
+
+export type RegistryReadResult =
+  | { ok: true; registry: RegistryV2; existed: boolean }
+  | { ok: false; reason: 'invalid-json' | 'not-a-record' | 'schema-version' | 'agents-not-a-list'; detail: string };
+
+const REQUIRED: (keyof RegistryRecordV2)[] = ['projectId', 'workspace', 'state', 'createdAt', 'host'];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Rule 6: a record missing a required field is `unverified` with the missing names attached, not a hit. */
+function normaliseRecord(raw: Record<string, unknown>): RegistryRecordV2 {
+  const defects = REQUIRED.filter((key) => typeof raw[key] !== 'string' || raw[key] === '');
+  if (!raw['lastRun'] || typeof (raw['lastRun'] as Record<string, unknown>)?.['dispatchId'] !== 'string') defects.push('lastRun');
+  if (!Array.isArray(raw['issueIds']) || raw['issueIds'].length === 0) defects.push('issueIds');
+  const state = raw['state'];
+  // An unknown harness is a record this adapter may not resume: another harness's id is another CLI's id.
+  if (typeof raw['harness'] === 'string' && raw['harness'] !== 'doubao') defects.push('harness');
+  return {
+    projectId: String(raw['projectId'] ?? ''),
+    projectRef: String(raw['projectRef'] ?? ''),
+    issueIds: Array.isArray(raw['issueIds']) ? raw['issueIds'].map(String) : [],
+    sessionId: typeof raw['sessionId'] === 'string' ? raw['sessionId'] : null,
+    previousSessionId: typeof raw['previousSessionId'] === 'string' ? raw['previousSessionId'] : null,
+    previousSessionAt: typeof raw['previousSessionAt'] === 'string' ? raw['previousSessionAt'] : null,
+    title: String(raw['title'] ?? ''),
+    // A defective record is never `active`: it may not authorise a resume on its own.
+    state: defects.length > 0 ? 'unverified' : (state as SessionState),
+    status: (typeof raw['status'] === 'string' ? raw['status'] : 'idle') as RegistryStatusV2,
+    harness: 'doubao',
+    cliVersion: String(raw['cliVersion'] ?? ''),
+    host: String(raw['host'] ?? ''),
+    workspace: String(raw['workspace'] ?? ''),
+    createdAt: String(raw['createdAt'] ?? ''),
+    updatedAt: String(raw['updatedAt'] ?? ''),
+    lastRun: (raw['lastRun'] as RegistryRun | null) ?? null,
+    contextBaselineAt: typeof raw['contextBaselineAt'] === 'string' ? raw['contextBaselineAt'] : null,
+    pending: (raw['pending'] as RegistryPending | null) ?? null,
+    ...(Number.isSafeInteger(raw['consecutivePreempted']) ? { consecutivePreempted: raw['consecutivePreempted'] as number } : {}),
+    ...(defects.length > 0 ? { defects } : {})
+  };
+}
+
+/**
+ * Read the registry and fail closed. Every refusal is a written reason rather than an exception, because
+ * the caller must be able to say *why* it refuses to dispatch instead of dying inside a poll tick.
+ */
+export async function readRegistry(path: string): Promise<RegistryReadResult> {
+  let raw: unknown;
+  try {
+    raw = await readJsonFile(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { ok: true, existed: false, registry: { version: 1, schemaVersion: REGISTRY_SCHEMA_VERSION, workspace: '', agents: [] } };
+    }
+    // A truncated file is the crash-mid-write case in §2.1 rule 1: refuse, do not repair.
+    const message = (error as Error).message;
+    if (/invalid JSON|Unexpected|JSON/.test(message)) return { ok: false, reason: 'invalid-json', detail: message };
+    throw error;
+  }
+  if (!isRecord(raw)) return { ok: false, reason: 'not-a-record', detail: 'the registry is not a JSON object' };
+  // The v1 marker is written alongside v2 (the OpenCode watcher reads it), so it has to be checked too: a
+  // file claiming `version: 3` was written by something newer that may have changed the record meaning.
+  if (raw['version'] !== undefined && raw['version'] !== 1) {
+    return { ok: false, reason: 'schema-version', detail: `version ${String(raw['version'])} is not 1` };
+  }
+  const marker = raw['schemaVersion'];
+  if (marker !== REGISTRY_SCHEMA_VERSION) {
+    return { ok: false, reason: 'schema-version', detail: `schemaVersion ${String(marker)} is not ${REGISTRY_SCHEMA_VERSION}` };
+  }
+  const agents = raw['agents'];
+  if (!Array.isArray(agents)) return { ok: false, reason: 'agents-not-a-list', detail: 'agents is not an array' };
+  return {
+    ok: true,
+    existed: true,
+    registry: {
+      version: 1,
+      schemaVersion: REGISTRY_SCHEMA_VERSION,
+      workspace: String(raw['workspace'] ?? ''),
+      agents: agents.map((entry) => (isRecord(entry) ? normaliseRecord(entry) : normaliseRecord({})))
+    }
+  };
+}
+
+/**
+ * Write the registry atomically: a `.bak` of the live file first (so a bad write is recoverable by hand),
+ * then `.tmp` + fsync + rename via `atomicWriteJson`, then `0600`. The backup is best-effort for the case
+ * where the file does not exist yet — a first write has nothing to back up.
+ *
+ * The backup is itself written through a temporary and renamed, and it carries the same `0600` as the live
+ * file: a `.bak` that is half-copied, or world-readable, is a resume target with the wrong permissions.
+ */
+export async function writeRegistry(path: string, registry: RegistryV2): Promise<void> {
+  const existing = await stat(path).catch(() => null);
+  if (existing?.isFile()) {
+    const backup = `${path}.bak`;
+    const temporary = `${backup}.tmp.${String(process.pid)}`;
+    try {
+      await copyFile(path, temporary);
+      await chmod(temporary, 0o600);
+      await rename(temporary, backup);
+    } catch (error) {
+      await unlink(temporary).catch(() => undefined);
+      // A backup that cannot be taken does not authorise skipping the write, but it must be visible.
+      throw new Error(`REGISTRY_BACKUP_FAILED: ${(error as Error).message}`);
+    }
+  }
+  await atomicWriteJson(path, registry);
+  await chmod(path, 0o600);
+}
+
+/** Pure: set the two-phase intent marker on one record. */
+export function withPending(record: RegistryRecordV2, pending: RegistryPending): RegistryRecordV2 {
+  return { ...record, pending, updatedAt: pending.startedAt };
+}
+
+/** Pure: only a verdict clears the marker (§2.1 rule 2). */
+export function clearPending(record: RegistryRecordV2, updatedAt: string): RegistryRecordV2 {
+  const { pending: _dropped, ...rest } = record;
+  return { ...rest, pending: null, updatedAt };
+}
+
+/**
+ * A `pending` past the dispatch timeout is the crash window (§2.3.1). It is *overdue*, never "retryable":
+ * the decision of what to do with it belongs to the caller, and for a spawn whose id is unknown the answer
+ * is "do not retry blindly".
+ */
+export function pendingOverdue(record: RegistryRecordV2, nowMs: number, dispatchTimeoutMs: number): boolean {
+  if (!record.pending) return false;
+  const started = Date.parse(record.pending.startedAt);
+  if (Number.isNaN(started)) return true;
+  return nowMs - started > dispatchTimeoutMs;
+}
+
+/** §2.1 rule 4: exact identifier match first, and only a **NEW-ISSUE** dispatch may fall back to any record of
+ * the same project. A `control` event for an unknown card must not be handed the project's current session:
+ * that would resume one issue's conversation for another's command. */
+export function recordForIdentifier(registry: RegistryV2, projectId: string, identifier: string, kind: 'new-issue' | 'control' = 'new-issue'): RegistryRecordV2 | null {
+  const exact = registry.agents.find((agent) => agent.issueIds.includes(identifier));
+  if (exact) return exact;
+  if (kind === 'control') return null;
+  return registry.agents.find((agent) => agent.projectId === projectId) ?? null;
+}
+
+/**
+ * §2.1 rule 4: a record reused for a new identifier gains that identifier, and its title follows. Without
+ * this, the next lookup for the new card matches nothing and falls back to "any record of the project",
+ * which resumes whichever conversation happened to be there.
+ */
+export function adoptIdentifier(record: RegistryRecordV2, identifier: string, title: string | null, updatedAt: string): RegistryRecordV2 {
+  if (record.issueIds.includes(identifier)) return record;
+  return { ...record, issueIds: [...record.issueIds, identifier], ...(title === null ? {} : { title }), updatedAt };
+}
