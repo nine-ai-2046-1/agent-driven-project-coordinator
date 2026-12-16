@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -427,4 +427,23 @@ test('a broken runtime file is announced once across ticks, and announced again 
     await poll(options);
     assert.equal(hits().length, 2);
   } finally { console.error = original; process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('a dry-run tick decides but never writes the state it read', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    // A rehearsal must not consume the one-shot markers: `backlogSeeded` false here is exactly the state a
+    // fresh (or freshly upgraded) project is in, and a dry run used to flip it on disk without the lock.
+    await writeFile(f.state, JSON.stringify({ ...emptyState(), backlogSeeded: false }));
+    const before = await stat(f.state);
+    await poll({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: true });
+    const after = await stat(f.state);
+    const saved = JSON.parse(await readFile(f.state, 'utf8')) as { backlogSeeded: boolean; lastSeenStatus: Record<string, string>; cliVersion: string | null };
+    assert.equal(after.mtimeMs, before.mtimeMs, 'dry run must not rewrite the state file at all');
+    assert.equal(saved.backlogSeeded, false, 'dry run must not consume the seeding marker');
+    assert.deepEqual(saved.lastSeenStatus, {}, 'dry run must not re-baseline status transitions');
+    assert.equal(saved.cliVersion, null, 'dry run must not consume the once-per-version notice');
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });

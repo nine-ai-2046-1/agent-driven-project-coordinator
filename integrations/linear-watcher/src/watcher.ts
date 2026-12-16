@@ -76,12 +76,18 @@ export async function poll(options: Options): Promise<PollResult> {
     for (const [projectId, queue] of Object.entries(state.pendingNewIssues)) state.pendingNewIssues[projectId] = queue.filter((id) => !monitorIds.has(id));
     for (const issueId of monitorIds) { delete state.processedComments[issueId]; delete state.lastSeenStatus[issueId]; }
   }
+  // `--dry-run` promises a rehearsal: it may read the state to decide, but it must not write it. Before this,
+  // every tick end re-baselined `lastSeenStatus` and consumed `backlogSeeded` / `versionWarnings` on disk,
+  // without taking the lock — so a rehearsal could silently swallow a status transition a live watcher was
+  // meant to dispatch, and could race a live writer. Every persistence site goes through `persist()`.
+  const persist = async (): Promise<void> => { if (!options.dryRun) await atomicWriteJson(options.statePath, state); };
+
   const visible = filterMonitorIssues(issues, monitor);
   // 3.9: the monitor project is excluded by the issue's own project, which covers both scopes; the old
   // equality check only fired when the watcher happened to be watching that exact project.
   if (scope.kind === 'project' && monitor?.projectId === scope.projectId) {
     state.pendingNewIssues[scope.projectId] = [];
-    await atomicWriteJson(options.statePath, state);
+    await persist();
     return { dispatches: 0, queued: 0, deferred: false };
   }
   let dispatches = 0;
@@ -116,7 +122,7 @@ export async function poll(options: Options): Promise<PollResult> {
   // instead of once per tick, which is the difference between a notice and a log flood.
   const version = harness === 'doubao' ? await checkVersionOnce(state, options) : null;
   if (version?.below === true) {
-    await atomicWriteJson(options.statePath, state);
+    await persist();
     return { dispatches: 0, queued: queuedCount(state), deferred: true, ...(version.version === null ? {} : { version: version.version }) };
   }
 
@@ -220,7 +226,7 @@ export async function poll(options: Options): Promise<PollResult> {
       // Persist immediately: a later failure in this poll (comment fetch, monitor
       // reconcile) must not lose the record of a dispatch that already happened,
       // or the next tick will deliver the same issue twice.
-      await atomicWriteJson(options.statePath, state);
+      await persist();
     }
   }
 
@@ -233,7 +239,7 @@ export async function poll(options: Options): Promise<PollResult> {
     if (await runCard(issue, event, comment)) {
       removeDispatched(state, event.projectId, event.issueId);
       dispatches++;
-      await atomicWriteJson(options.statePath, state);
+      await persist();
     } else {
       console.error(`linear-watcher: ${event.issueId} stays queued — the dispatcher refused or deferred it`);
     }
@@ -242,7 +248,7 @@ export async function poll(options: Options): Promise<PollResult> {
   const visibleIds = new Set(visible.map((issue) => issue.identifier));
   for (const issue of visible) state.lastSeenStatus[issue.identifier] = issue.status;
   for (const issueId of Object.keys(state.lastSeenStatus)) if (!visibleIds.has(issueId)) delete state.lastSeenStatus[issueId];
-  await atomicWriteJson(options.statePath, state);
+  await persist();
   const queued = queuedCount(state);
   const result: PollResult = { dispatches, queued, deferred: queued > 0 };
   if (options.everyMs) result.monitor = monitor
