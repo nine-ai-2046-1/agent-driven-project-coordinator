@@ -20,7 +20,7 @@ const defaults = {
   // No `projectId` default on purpose: v0.1.x defaulted to `P-NIN-22`, so forgetting `--project-id` silently
   // watched the coordinator's own project instead of everything assigned to the viewer (D5, breaking change).
 };
-const usage = `Usage: watcher.sh [doctor | clear-streak <ISSUE> | clear-duplicate <ISSUE> [--all]] [--harness opencode|doubao] [--binary <path>] [--every 5m] [--project-dir <path>] [--workspace-dir <path>] [--project-id P-NIN-22 | --all-projects] [--busy-ttl 30m] [--dispatch-timeout 60m] [--dry-run]\n\nLinear auth is required in --project-dir. Omit --every for one shot.\n\`clear-streak\` is the human exit from PREEMPTED_ESCALATE: it zeroes the counter and nothing else.\n\`clear-duplicate\` is the human exit from DUPLICATE_BRIEF: it forgets the last delivered brief (or all of them with --all) so the same brief may be sent again.\nDispatch timeout, highest first: a \`timeout:90m\` label on the card, then .project-coordinator/watcher-runtime.json ({\\"dispatchTimeoutMs\\":\\"90m\\"}, re-read every tick), then --dispatch-timeout / ADPC_DISPATCH_TIMEOUT, then 60m.`;
+const usage = `Usage: watcher.sh [doctor | clear-streak <ISSUE> | clear-duplicate <ISSUE> [--all | --hash <sha256:...>]] [--harness opencode|doubao] [--binary <path>] [--every 5m] [--project-dir <path>] [--workspace-dir <path>] [--project-id P-NIN-22 | --all-projects] [--busy-ttl 30m] [--dispatch-timeout 60m] [--dry-run]\n\nLinear auth is required in --project-dir. Omit --every for one shot.\n\`clear-streak\` is the human exit from PREEMPTED_ESCALATE: it zeroes the counter and nothing else.\n\`clear-duplicate\` is the human exit from DUPLICATE_BRIEF: it forgets the last delivered brief, the one named by --hash (the refusal message prints it), or all of them with --all, so the same brief may be sent again.\nDispatch timeout, highest first: a \`timeout:90m\` label on the card, then .project-coordinator/watcher-runtime.json ({\\"dispatchTimeoutMs\\":\\"90m\\"}, re-read every tick), then --dispatch-timeout / ADPC_DISPATCH_TIMEOUT, then 60m.`;
 
 async function once(options: Awaited<ReturnType<typeof parseOptions>>): Promise<void> {
   const result = await pollWithLock(options);
@@ -41,6 +41,7 @@ function subFlags(): string[] {
   for (let index = 1; index < argv.length; index++) {
     const value = argv[index] ?? '';
     if (value === '--all') continue;                       // clear-duplicate's own switch
+    if (value === '--hash') { index++; continue; }          // ...and its targeting switch, with a value
     if (index === 1 && !value.startsWith('--')) continue;  // the issue identifier
     flags.push(value);
   }
@@ -82,7 +83,11 @@ async function clearStreak(identifier: string | undefined): Promise<void> {
 async function clearDuplicate(identifier: string | undefined, all: boolean): Promise<void> {
   if (!identifier) throw new Error('clear-duplicate requires an issue identifier like NIN-123');
   const options = parseSubOptions();
-  const result = await clearDuplicateBrief(options.workspaceDir, identifier, { all });
+  const argv = process.argv.slice(3);
+  const at = argv.indexOf('--hash');
+  const hash = at >= 0 ? argv[at + 1] : undefined;
+  if (all && hash !== undefined) throw new Error('clear-duplicate: --all and --hash cannot be combined');
+  const result = await clearDuplicateBrief(options.workspaceDir, identifier, { all, ...(hash === undefined ? {} : { hash }) });
   console.log(JSON.stringify({ ok: result.changed, ...result }));
   if (!result.changed) process.exitCode = 1;
 }

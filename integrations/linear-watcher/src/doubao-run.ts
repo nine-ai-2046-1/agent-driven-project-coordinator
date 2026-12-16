@@ -4,7 +4,7 @@ import { DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, type Dispatch } from 
 import { dispatchDoubao, DoubaoListingDeferred, listDoubaoSessions, type DoubaoDispatchOutcome, type DoubaoVerdict, type SessionListing } from './doubao-dispatch.js';
 import { LockBusy, LockIoError, acquireAll, assertAllHeld, releaseAll, type AcquireOptions } from './locks.js';
 import { guardDispatch, isClosedStatus, reopenRecord, resolveUnverified, stateForVerdict, sweepRecord } from './session-lifecycle.js';
-import { adoptIdentifier, clearPending, pendingOverdue, readRegistry, recordForIdentifier, rememberRun, withPending, writeRegistry, type RegistryPending, type RegistryRecordV2, type RegistryRun, type RegistryV2 } from './registry-store.js';
+import { adoptIdentifier, clearPending, pendingAgeMs, pendingOverdue, readRegistry, recordForIdentifier, rememberRun, withPending, writeRegistry, type RegistryPending, type RegistryRecordV2, type RegistryRun, type RegistryV2 } from './registry-store.js';
 
 /**
  * One card, one dispatch — the piece that puts the record, the lock and the CLI call in the order §4.1
@@ -309,7 +309,7 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     // that had just ended could be judged `unverified` on a listing whose `updated_at` had not advanced yet,
     // and the reconcile retry then started a second writer on a conversation the first one may still have been
     // flushing. The grace applies to every pending; a settled run is unaffected because it has none.
-    if (record !== null && record.pending !== null && now() - Date.parse(record.pending.startedAt) < SETTLING_GRACE_MS) {
+    if (record !== null && record.pending !== null && pendingAgeMs(record.pending, now()) < SETTLING_GRACE_MS) {
       return { outcome: 'deferred', reason: `PENDING_SETTLING: attempt ${String(record.pending.attempt)} started ${String(record.pending.startedAt)}; waiting for it to report before reading the listing` };
     }
 
@@ -358,7 +358,7 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     if (typeof request.cardStatus === 'string') {
       const duplicate = record === null ? undefined : deliveredBriefs(record).find((entry) => entry.briefHash === briefHash && entry.cardStatus === request.cardStatus && (entry.verdict === 'success' || entry.verdict === 'degraded'));
       if (duplicate !== undefined) {
-        return { outcome: 'refused', reason: `DUPLICATE_BRIEF: ${request.identifier} already ran this exact brief (${briefHash}) at ${duplicate.at ?? 'an earlier tick'} with the card still at ${request.cardStatus}; move the card or run \`watcher.sh clear-duplicate ${request.identifier}\` if the retry is intentional` };
+        return { outcome: 'refused', reason: `DUPLICATE_BRIEF: ${request.identifier} already ran this exact brief (${briefHash}) at ${duplicate.at ?? 'an earlier tick'} with the card still at ${request.cardStatus}; move the card or run \`watcher.sh clear-duplicate ${request.identifier} --hash ${briefHash}\` if the retry is intentional` };
       }
     }
     const mode: 'spawn' | 'resume' = guard.mode;
@@ -486,7 +486,7 @@ function upsert(agents: RegistryRecordV2[], record: RegistryRecordV2): RegistryR
  * because "somebody decided to send it again" is not "this card is new". `all` clears the whole history; without
  * it only the **last** entry is dropped, which is the narrow case an operator usually means.
  */
-export async function clearDuplicateBrief(workspaceDir: string, identifier: string, options: { host?: string; now?: () => number; all?: boolean } = {}): Promise<{ changed: boolean; reason: string }> {
+export async function clearDuplicateBrief(workspaceDir: string, identifier: string, options: { host?: string; now?: () => number; all?: boolean; hash?: string } = {}): Promise<{ changed: boolean; reason: string }> {
   const host = options.host ?? hostname();
   const now = options.now ?? Date.now;
   const locks = await acquireAll(workspaceDir, [identifier], { host }).catch((error: unknown) => {
@@ -504,7 +504,19 @@ export async function clearDuplicateBrief(workspaceDir: string, identifier: stri
     const history = record.recentRuns ?? [];
     if (history.length === 0) return { changed: false, reason: `NO_HISTORY: ${identifier} has no recorded briefs` };
     const at = new Date(now()).toISOString();
-    const kept = options.all === true ? [] : history.slice(0, -1);
+    // `--hash` exists because "drop the last one" was the wrong default for the case the refusal is about: on
+    // A → B → A the newest entry is B, so clearing it did not release A and the operator had to reach for
+    // `--all`. The refusal message prints the exact hash, so the exit it names now actually works.
+    let kept: typeof history;
+    if (options.hash !== undefined) {
+      const prefix = options.hash.trim();
+      kept = history.filter((entry) => !entry.briefHash.startsWith(prefix));
+      if (kept.length === history.length) return { changed: false, reason: `NOT_FOUND: ${identifier} has no recorded brief matching ${prefix}` };
+    } else if (options.all === true) {
+      kept = [];
+    } else {
+      kept = history.slice(0, -1);
+    }
     const dropped = history.length - kept.length;
     // `lastRun` is left alone on purpose: it is the audit trail (`REQUIRE`d by `normaliseRecord`), and nulling
     // it turned a cleared card into `RECORD_DEFECTIVE`. The guard reads `recentRuns` only.

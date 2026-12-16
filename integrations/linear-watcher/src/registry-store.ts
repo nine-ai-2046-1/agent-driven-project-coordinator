@@ -268,11 +268,24 @@ export function clearPending(record: RegistryRecordV2, updatedAt: string): Regis
  * the decision of what to do with it belongs to the caller, and for a spawn whose id is unknown the answer
  * is "do not retry blindly".
  */
+/**
+ * How long the attempt has been running, or `Infinity` when that cannot be established.
+ *
+ * A `startedAt` in the future is not "a run that just began": the clock moved, the record was written by
+ * another machine, or someone edited it. Reading the negative age literally made a card defer forever, because
+ * every tick saw a run younger than the 60 s grace. Unknown age resolves to the conservative end — treat it as
+ * old, so the card goes through the overdue/unverified exits instead of wedging.
+ */
+export function pendingAgeMs(pending: RegistryPending, nowMs: number): number {
+  const started = Date.parse(pending.startedAt);
+  if (Number.isNaN(started)) return Number.POSITIVE_INFINITY;
+  const age = nowMs - started;
+  return age < 0 ? Number.POSITIVE_INFINITY : age;
+}
+
 export function pendingOverdue(record: RegistryRecordV2, nowMs: number, dispatchTimeoutMs: number): boolean {
   if (!record.pending) return false;
-  const started = Date.parse(record.pending.startedAt);
-  if (Number.isNaN(started)) return true;
-  return nowMs - started > dispatchTimeoutMs;
+  return pendingAgeMs(record.pending, nowMs) > dispatchTimeoutMs;
 }
 
 /** Pure: append one delivered brief to the bounded history the duplicate guard reads. */

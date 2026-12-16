@@ -65,7 +65,9 @@ To exit an escalation after you have looked at the card:
 node <payload>/integrations/linear-watcher/dist/cli.js clear-streak NIN-123
 ```
 
-A `DUPLICATE_BRIEF` refusal has its own exit — `clear-duplicate <ISSUE>` forgets the last delivered brief, `--all` forgets the whole history. It touches nothing else: the session, the state and the attempt trail stay.
+A `DUPLICATE_BRIEF` refusal has its own exit — `clear-duplicate <ISSUE> --hash <sha256:…>` forgets **that** brief, `--all` forgets the whole history, and with neither the last entry is dropped. Use the hash the refusal prints: on A → B → A the newest entry is B, so "drop the last one" would release B and leave A refused. The command touches nothing else — the session, the state and the attempt trail stay.
+
+The history is bounded at 12 delivered briefs, so it is a duplicate guard, not a permanent ledger: after a dozen further attempts on the same card, the oldest brief can be dispatched again.
 
 ### Dispatch timeout
 
@@ -76,6 +78,8 @@ One dispatch may take **60 minutes** by default. Real work (provisioning, long b
 3. `--dispatch-timeout` / `ADPC_DISPATCH_TIMEOUT`, then the 60-minute default.
 
 Bounds are 30 s … 8 h. A value outside them, an unreadable file or a malformed label is logged as `TIMEOUT_CONFIG_IGNORED` and skipped rather than applied. The watcher is serial, so a longer timeout is latency for the cards behind — the per-card label is the way to give one card the long budget without giving it to all of them.
+
+The lock follows the budget: the holder records the timeout it is working under on its lock token, and staleness is judged by the **larger** of the holder's and the reader's values. Without that, the `acquiredAt` backstop (twice the timing policy) fired at 30 minutes inside a legal 60-minute run and let a second writer into the workspace.
 
 All persisted times are ISO UTC. Displayed times default to fixed UTC+8; `--timezone UTC` is available for watchers inventory diagnostics.
 

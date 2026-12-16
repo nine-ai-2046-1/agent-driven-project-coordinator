@@ -117,3 +117,22 @@ test('the evidence budget is a total, not one per field', () => {
   assert.match(block, /總額已達上限/);
   assert.equal((block.match(/已略：Linear 資料已達上限/g) ?? []).length > 0, true, 'later fields are explicitly skipped, not silently empty');
 });
+
+test('the budget is charged for the escaped text, not the raw text', () => {
+  // Escaping is not length-preserving: `&` becomes `&amp;`, so a card made of `&<` used to inflate ~5x after
+  // the budget had already been decremented — the documented 20 000-character limit was not the enforced one.
+  const nasty = '<&>'.repeat(2_000);
+  const brief = buildBrief({ dispatch, issue: { ...issue, title: 't', body: nasty }, maxEvidenceChars: 1_000 });
+  const block = brief.slice(brief.indexOf('<linear-data>'), brief.indexOf('</linear-data>'));
+  const escapedRun = /(?:&amp;|&lt;|&gt;)/g;
+  const content = block.replace(/已截斷：[^）]*）/g, '');
+  const escapedChars = (content.match(escapedRun) ?? []).length;
+  assert.ok(escapedChars <= 1_000, `escaped output stays inside the budget (${String(escapedChars)})`);
+  assert.match(block, /escape 後/, 'the note states the escaped length, so the number is checkable');
+});
+
+test('a pathological title cannot starve the body of its budget', () => {
+  const brief = buildBrief({ dispatch, issue: { ...issue, title: 'T'.repeat(4_000), body: 'B'.repeat(300) }, maxEvidenceChars: 1_000 });
+  assert.match(brief, /欄位上限/, 'the title is capped by its own limit, not by the shared one');
+  assert.match(brief, /B{300}/, 'the body still arrives in full');
+});

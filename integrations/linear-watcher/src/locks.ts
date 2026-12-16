@@ -30,6 +30,16 @@ export interface LockToken {
   issueId: string | null;
   acquiredAt: string;
   heartbeatAt: string;
+  /**
+   * The budget the holder is actually working under, recorded by the holder.
+   *
+   * Without this, staleness was judged with the *contender's* copy of the timing policy: the default
+   * `acquiredAt` backstop was 2 x 15 minutes while a dispatch could legally run for 60, so a healthy
+   * 40-minute card was reclaimed at minute 30 and two writers shared one workspace. Optional because tokens
+   * written before this field existed must still parse.
+   */
+  dispatchTimeoutMs?: number;
+  heartbeatIntervalMs?: number;
 }
 
 export interface LockTimings {
@@ -38,7 +48,41 @@ export interface LockTimings {
   heartbeatIntervalMs: number;
 }
 
-export const DEFAULT_LOCK_TIMINGS: LockTimings = { dispatchTimeoutMs: 15 * 60_000, heartbeatIntervalMs: 30_000 };
+/**
+ * Aligned with `DEFAULT_DISPATCH_TIMEOUT_MS` (60 minutes) on purpose: the backstop is `2 x` this, and it must
+ * never fire inside a dispatch that is still inside its budget. A per-card label or the runtime file can ask
+ * for more, which is why the holder records its own value on the token (see `LockToken`).
+ */
+export const DEFAULT_LOCK_TIMINGS: LockTimings = { dispatchTimeoutMs: 60 * 60_000, heartbeatIntervalMs: 30_000 };
+
+/**
+ * Timings for a dispatch that has resolved its own budget.
+ *
+ * The heartbeat is what has to fit three times inside the budget (`assertTimings`), so a short card — a
+ * `timeout:30s` label, say — gets a shorter beat instead of an assertion failure. The floor is one second:
+ * a beat faster than that is a busy loop, and the caller asked for a very short dispatch, not a busy loop.
+ */
+export function timingsForDispatch(dispatchTimeoutMs: number, base: LockTimings = DEFAULT_LOCK_TIMINGS): LockTimings {
+  const heartbeat = Math.min(base.heartbeatIntervalMs, Math.max(1_000, Math.floor(dispatchTimeoutMs / 3)));
+  return { dispatchTimeoutMs, heartbeatIntervalMs: heartbeat };
+}
+
+/**
+ * The timings a token is judged by: the holder's own values when it recorded them, taking the **larger** of
+ * the two per field. Larger, not smaller, and not "the holder's wins outright", because both directions are
+ * wrong in the same way — a contender with a longer policy would reclaim a live short run, and a holder with a
+ * stale short policy would keep a lock for an hour it has already abandoned. Taking the maximum means a
+ * reclaim can never happen earlier than either side's policy allows, which is the only safe direction for a
+ * liveness check whose failure mode is two writers.
+ */
+function judgedTimings(token: LockToken, timings: LockTimings): LockTimings {
+  const recordedDispatch = typeof token.dispatchTimeoutMs === 'number' && Number.isFinite(token.dispatchTimeoutMs) && token.dispatchTimeoutMs > 0 ? token.dispatchTimeoutMs : 0;
+  const recordedHeartbeat = typeof token.heartbeatIntervalMs === 'number' && Number.isFinite(token.heartbeatIntervalMs) && token.heartbeatIntervalMs > 0 ? token.heartbeatIntervalMs : 0;
+  return {
+    dispatchTimeoutMs: Math.max(recordedDispatch, timings.dispatchTimeoutMs),
+    heartbeatIntervalMs: Math.max(recordedHeartbeat, timings.heartbeatIntervalMs)
+  };
+}
 
 /**
  * Timings are configuration, and a zero or negative heartbeat is a lock that never beats — every owner looks
@@ -143,6 +187,9 @@ export function lockPath(directory: string, name: string): string {
  * stamp, because pids are recycled.
  */
 export function staleReason(token: LockToken, mtimeMs: number, nowMs: number, timings: LockTimings, probe: ProcessProbe = defaultProcessProbe, localHost: string = hostname()): StaleReason | null {
+  // Judged by the slower of the two policies, never the faster one: this function decides whether a second
+  // writer may start, so every uncertainty has to resolve towards "leave it alone".
+  timings = judgedTimings(token, timings);
   const silentMs = nowMs - mtimeMs;
   const startedAt = probe.startedAt(token.pid);
   const recycled = token.pidStartedAt !== null && startedAt !== null && normaliseStart(startedAt) !== normaliseStart(token.pidStartedAt);
@@ -181,7 +228,9 @@ export async function acquireLock(directory: string, name: string, issueId: stri
     host,
     issueId,
     acquiredAt: new Date(now()).toISOString(),
-    heartbeatAt: new Date(now()).toISOString()
+    heartbeatAt: new Date(now()).toISOString(),
+    dispatchTimeoutMs: timings.dispatchTimeoutMs,
+    heartbeatIntervalMs: timings.heartbeatIntervalMs
   };
   const body = JSON.stringify(token);
   const context = { now, timings, probe, host };
@@ -502,7 +551,11 @@ async function readTokenOrNull(file: string): Promise<LockToken | null> {
       host: value.host,
       issueId: typeof value.issueId === 'string' ? value.issueId : null,
       acquiredAt: value.acquiredAt,
-      heartbeatAt: typeof value.heartbeatAt === 'string' ? value.heartbeatAt : value.acquiredAt
+      heartbeatAt: typeof value.heartbeatAt === 'string' ? value.heartbeatAt : value.acquiredAt,
+      // Optional on purpose: a token from 0.2.x has neither field, and it must still parse. Absent means
+      // "judge me by the reader's policy", which is the old behaviour for old locks.
+      ...(typeof value.dispatchTimeoutMs === 'number' ? { dispatchTimeoutMs: value.dispatchTimeoutMs } : {}),
+      ...(typeof value.heartbeatIntervalMs === 'number' ? { heartbeatIntervalMs: value.heartbeatIntervalMs } : {})
     };
   } catch { return null; }
 }

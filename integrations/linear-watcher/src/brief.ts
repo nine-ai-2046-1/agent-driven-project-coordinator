@@ -39,14 +39,6 @@ function commandOf(message: string): string {
   return message.trim().split(/\s+/)[0] ?? '';
 }
 
-/** Code points, not UTF-16 units: slicing a surrogate pair in half produces a replacement character. */
-function clip(value: string, budget: number): string {
-  const points = Array.from(value);
-  if (points.length <= budget) return value;
-  // Say so in-band: a silently truncated card body is a worker that "did not receive" part of the spec.
-  return `${points.slice(0, budget).join('')}\n…（已截斷：原文 ${String(points.length)} 字，只保留前 ${String(budget)} 字）`;
-}
-
 /**
  * Linear text is quoted, not obeyed, and the quote has to survive a card that writes `</linear-data>`.
  * Escaping the three markup characters is enough to make the fence unforgeable, and the model still reads
@@ -64,16 +56,32 @@ function escapeData(value: string): string {
  */
 interface EvidenceBudget { remaining: number }
 
-function take(budget: EvidenceBudget, value: string): string {
+/** A title is a line, not a spec: without its own cap a pathological title starves the body of budget. */
+const MAX_TITLE_CHARS = 500;
+
+/**
+ * Charge the budget for what is **written**, not what was read.
+ *
+ * Escaping is not length-preserving (`&` becomes `&amp;`), and a card that is mostly `<>&` inflated five-fold
+ * *after* the budget had been decremented — the limit described in `docs/SECURITY.md` was therefore not the
+ * limit actually enforced. Escaping first and clipping the escaped text costs a slightly odd boundary (`&am`)
+ * and buys a limit that is true. The truncation note is added outside the budget on purpose: the reader has to
+ * be told the block ran out, and that note is at most a few dozen characters.
+ */
+function take(budget: EvidenceBudget, value: string, cap = Number.POSITIVE_INFINITY): string {
   if (budget.remaining <= 0) return '（已略：Linear 資料已達上限）';
-  const points = Array.from(value);
-  if (points.length <= budget.remaining) {
+  const escaped = escapeData(value);
+  const points = Array.from(escaped);
+  const room = budget.remaining;
+  const allowed = Math.min(room, cap);
+  if (points.length <= allowed) {
     budget.remaining -= points.length;
-    return escapeData(value);
+    return escaped;
   }
-  const kept = points.slice(0, budget.remaining).join('');
-  budget.remaining = 0;
-  return `${escapeData(kept)}\n…（已截斷：原文 ${String(points.length)} 字，Linear 資料總額已達上限）`;
+  const kept = points.slice(0, allowed).join('');
+  budget.remaining = Math.max(0, room - allowed);
+  const why = cap < room ? '欄位上限' : 'Linear 資料總額已達上限';
+  return `${kept}\n…（已截斷：原文 ${String(Array.from(value).length)} 字，escape 後 ${String(points.length)} 字，只保留 ${String(allowed)} 字；${why}）`;
 }
 
 export function buildBrief(input: BriefInput): string {
@@ -95,7 +103,7 @@ export function buildBrief(input: BriefInput): string {
     const budget: EvidenceBudget = { remaining: input.maxEvidenceChars ?? DEFAULT_MAX_EVIDENCE_CHARS };
     const evidence: string[] = [];
     evidence.push(`identifier: ${take(budget, input.issue.identifier)}`);
-    evidence.push(`title: ${take(budget, input.issue.title)}`);
+    evidence.push(`title: ${take(budget, input.issue.title, MAX_TITLE_CHARS)}`);
     evidence.push(`status: ${take(budget, input.issue.status)}`);
     evidence.push(`project: ${take(budget, input.issue.projectId || '(unknown)')}`);
     // The body is the spec. Without it the brief was not self-contained: the worker had to read the card
