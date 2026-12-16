@@ -5,7 +5,7 @@ This is the operator- and agent-facing contract for the polling watcher. It docu
 comment on the wrong status, a card moved back to `Backlog` that nobody re-picked, an escalation written to a
 status nobody was listening to, and a rejection that only existed for one tick.
 
-Line numbers are for `main` = `b5c5f00` (0.3.1); any later merge that touches these six files shifts them, so
+Line numbers are for `main` = `d114abe` (0.3.2); any later merge that touches these six files shifts them, so
 re-check the anchors in the same PR that moves the code — an out-of-date anchor is how this document first went
 wrong. Normative sources, in order: `src/types.ts` (`StatusPolicy`, defaults), `src/dispatch.ts` (the decisions),
 `src/watcher.ts` (order and persistence), `src/validate.ts` (flags), `src/linear.ts` (what gets read at all, and
@@ -17,7 +17,7 @@ A comment never wakes anyone **in this watcher** on its own. The watcher decides
 **status** first, and the comment only travels as the body of that decision. A different agent reading the same
 issue with its own tooling is outside this contract, and may well wake on the comment — see §2.
 
-Three lists decide everything (`StatusPolicy`, `types.ts:91-98`; defaults `types.ts:107-111`):
+Three lists decide everything (`StatusPolicy`, `types.ts:93-100`; defaults `types.ts:109-113`):
 
 | List | Default | What it means |
 | --- | --- | --- |
@@ -25,7 +25,7 @@ Three lists decide everything (`StatusPolicy`, `types.ts:91-98`; defaults `types
 | `feedback` (`--feedback-status`) | `InProgress`, `InReview`, `ReviewRejected` | "a new comment by someone other than the watcher is work" → `FEEDBACK` |
 | `revision` (`--revision-status`) | `ReviewRejected` | "this was rejected, do it again" → `REVISION` on entry, no comment needed |
 
-Every list is a per-deployment flag (`validate.ts:240-246`). A renamed workflow is a config change, not a code
+Every list is a per-deployment flag (`validate.ts:251-258`). A renamed workflow is a config change, not a code
 change — but a status in **none** of the three lists is inert: the watcher still sees the card, still clears
 the backlog marker (`dispatch.ts:104`), and delivers nothing.
 
@@ -45,16 +45,16 @@ Two things the code does **not** distinguish, although humans do:
 | In `queue`, no `backlogDispatched` marker | Added to that project's queue | `dispatch.ts:91-114` |
 | In `queue`, marker already set | Nothing. The queue is rebuilt from the live snapshot every tick, so a card that merely **stays** in `Backlog` is not re-run | `dispatch.ts:110` |
 | Seen in **any** status outside `queue` | Marker deleted, so a later return to `queue` is eligible again | `dispatch.ts:104` |
-| Queued, then dispatched | `NEW-ISSUE`, then the id is removed from the queue; **at most one new card per tick** | `watcher.ts:218-231`, `dispatch.ts:156-165` |
-| Queued, but the project is busy | Deferred while the project's session is `active` inside the busy TTL (default 30 min, `dispatch.ts:13`) — and this is **completely silent**: `nextNewIssueDispatch` returns before `runCard`, so no note is posted. The `DEFERRED_CAP` note comes from a different path: the doubao harness's deferred *outcome*, after three consecutive deferrals (`watcher.ts:174-176`) | `dispatch.ts:63-65`, `dispatch.ts:156-159` |
-| In `feedback`, latest comment is new and non-viewer | `FEEDBACK`; the comment id is recorded only **after** a successful dispatch | `dispatch.ts:72-77`, `watcher.ts:204-205` |
+| Queued, then dispatched | `NEW-ISSUE`, then the id is removed from the queue; **at most one new card per tick** | `watcher.ts:227-240`, `dispatch.ts:156-165` |
+| Queued, but the project is busy | Deferred while the project's session is `active` inside the busy TTL (default 30 min, `dispatch.ts:13`) — and this is **completely silent**: `nextNewIssueDispatch` returns before `runCard`, so no note is posted. The `DEFERRED_CAP` note comes from a different path: the doubao harness's deferred *outcome*, after three consecutive deferrals (`watcher.ts:183-185`) | `dispatch.ts:63-65`, `dispatch.ts:156-159` |
+| In `feedback`, latest comment is new and non-viewer | `FEEDBACK`; the comment id is recorded only **after** a successful dispatch | `dispatch.ts:72-77`, `watcher.ts:213-214` |
 | In `feedback`, latest comment is the viewer's, or already processed | Nothing. A viewer comment can therefore **mask** an older non-viewer comment indefinitely | `dispatch.ts:73` |
 | Latest comment body is `[CHECK-PROGRESS]` / `[CHECK-AGENTS]` | Delivered as a control command, not as prose | `dispatch.ts:74-75` |
-| Enters `revision` (transition observed) | `REVISION`, even with no comment; the comment is consumed so it cannot also arrive as `FEEDBACK` | `dispatch.ts:85-89`, `watcher.ts:196-199` |
-| `ReadyForReview` | **Inert under the default config.** It is the reviewer's reading zone | `types.ts:100-106` |
+| Enters `revision` (transition observed) | `REVISION`, even with no comment; the comment is consumed so it cannot also arrive as `FEEDBACK` | `dispatch.ts:85-89`, `watcher.ts:205-208` |
+| `ReadyForReview` | **Inert under the default config.** It is the reviewer's reading zone | `types.ts:102-108` |
 | `Done` / `Canceled` / `Duplicate` | Outside `queue`: marker cleared, nothing dispatched | `dispatch.ts:104` |
 
-Ordering inside one tick (`watcher.ts:188-231`): the feedback/revision loop runs **first** over every visible
+Ordering inside one tick (`watcher.ts:197-240`): the feedback/revision loop runs **first** over every visible
 card, then the single new-issue dispatch. So a card that gets a `FEEDBACK` this tick does not also consume the
 tick's one new-issue slot, and `ReviewRejected` — which sits in **both** `feedback` and `revision` — resolves as
 `REVISION` (revision is checked before the feedback gate, and it consumes the comment).
@@ -75,7 +75,7 @@ Three consequences that are easy to miss:
   dispatch to the worker while the card sits here; it may reach a reviewer whose tooling watches comments — which
   is the correct audience, and the reason this is not a lost handoff.
 
-  Splitting that claim by its evidence, because only half of it is ours: the code half is `watcher.ts:193` — the
+  Splitting that claim by its evidence, because only half of it is ours: the code half is `watcher.ts:202` — the
   comment loop `continue`s on any status not in `policy.feedback` — and that is a fact about our dispatch. The
   other half (the reviewer's own reader waking on comment activity) is **not in this repo** and cannot be
   anchored here; it is observed behaviour in the NIN workflow. Treat the code half as normative and this half as
@@ -121,7 +121,7 @@ come back.
 sees it, and again any time it re-enters scope.
 
 The problem is the other direction. `lastSeenStatus` is written for every visible card at the end of the tick
-(`watcher.ts:234-235`), and also immediately after a successful dispatch (`watcher.ts:208`). It is **not**
+(`watcher.ts:243-244`), and also immediately after a successful dispatch (`watcher.ts:217`). It is **not**
 rolled back when the dispatch is refused or deferred. So a rejection that arrives while the project is busy, or
 that is refused for any reason, has its transition recorded anyway and is **never retried** — the "do it again"
 instruction is lost, silently. The same happens if you add a status to `--revision-status` after the watcher has
@@ -174,7 +174,7 @@ linear-watcher ... \
   --revision-status "ReviewRejected"
 ```
 
-   `ReviewRejected` is in **both** the feedback and revision defaults (`types.ts:109-110`). Dropping it from
+   `ReviewRejected` is in **both** the feedback and revision defaults (`types.ts:111-112`). Dropping it from
    `--feedback-status` makes follow-up comments on a rejected card inert; dropping it from `--revision-status`
    makes the rejection itself need a comment. A card that is **already** sitting on `ReviewRejected` when you
    deploy still fires once — first sight counts as entry (§3.3) — and goes quiet only if the watcher had already
@@ -221,8 +221,8 @@ Where that comes from, in code rather than in style (all of it on `b5c5f00`):
   filter, so a `Triage` card is in `visible` on every tick — and still does nothing, because both dispatch
   gates are status gates: `queueNewIssues` only adds statuses in `policy.queue` and prunes everything else
   (`dispatch.ts:101-110`, gates at `104` and `109`), and the comment loop `continue`s before
-  `commentDispatch` unless the status is in `policy.feedback` or entering `revision` (`watcher.ts:193`).
-- `Triage` and `Todo` are in none of the three default lists (`types.ts:107-111`: `queue: ['Backlog']`,
+  `commentDispatch` unless the status is in `policy.feedback` or entering `revision` (`watcher.ts:202`).
+- `Triage` and `Todo` are in none of the three default lists (`types.ts:109-113`: `queue: ['Backlog']`,
   `feedback: ['InProgress', 'InReview', 'ReviewRejected']`, `revision: ['ReviewRejected']`), which is exactly
   why assignment alone cannot wake anyone in this watcher. Nothing special-cases `triage` as a *type*: `statusType`
   is parsed and validated (`validate.ts:64`) and no dispatch gate reads it, so every gate is an exact string
