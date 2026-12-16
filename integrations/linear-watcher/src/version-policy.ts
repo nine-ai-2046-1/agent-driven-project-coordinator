@@ -34,13 +34,22 @@ export function compareVersions(left: string, right: string): number {
   return a.prerelease === b.prerelease ? 0 : a.prerelease > b.prerelease ? 1 : -1;
 }
 
+/**
+ * A version line, not "any digits in the output": an unanchored match lets a warning that quotes a URL with
+ * `9.9.9` in it satisfy the floor. The whole line has to be a version (optionally after one program name).
+ */
+const VERSION_LINE = /^\s*(?:[A-Za-z][\w.-]*\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\s*$/m;
+
+export function parseCliVersion(output: string): string | null {
+  return VERSION_LINE.exec(output)?.[1] ?? null;
+}
+
 /** `<binary> --version` → `doubao 2.39.1` → `2.39.1`. Unreadable output is `null`, never a guess. */
 export async function readCliVersion(binary: string, cwd: string, timeoutMs = 8_000): Promise<string | null> {
   try {
     const result = await runWithTimeout(binary, ['--version'], cwd, timeoutMs);
     if (result.timedOut || result.code !== 0) return null;
-    const match = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(result.stdout) ?? /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(result.stderr);
-    return match?.[1] ?? null;
+    return parseCliVersion(result.stdout) ?? parseCliVersion(result.stderr);
   } catch {
     return null;
   }

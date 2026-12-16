@@ -92,3 +92,13 @@ test('an unreadable version is treated as below the floor, because silence is no
     assert.match(DOUBAO_VERSION_FLOOR, /^\d+\.\d+\.\d+$/);
   } finally { console.error = original; await rm(dir, { recursive: true, force: true }); }
 });
+
+test('a version has to be a whole line, not a number inside noise (review should 4)', async () => {
+  const { parseCliVersion } = await import('./version-policy.js');
+  assert.equal(parseCliVersion('doubao 2.39.1\n'), '2.39.1');
+  assert.equal(parseCliVersion('  v2.39.1  '), '2.39.1');
+  assert.equal(parseCliVersion('doubao 2.39.1\nextra notes'), '2.39.1');
+  assert.equal(parseCliVersion('warning: retry after 9.9.9 seconds'), null, 'a number in prose is not a version');
+  assert.equal(parseCliVersion('see https://example.com/2.99.0'), null);
+  assert.equal(parseCliVersion('doubao 2.39.1-beta.1'), '2.39.1-beta.1');
+});
