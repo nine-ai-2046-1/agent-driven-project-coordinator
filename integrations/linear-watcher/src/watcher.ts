@@ -91,7 +91,16 @@ export async function poll(options: Options): Promise<PollResult> {
   // unreadable file is reported and ignored — a watcher that dies because its config was mid-edit is worse
   // than one that keeps yesterday's timeout for one more tick.
   const runtime: RuntimeConfig = await readRuntimeConfig(workspaceDir);
-  if (runtime.problem) console.error(`linear-watcher: TIMEOUT_CONFIG_IGNORED ${runtime.problem}`);
+  // Once per change, not once per tick: a runtime file that stays broken for an hour must not write a line
+  // every poll, and a fixed file must clear the complaint so the next breakage is announced again.
+  if (runtime.problem) {
+    if (state.runtimeConfigProblem !== runtime.problem) {
+      console.error(`linear-watcher: TIMEOUT_CONFIG_IGNORED ${runtime.problem}`);
+      state.runtimeConfigProblem = runtime.problem;
+    }
+  } else if (state.runtimeConfigProblem !== undefined) {
+    delete state.runtimeConfigProblem;
+  }
 
   for (const stale of staleActiveAgents(registry, scope.kind === 'project' ? scope.projectId : (visible[0]?.projectId ?? scopeKey), nowMs, busyTtlMs)) {
     console.error(`linear-watcher: REGISTRY_STALE agent=${stale.sessionId} issues=${stale.issueIds.join(',')} updatedAt=${stale.updatedAt} ttlMs=${busyTtlMs} — treated as not busy so the queue keeps moving`);

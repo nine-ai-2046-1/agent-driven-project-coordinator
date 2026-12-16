@@ -196,6 +196,17 @@ export function parseState(value: unknown): WatcherState {
     }
   }
   const cliVersion = typeof root['cliVersion'] === 'string' ? root['cliVersion'] : null;
+  // 0.3.2: the "announce once per change" bookkeeping has to survive the tick that wrote it. Both fields are set
+  // by the poll and read again on the next one; dropping them here made the dedupe per-process in practice, so a
+  // runtime file that stayed broken still logged a line on every poll (PR #36 review, should-fix 2).
+  const runtimeConfigProblem = typeof root['runtimeConfigProblem'] === 'string' && root['runtimeConfigProblem'].length > 0 ? root['runtimeConfigProblem'] : undefined;
+  const timeoutConfigIgnored: Record<string, string> = {};
+  const rawIgnoredConfig = root['timeoutConfigIgnored'];
+  if (rawIgnoredConfig && typeof rawIgnoredConfig === 'object' && !Array.isArray(rawIgnoredConfig)) {
+    for (const [key, value] of Object.entries(rawIgnoredConfig as Record<string, unknown>)) {
+      if (issueIdPattern.test(key) && typeof value === 'string' && value.length > 0) timeoutConfigIgnored[key] = value;
+    }
+  }
   // 3.7: the rotation cursor and the defer counters are advisory. A bogus cursor means "start from the top",
   // not "refuse to poll", so both are read leniently.
   const scopeCursor = typeof root['scopeCursor'] === 'string' && projectIdPattern.test(root['scopeCursor']) ? root['scopeCursor'] : undefined;
@@ -206,7 +217,7 @@ export function parseState(value: unknown): WatcherState {
       if (issueIdPattern.test(key) && Number.isSafeInteger(value) && (value as number) >= 0) consecutiveDeferred[key] = value as number;
     }
   }
-  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts, backlogDispatched, lastSeenStatus, backlogSeeded: root['backlogSeeded'] === true, cliVersion, versionWarnings, notes, ...(scopeCursor === undefined ? {} : { scopeCursor }), ...(Object.keys(consecutiveDeferred).length === 0 ? {} : { consecutiveDeferred }) };
+  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts, backlogDispatched, lastSeenStatus, backlogSeeded: root['backlogSeeded'] === true, cliVersion, versionWarnings, notes, ...(scopeCursor === undefined ? {} : { scopeCursor }), ...(Object.keys(consecutiveDeferred).length === 0 ? {} : { consecutiveDeferred }), ...(runtimeConfigProblem === undefined ? {} : { runtimeConfigProblem }), ...(Object.keys(timeoutConfigIgnored).length === 0 ? {} : { timeoutConfigIgnored }) };
 }
 
 export function emptyState(): WatcherState {

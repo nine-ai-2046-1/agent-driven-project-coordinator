@@ -63,3 +63,13 @@ test('scope bookkeeping survives a restart without rewriting old state (3.2/3.7)
   assert.equal(parseState({ ...emptyState(), scopeCursor: 'not a project' }).scopeCursor, undefined);
   assert.deepEqual(parseState({ ...emptyState(), consecutiveDeferred: { 'NIN-1': -1 } }).consecutiveDeferred, undefined);
 });
+
+test('the once-per-change bookkeeping survives the tick that wrote it (PR #36 review, should-fix 2)', () => {
+  const state = parseState({ ...emptyState(), runtimeConfigProblem: 'runtime file is not a JSON object (/w/runtime.json)', timeoutConfigIgnored: { 'NIN-1': 'labels: timeout "banana" is not a duration' } });
+  // Dropping either field here is what made the dedupe per-process: every poll re-read `undefined` and logged again.
+  assert.equal(state.runtimeConfigProblem, 'runtime file is not a JSON object (/w/runtime.json)');
+  assert.deepEqual(state.timeoutConfigIgnored, { 'NIN-1': 'labels: timeout "banana" is not a duration' });
+  assert.deepEqual(parseState(emptyState()), emptyState());
+  assert.equal(parseState({ ...emptyState(), runtimeConfigProblem: '' }).runtimeConfigProblem, undefined);
+  assert.deepEqual(parseState({ ...emptyState(), timeoutConfigIgnored: { 'NIN-1': 7, bad: 'x' } }).timeoutConfigIgnored, undefined);
+});

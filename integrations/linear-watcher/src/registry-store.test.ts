@@ -166,6 +166,29 @@ test('a future startedAt inside the clock-skew tolerance counts as just started,
   assert.equal(pendingAgeMs(pending('not-a-date'), now), Number.POSITIVE_INFINITY);
 });
 
+test('a recentRuns field that is not an array is damage, not absence', async () => {
+  const dir = await workspace();
+  try {
+    const base = (): RegistryRecordV2 => ({
+      projectId: 'P-NIN-22', projectRef: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: null, previousSessionId: null,
+      title: 'card', state: 'active', status: 'active', harness: 'doubao', cliVersion: '2.39.1', host: 'h', workspace: dir,
+      createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z',
+      lastRun: { dispatchId: 'd-1', attempt: 1, briefHash: 'sha256:' + 'a'.repeat(64), startedAt: '2026-12-16T00:00:00Z', endedAt: null, exitCode: null, isError: null, subtype: null, denials: 0, verdict: 'success', contextTrust: 'clean', errorCode: null },
+      contextBaselineAt: null, pending: null
+    });
+    await writeRegistry(join(dir, 'agent-registry.json'), { version: 1, schemaVersion: REGISTRY_SCHEMA_VERSION, workspace: dir, agents: [base()] });
+    const raw = JSON.parse(await readFile(join(dir, 'agent-registry.json'), 'utf8')) as RegistryV2;
+    // Someone edited the file by hand and left an object where the array used to be.
+    raw.agents[0]!.recentRuns = { briefHash: 'sha256:' + 'c'.repeat(64) } as unknown as RegistryBriefRun[];
+    await writeFile(join(dir, 'agent-registry.json'), JSON.stringify(raw), 'utf8');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.ok(read.ok);
+    const record = read.registry.agents[0]!;
+    assert.equal(record.recentRunsDropped, 1, 'a non-array history is reported as one lost entry, not as no history');
+    assert.equal(record.recentRuns?.length, 1, 'lastRun still gives the guard one proof');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('junk history entries are counted instead of vanishing without a trace', async () => {
   const dir = await workspace();
   try {
