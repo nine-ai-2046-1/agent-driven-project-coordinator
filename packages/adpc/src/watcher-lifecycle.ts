@@ -50,7 +50,10 @@ export async function startWatcher(options: WatcherStartOptions): Promise<{ chan
       }
       await markDead(existing, paths);
     }
-    if (options.dryRun) throw new Error('--dry-run is not implemented for watcher start');
+    // `watcher start --dry-run` used to be swallowed here: the guard existed but the CLI never passed the
+    // flag, so a "dry" start quietly became a live poller on the default all-projects scope. It is now
+    // both passed through and refused by name, with the command that does what the caller wanted.
+    if (options.dryRun) throw new Error('--dry-run is not implemented for watcher start; use `adpc watcher dry-run` (one engine tick, prints the decision, dispatches nothing)');
     const payload = options.payload ?? await activePayload(options.paths);
     const enginePath = join(payload, 'integrations', 'linear-watcher', 'dist', 'cli.js');
     const childPath = join(payload, 'dist', 'watcher-child.js');
@@ -121,6 +124,38 @@ export async function stopWatcher(options: WatcherStopOptions): Promise<WatcherM
     const stopped = { ...stopping, status: 'stopped' as const, endedAt: now(), heartbeatAt: now(), lastSweep: { at: now(), pids: swept.pids, source: 'stop' as const } };
     await atomicJson(paths.manifestPath, stopped);
     return stopped;
+  });
+}
+
+export interface WatcherDryRunOptions { paths: AdpcPaths; cwd?: string; projectId?: string; allProjects?: boolean; payload?: string; monitorConfig?: string; harness?: 'opencode' | 'doubao' }
+
+/**
+ * `adpc watcher dry-run`: one engine tick with `--dry-run`, in the foreground, with nothing to take back —
+ * no manifest, no owner file, no lifecycle lock, no dispatch, no comment. The engine prints the decision
+ * lines (scope, record, guard, mode, lock, transport) and exits; the CLI exits with the engine's code.
+ *
+ * This exists as its own command rather than a flag on `start` because a flag that a caller can forget to
+ * have implemented turns a rehearsal into production: the previous `start --dry-run` started a real poller
+ * on the all-projects default. `start` now refuses the flag by name and points here.
+ */
+export async function dryRunWatcher(options: WatcherDryRunOptions): Promise<number> {
+  const paths = watcherPaths(options.paths, options.cwd);
+  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
+  const scope = resolveScope(options);
+  if (monitor !== null && options.projectId !== undefined && monitor.projectId === options.projectId) { await logMonitorRejection(options.paths, paths.canonicalCwd, 'watcher-dry-run monitor project'); throw new Error('MONITOR_CONTROL_TICKET: monitor project cannot be run as a task watcher'); }
+  await assertProjectPaths(paths);
+  await validateProjectAuth(paths.canonicalCwd);
+  await preflightLinear(paths.canonicalCwd);
+  const payload = options.payload ?? await activePayload(options.paths);
+  const enginePath = join(payload, 'integrations', 'linear-watcher', 'dist', 'cli.js');
+  await requireRegular(enginePath);
+  // No `--every`: the engine's "omit for one shot" path is exactly one tick. `--dry-run` is the engine's own
+  // flag, so the rehearsal is decided by the same code that would decide the real run.
+  const args = [enginePath, '--project-dir', paths.canonicalCwd, '--workspace-dir', paths.canonicalCwd, '--state-path', paths.statePath, '--lock-path', paths.pollLockPath, '--monitor-config', options.monitorConfig ?? monitorConfigPath(), '--scope', scope.kind === 'all' ? 'all' : scope.projectId, '--dry-run', ...(options.harness ? ['--harness', options.harness] : [])];
+  return await new Promise<number>((resolvePromise, reject) => {
+    const child = spawn(process.execPath, args, { cwd: paths.canonicalCwd, shell: false, stdio: 'inherit' });
+    child.once('error', reject);
+    child.once('exit', (code, signal) => resolvePromise(code ?? (signal === 'SIGTERM' ? 143 : 1)));
   });
 }
 

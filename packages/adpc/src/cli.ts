@@ -4,7 +4,7 @@ import { getPaths } from './paths.js';
 import { doctor, install, rollback, safeError, uninstall } from './installer.js';
 import { parseArgs } from './options.js';
 import { setup } from './setup.js';
-import { listWatchers, restartWatcher, startWatcher, stopWatcher, watcherStatus, displayTimestamp } from './watcher-lifecycle.js';
+import { dryRunWatcher, listWatchers, restartWatcher, startWatcher, stopWatcher, watcherStatus, displayTimestamp } from './watcher-lifecycle.js';
 import type { WatcherManifest } from './watcher-types.js';
 import { resolveScope, sweepReport } from './watcher-scope.js';
 import { parseInterval } from './watcher-validate.js';
@@ -17,7 +17,7 @@ import { runProgress } from './progress.js';
 import { initProject } from './init.js';
 import type { HarnessName } from './setup-types.js';
 
-const usage = `Usage: adpc <command> [options]\n\nCommands:\n  version [--json]\n  setup [--check] [--json] [--target opencode|copilot|cursor|doubao] [--force] [--agent-monitor 24|P-NIN-24]\n  init [--harness opencode] [--session ses_...] [--json]\n  watcher start [--harness opencode|doubao] [--every 5m] [--project-id P-NIN-22] [--project-dir <dir>] [--force]\n  watcher stop [--project-dir <dir>] [--all] [--grace 5000] [--force]\n  watcher restart [--harness opencode|doubao] [--every 5m] [--project-dir <dir>] [--force]\n  watcher status [--project-dir <dir>] [--all] [--json]\n  watcher sweep [--kill] [--force] [--json]\n  watchers list [--json] [--timezone UTC|UTC+8]\n  pc-start-coordinator <opencode|copilot|cursor|doubao>\n  pc-stop-coordinator <opencode|copilot|cursor|doubao>\n  progress --issue NIN-x --phase <phase> --summary <s> --reason <r> --files <a,b> --evidence-file <f> --risk <rk> --next <n> [--dry-run] [--json]\n  doctor [--json]\n  upgrade --payload <dir> [--source release|source] [--force]\n  rollback\n  uninstall\n  --help\n`;
+const usage = `Usage: adpc <command> [options]\n\nCommands:\n  version [--json]\n  setup [--check] [--json] [--target opencode|copilot|cursor|doubao] [--force] [--agent-monitor 24|P-NIN-24]\n  init [--harness opencode] [--session ses_...] [--json]\n  watcher start [--harness opencode|doubao] [--every 5m] [--project-id P-NIN-22] [--project-dir <dir>] [--force]\n  watcher stop [--project-dir <dir>] [--all] [--grace 5000] [--force]\n  watcher restart [--harness opencode|doubao] [--every 5m] [--project-dir <dir>] [--force]\n  watcher status [--project-dir <dir>] [--all] [--json]\n  watcher dry-run [--harness opencode|doubao] [--project-id P-NIN-22] [--project-dir <dir>]\n  watcher sweep [--kill] [--force] [--json]\n  watchers list [--json] [--timezone UTC|UTC+8]\n  pc-start-coordinator <opencode|copilot|cursor|doubao>\n  pc-stop-coordinator <opencode|copilot|cursor|doubao>\n  progress --issue NIN-x --phase <phase> --summary <s> --reason <r> --files <a,b> --evidence-file <f> --risk <rk> --next <n> [--dry-run] [--json]\n  doctor [--json]\n  upgrade --payload <dir> [--source release|source] [--force]\n  rollback\n  uninstall\n  --help\n`;
 
 /** Only two harnesses have a dispatcher; refusing the others here keeps `adpc` from starting a watcher that cannot dispatch. */
 function dispatcherHarness(value: HarnessName | undefined): { harness?: 'opencode' | 'doubao' } {
@@ -71,8 +71,14 @@ async function main(): Promise<void> {
     }
     case 'watcher-start': {
       const version = await adpcVersion(paths.current);
-      const result = await startWatcher({ paths, intervalMs: parseInterval(options.interval), ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), version, force: options.force, graceMs: options.graceMs, ...(options.projectDir ? { cwd: options.projectDir } : {}), ...(dispatcherHarness(options.harness)) });
+      const result = await startWatcher({ paths, intervalMs: parseInterval(options.interval), ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), version, force: options.force, graceMs: options.graceMs, ...(options.projectDir ? { cwd: options.projectDir } : {}), ...(dispatcherHarness(options.harness)), ...(options.dryRun ? { dryRun: true } : {}) });
       console.log(JSON.stringify({ ok: true, changed: result.changed, watcher: renderWatcher(result.manifest, options.timezone) }, null, options.json ? 0 : 2));
+      break;
+    }
+    case 'watcher-dry-run': {
+      // Foreground rehearsal: one engine tick with --dry-run, nothing written, nothing dispatched.
+      const code = await dryRunWatcher({ paths, ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), ...(options.projectDir ? { cwd: options.projectDir } : {}), ...(dispatcherHarness(options.harness)) });
+      if (code !== 0) process.exitCode = code;
       break;
     }
     case 'watcher-stop': {
@@ -97,7 +103,7 @@ async function main(): Promise<void> {
     }
     case 'watcher-restart': {
       const version = await adpcVersion(paths.current);
-      console.log(JSON.stringify({ ok: true, watcher: renderWatcher((await restartWatcher({ paths, intervalMs: parseInterval(options.interval), ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), version, force: options.force, graceMs: options.graceMs, ...(options.projectDir ? { cwd: options.projectDir } : {}), ...(dispatcherHarness(options.harness)) })).manifest, options.timezone) }, null, options.json ? 0 : 2));
+      console.log(JSON.stringify({ ok: true, watcher: renderWatcher((await restartWatcher({ paths, intervalMs: parseInterval(options.interval), ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), version, force: options.force, graceMs: options.graceMs, ...(options.projectDir ? { cwd: options.projectDir } : {}), ...(dispatcherHarness(options.harness)), ...(options.dryRun ? { dryRun: true } : {}) })).manifest, options.timezone) }, null, options.json ? 0 : 2));
       break;
     }
     case 'watcher-status': {
