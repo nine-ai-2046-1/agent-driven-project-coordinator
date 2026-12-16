@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 import { DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, type Dispatch } from './dispatch.js';
 import { dispatchDoubao, DoubaoListingDeferred, listDoubaoSessions, type DoubaoDispatchOutcome, type DoubaoVerdict, type SessionListing } from './doubao-dispatch.js';
@@ -52,6 +53,21 @@ export type DoubaoRunOutcome =
   | { outcome: 'dry-run'; mode: 'spawn' | 'resume'; command: string[]; decision: string[] };
 
 const REGISTRY_FILE = 'agent-registry.json';
+/**
+ * The window in which a `pending` marker is believed rather than resolved. Shorter than the dispatch timeout
+ * by orders of magnitude: it only covers "the child has not reached its first listing yet".
+ */
+/**
+ * §2.4.1: the second axis. `contextTrust` answers "was the context still ours when this run started", which is
+ * a different question from "did the run succeed" — a successful run on a conversation a human has been using
+ * is still a clean delivery, but the reader of the card deserves to know.
+ *
+ * 120 s matches the design: a listing's `updated_at` has second granularity and a run's own tail can land a
+ * little after our baseline, so a tighter window would flag our own work.
+ */
+export const CONTEXT_DRIFT_MS = 120_000;
+
+export const SETTLING_GRACE_MS = 60_000;
 
 function blankRecord(request: DoubaoRunRequest, host: string, at: string): RegistryRecordV2 {
   return {
@@ -74,7 +90,8 @@ function blankRecord(request: DoubaoRunRequest, host: string, at: string): Regis
     lastRun: null,
     contextBaselineAt: null,
     pending: null,
-    consecutivePreempted: 0
+    consecutivePreempted: 0,
+    lastCardStatus: null
   };
 }
 
@@ -99,11 +116,8 @@ function runRecord(pending: RegistryPending, outcome: DoubaoDispatchOutcome, at:
 }
 
 function briefHashOf(message: string): string {
-  // A cheap, stable fingerprint: the point is "same brief as last time", not cryptographic strength.
-  let hash = 0;
-  for (let index = 0; index < message.length; index++) hash = (hash * 31 + message.charCodeAt(index)) | 0;
-  // 31-multiply, not FNV-1a: the label has to name what the code does, or the next reader "fixes" it.
-  return `hash31:${(hash >>> 0).toString(16)}`;
+  // A collision here would silently refuse a *new* brief, so it is a real digest, not a 32-bit fold.
+  return `sha256:${createHash('sha256').update(message).digest('hex')}`;
 }
 
 type EvidenceStep =
@@ -247,6 +261,15 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       return { outcome: 'refused', reason: `RECORD_DEFECTIVE: ${request.identifier} is missing ${record.defects.join(', ')}; it is unverified, not a hit` };
     }
 
+    // A `pending` this fresh is still settling: the child may be inside its first `--list`, and resolving it
+    // now would read "not in the listing yet" as "never started". Deferring one tick costs nothing and is the
+    // only reading that is honest at t+2s.
+    // Only for a pending that has no id yet: a spawned pending names its session, so the listing can answer for
+    // it immediately, while an intent-only pending is the one whose absence from the listing means nothing.
+    if (record !== null && record.pending !== null && record.pending.sessionId == null && now() - Date.parse(record.pending.startedAt) < SETTLING_GRACE_MS) {
+      return { outcome: 'deferred', reason: `PENDING_SETTLING: attempt ${String(record.pending.attempt)} started ${String(record.pending.startedAt)}; waiting for it to report before reading the listing` };
+    }
+
     // A pending past the timeout with no id is the crash window (§2.3.1): retrying would start a second
     // conversation for a card that may already be running.
     if (record !== null && pendingOverdue(record, now(), timeoutMs) && record.pending?.sessionId == null) {
@@ -281,8 +304,38 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
 
     const guard = guardDispatch(record, host);
     if (!guard.allowed) return { outcome: 'refused', reason: guard.reason };
+    // The same brief that already delivered, on the same card status, is not work: a resumed session would be
+    // asked to do the same card twice. Both qualifiers matter — a real instruction changes the message
+    // (REVISION/FEEDBACK) and a reopened or re-queued card changes the status, so only the "nobody touched it,
+    // the tick came round again" case is refused.
+    const briefHash = briefHashOf(request.dispatch.message);
+    // Both statuses must be *known* to be equal: an unknown status cannot prove the card is unchanged, and a
+    // guard that fires on "unknown" would refuse legitimate work.
+    const sameCard = typeof request.cardStatus === 'string' && record?.lastCardStatus === request.cardStatus;
+    if (record?.lastRun?.briefHash === briefHash && sameCard && (record.lastRun.verdict === 'success' || record.lastRun.verdict === 'degraded')) {
+      return { outcome: 'refused', reason: `DUPLICATE_BRIEF: ${request.identifier} already ran this exact brief (${briefHash}) with the card still at ${request.cardStatus ?? '(unknown)'}; the card has to change before it is dispatched again` };
+    }
     const mode: 'spawn' | 'resume' = guard.mode;
     const resumeId = mode === 'resume' ? record?.sessionId ?? undefined : undefined;
+    // Before the run, not after: after it, the listing has moved because of us. Only meaningful for a resume
+    // with a recorded baseline — a spawn has no conversation to have been used by anyone else.
+    const baselineAt = record?.contextBaselineAt ?? null;
+    const drift = mode === 'resume' && resumeId !== undefined && baselineAt !== null
+      ? await (async (): Promise<string | null> => {
+        try {
+          const evidence = await listing();
+          if (!evidence.complete) return null;
+          const entry = evidence.sessions.find((candidate) => candidate.sessionId === resumeId);
+          if (!entry) return null;
+          const moved = Date.parse(entry.updatedAt ?? '');
+          // `?? ''` keeps the closure type-safe; an unparseable baseline is `NaN`, which the finite check rejects.
+          const baseline = Date.parse(baselineAt ?? '');
+          return Number.isFinite(moved) && Number.isFinite(baseline) && moved > baseline + CONTEXT_DRIFT_MS
+            ? `session ${resumeId} moved to ${entry.updatedAt} after baseline ${baselineAt}`
+            : null;
+        } catch { return null; }
+      })()
+      : null;
     const attempt = (record?.lastRun?.attempt ?? 0) + 1;
     const dispatchId = `${request.identifier}-${String(attempt)}-${String(now())}`;
     const pending: RegistryPending = {
@@ -290,7 +343,7 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       kind: mode,
       dispatchId,
       attempt,
-      briefHash: briefHashOf(request.dispatch.message),
+      briefHash,
       startedAt: at,
       host,
       pid: null,
@@ -338,6 +391,11 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     const verdict: DoubaoVerdict = outcome.verdict === 'dry-run' ? 'unverified' : outcome.verdict;
     const settledRun = runRecord(pending, outcome, finishedAt);
     const clean = verdict === 'success' || verdict === 'degraded';
+    // `suspect` is the echo check failing: we asked for one conversation and the CLI answered with another,
+    // which means the brief landed somewhere we do not have a baseline for.
+    const echoMismatch = outcome.requestedSessionId !== null && outcome.result !== null && outcome.result.sessionId !== outcome.requestedSessionId;
+    settledRun.contextTrust = drift !== null ? 'external-activity' : echoMismatch ? 'suspect' : clean ? 'clean' : 'unknown';
+    if (drift !== null) note = `CONTEXT_EXTERNAL_ACTIVITY: ${drift}; the brief was delivered, but the context is shared with someone else`;
     const settled: RegistryRecordV2 = {
       ...withIntent,
       sessionId,
@@ -346,7 +404,10 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       lastRun: settledRun,
       // The counter has to survive a preemption for the gate above to mean anything: `pending` is kept, so
       // `lastRun.attempt` alone cannot say whether the last two runs both lost the conversation.
-      consecutivePreempted: verdict === 'preempted' ? preemptedSoFar + 1 : 0,
+      // Only a *definite* verdict clears the streak: an `unverified` run says nothing about whether the
+      // conversation was taken, so resetting there would let "preempted, unverified, preempted" loop forever.
+      consecutivePreempted: verdict === 'preempted' ? preemptedSoFar + 1 : verdict === 'unverified' ? preemptedSoFar : 0,
+      lastCardStatus: request.cardStatus ?? null,
       ...(clean ? { contextBaselineAt: await baselineAfter(listing, sessionId) } : {})
     };
     // An `unverified` verdict is the evidence chain, not the end of it: the pending marker stays so the next
@@ -366,4 +427,35 @@ function upsert(agents: RegistryRecordV2[], record: RegistryRecordV2): RegistryR
   const index = agents.findIndex((agent) => agent.issueIds.includes(identifier) || (record.sessionId !== null && agent.sessionId === record.sessionId));
   if (index < 0) return [...agents, record];
   return agents.map((agent, at) => (at === index ? record : agent));
+}
+
+/**
+ * The human exit from `PREEMPTED_ESCALATE` (§4.3.1 step 3 ends with "a human decided"). It only clears the
+ * counter — the conversation, the state and the attempt trail stay, because the point of the escalation was
+ * that somebody looked, not that the card was reset to "new".
+ */
+export async function clearPreemptionStreak(workspaceDir: string, identifier: string, options: { host?: string; now?: () => number } = {}): Promise<{ changed: boolean; reason: string }> {
+  const host = options.host ?? hostname();
+  const now = options.now ?? Date.now;
+  const locks = await acquireAll(workspaceDir, [identifier], { host }).catch((error: unknown) => {
+    if (error instanceof LockBusy) return error;
+    throw error;
+  });
+  if (locks instanceof LockBusy) return { changed: false, reason: `LOCK_BUSY: ${locks.message}` };
+  try {
+    const path = `${workspaceDir}/${REGISTRY_FILE}`;
+    const read = await readRegistry(path);
+    if (!read.ok) return { changed: false, reason: `REGISTRY_${read.reason.toUpperCase()}: ${read.detail}` };
+    const record = read.registry.agents.find((agent) => agent.issueIds.includes(identifier));
+    if (!record) return { changed: false, reason: `NOT_FOUND: no record for ${identifier}` };
+    const streak = record.consecutivePreempted ?? 0;
+    if (streak === 0) return { changed: false, reason: `NO_STREAK: ${identifier} is already at 0` };
+    const at = new Date(now()).toISOString();
+    const next = { ...record, consecutivePreempted: 0, updatedAt: at };
+    await assertAllHeld(locks);
+    await writeRegistry(path, { ...read.registry, workspace: workspaceDir, agents: read.registry.agents.map((agent) => (agent === record ? next : agent)) });
+    return { changed: true, reason: `CLEARED: ${identifier} ${String(streak)} → 0` };
+  } finally {
+    await releaseAll(locks);
+  }
 }

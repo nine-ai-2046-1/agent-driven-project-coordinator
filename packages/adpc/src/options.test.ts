@@ -4,11 +4,11 @@ import { parseArgs } from './options.js';
 
 test('upgrade requires payload and only supports known options', () => {
   assert.throws(() => parseArgs(['upgrade']), /requires --payload/);
-  assert.deepEqual(parseArgs(['upgrade', '--payload', '/with spaces', '--source', 'source', '--force']), { command: 'upgrade', json: false, check: false, force: true, all: false, kill: false, sourceType: 'source', interval: '5m', projectId: 'P-NIN-22', graceMs: 5000, timezone: 'UTC+8', payload: '/with spaces' });
+  assert.deepEqual(parseArgs(['upgrade', '--payload', '/with spaces', '--source', 'source', '--force']), { command: 'upgrade', json: false, check: false, force: true, all: false, kill: false, sourceType: 'source', interval: '5m', allProjects: false, graceMs: 5000, timezone: 'UTC+8', payload: '/with spaces' });
   assert.throws(() => parseArgs(['doctor', '--force']), /setup, upgrade, watcher stop\/restart\/sweep, or pc-stop/);
   assert.equal(parseArgs(['version', '--json']).json, true);
   assert.throws(() => parseArgs(['upgrade', '--payload', '/tmp/x', '--json']), /unsupported for this command/);
-  assert.deepEqual(parseArgs(['setup', '--check', '--json', '--target', 'cursor']), { command: 'setup', json: true, check: true, force: false, all: false, kill: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5000, timezone: 'UTC+8', target: 'cursor' });
+  assert.deepEqual(parseArgs(['setup', '--check', '--json', '--target', 'cursor']), { command: 'setup', json: true, check: true, force: false, all: false, kill: false, sourceType: 'release', interval: '5m', allProjects: false, graceMs: 5000, timezone: 'UTC+8', target: 'cursor' });
   assert.throws(() => parseArgs(['setup', '--target', 'unknown']), /opencode, copilot, cursor, or doubao/);
   assert.equal(parseArgs(['setup', '--agent-monitor', '24']).agentMonitor, '24');
   assert.throws(() => parseArgs(['watcher', 'start', '--agent-monitor', '24']), /setup-only/);

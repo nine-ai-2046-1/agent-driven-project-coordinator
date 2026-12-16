@@ -40,6 +40,19 @@ export interface LockTimings {
 
 export const DEFAULT_LOCK_TIMINGS: LockTimings = { dispatchTimeoutMs: 15 * 60_000, heartbeatIntervalMs: 30_000 };
 
+/**
+ * Timings are configuration, and a zero or negative heartbeat is a lock that never beats — every owner looks
+ * dead, every reclaim succeeds, and the two-owner bug comes back through the front door. The relationship is
+ * checked too: the stale rule is three heartbeats, so a dispatched run shorter than that could be reclaimed
+ * while it is alive.
+ */
+export function assertTimings(timings: LockTimings): void {
+  for (const [name, value] of Object.entries(timings)) {
+    if (!Number.isFinite(value) || value <= 0) throw new Error(`LOCK_TIMINGS: ${name} must be a positive number of milliseconds`);
+  }
+  if (timings.dispatchTimeoutMs < timings.heartbeatIntervalMs) throw new Error('LOCK_TIMINGS: dispatchTimeoutMs must be at least one heartbeat');
+}
+
 export interface ProcessProbe {
   alive(pid: number): boolean;
   /** Best-effort start stamp, used to catch a recycled pid. `null` when it cannot be read. */
@@ -73,6 +86,15 @@ export class LockBusy extends Error {
 /** Raised when a handle that was displaced tries to keep working (or to write a verdict). */
 export class LockLost extends Error {
   constructor(readonly file: string) { super(`LOCK_LOST: ${file} is no longer held by this process`); this.name = 'LockLost'; }
+}
+
+/**
+ * A read that failed for a reason other than "the file is gone" — `EACCES`, `EIO`, `ENOTDIR`. It is
+ * deliberately **not** `LockLost`: mistaking a permission error for displacement turns a fixable deployment
+ * problem into "release the lock and let the next process in", which is the one reaction that is unsafe.
+ */
+export class LockIoError extends Error {
+  constructor(readonly file: string, readonly code: string, detail: string) { super(`LOCK_IO: ${file} (${code}: ${detail})`); this.name = 'LockIoError'; }
 }
 
 /** `host-mismatch` alone no longer makes a lock stale: a renamed machine must not reclaim a live owner. */
@@ -142,6 +164,7 @@ export async function acquireLock(directory: string, name: string, issueId: stri
   const file = lockPath(directory, name);
   const now = options.now ?? Date.now;
   const timings = options.timings ?? DEFAULT_LOCK_TIMINGS;
+  assertTimings(timings);
   const probe = options.probe ?? defaultProcessProbe;
   const host = options.host ?? hostname();
   const lockId = options.lockId ?? cryptoRandom();
@@ -242,7 +265,20 @@ async function withReclaimMutex(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     if (await publishAtomically(mutex, payload, `${mine.lockId}-mutex`)) {
-      const beat = setInterval(() => { void utimes(mutex, new Date(), new Date()).catch(() => undefined); }, context.timings.heartbeatIntervalMs);
+      // The beat re-reads the id before it touches the file. Beating a mutex that already belongs to a
+      // successor would keep *their* mutex alive on our behalf and hide the fact that we lost it; stopping
+      // instead lets `assertMutexHeld` refuse the rename, which is the whole point of having the check.
+      const beat = setInterval(() => {
+        void (async () => {
+          const live = await readMutexOrNull(mutex);
+          if (live === null || live.lockId !== mutexId) {
+            clearInterval(beat);
+            console.error(`linear-watcher: LOCK_MUTEX_LOST ${mutex} — another reclaimer owns it now; this reclaimer will refuse the rename`);
+            return;
+          }
+          await utimes(mutex, new Date(), new Date()).catch(() => undefined);
+        })();
+      }, context.timings.heartbeatIntervalMs);
       beat.unref();
       try { await body(); } finally {
         clearInterval(beat);
@@ -257,6 +293,19 @@ async function withReclaimMutex(
     // the heartbeat the holder writes, so a slow live reclaimer never looks dead; removal is identity-checked.
     if (held !== null && ageMs > 3 * context.timings.heartbeatIntervalMs) {
       await removeIfOurs(mutex, held.lockId);
+      continue;
+    }
+    if (held === null && ageMs > 3 * context.timings.heartbeatIntervalMs) {
+      // An unreadable mutex older than three heartbeats is abandoned: its writer either died mid-publish
+      // (before `link`, so this path should be impossible) or the bytes were damaged. Without this branch the
+      // path is a permanent wedge — no owner to name, and `removeIfOurs` needs one. The break is still
+      // rename-then-verify: if the moved file is readable, it belongs to someone and goes straight back.
+      const scratch = `${mutex}.broken.${cryptoRandom()}`;
+      try { await rename(mutex, scratch); } catch { continue; }
+      const moved = await readMutexOrNull(scratch);
+      if (moved !== null) { await restoreNoClobber(scratch, mutex); throw new LockBusy(file, null, 'another reclaimer is active'); }
+      await unlink(scratch).catch(() => undefined);
+      console.error(`linear-watcher: LOCK_MUTEX_BROKEN ${mutex} — unreadable and older than three heartbeats; broken once so reclaim can proceed`);
       continue;
     }
     throw new LockBusy(file, null, 'another reclaimer is active');
@@ -301,7 +350,15 @@ function handleFor(file: string, token: LockToken, timings: LockTimings): LockHa
   const beat = async (): Promise<void> => {
     // Identity first: `utimes` on a path that now holds someone else's token would keep *their* lock
     // looking healthy on behalf of an owner that has already been displaced.
-    const live = await readTokenOrNull(file);
+    let live: LockToken | null;
+    try {
+      live = await readTokenOrNull(file);
+    } catch (error) {
+      // A transient read failure is not evidence of displacement. Keep the handle, skip this beat, and let
+      // the next `assertHeld()` decide — that call propagates the IO error instead of guessing.
+      console.error(`linear-watcher: ${(error as Error).message}; skipping this heartbeat`);
+      return;
+    }
     if (live === null || live.lockId !== token.lockId) {
       displaced = true;
       if (timer) { clearInterval(timer); timer = null; }
@@ -318,6 +375,7 @@ function handleFor(file: string, token: LockToken, timings: LockTimings): LockHa
     heartbeat: beat,
     lost: () => displaced,
     async assertHeld(): Promise<void> {
+      // `LockIoError` propagates: "I cannot read the lock" must not be answered with "release it".
       const live = await readTokenOrNull(file);
       if (live === null || live.lockId !== token.lockId) {
         displaced = true;
@@ -404,9 +462,21 @@ async function observe(file: string): Promise<{ token: LockToken | null; mtimeMs
   }
 }
 
+/**
+ * `null` means "no token here" (gone, empty, or not a token). A failed *read* for another reason is thrown:
+ * the caller has to be able to tell "somebody else owns this" from "this machine cannot read the lock".
+ */
 async function readTokenOrNull(file: string): Promise<LockToken | null> {
+  let raw: string;
   try {
-    const value = JSON.parse(await readFile(file, 'utf8')) as Partial<LockToken>;
+    raw = await readFile(file, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw new LockIoError(file, code, (error as Error).message);
+  }
+  try {
+    const value = JSON.parse(raw) as Partial<LockToken>;
     if (typeof value.lockId !== 'string' || typeof value.pid !== 'number' || typeof value.acquiredAt !== 'string' || typeof value.host !== 'string') return null;
     return {
       lockId: value.lockId,
@@ -421,8 +491,16 @@ async function readTokenOrNull(file: string): Promise<LockToken | null> {
 }
 
 async function readMutexOrNull(file: string): Promise<{ lockId: string } | null> {
+  let raw: string;
   try {
-    const value = JSON.parse(await readFile(file, 'utf8')) as { lockId?: unknown };
+    raw = await readFile(file, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw new LockIoError(file, code, (error as Error).message);
+  }
+  try {
+    const value = JSON.parse(raw) as { lockId?: unknown };
     return typeof value.lockId === 'string' ? { lockId: value.lockId } : null;
   } catch { return null; }
 }

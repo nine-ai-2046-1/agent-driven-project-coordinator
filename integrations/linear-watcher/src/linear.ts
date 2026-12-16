@@ -1,4 +1,5 @@
-import { realpath, stat } from 'node:fs/promises';
+import { chmod, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LinearComment, LinearIssue, LinearViewer } from './types.js';
 import { fsGuard, runWithTimeout } from './process.js';
@@ -126,9 +127,42 @@ export async function getProjectIssues(cwd: string, projectId: string): Promise<
   return listPages(cwd, ['issue', 'list', '--assignee', 'me', '--project', projectId, '--sort', 'created'], parseIssues);
 }
 
+/**
+ * One read for the whole scope (3.4). With no project id this is "every issue assigned to me", which is the
+ * D5 default; the partition happens on each issue's own `projectId`, so a ticket that moved projects is
+ * queued against the project it is actually in rather than the one the watcher was told about.
+ */
+export async function getScopedIssues(cwd: string, projectId?: string): Promise<LinearIssue[]> {
+  if (projectId !== undefined) return await getProjectIssues(cwd, projectId);
+  return await listPages(cwd, ['issue', 'list', '--assignee', 'me', '--sort', 'created'], parseIssues);
+}
+
 export async function getLatestComment(cwd: string, issueId: string): Promise<LinearComment | undefined> {
   const raw = await runLinear(cwd, ['comment', 'list', '--issue', issueId, '--limit', '250', '--sort', 'created', '--json'], 'linear comment list');
   const comments = parseComments(parseJson(raw, `comments for ${issueId}`));
   comments.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   return comments.at(-1);
+}
+
+/**
+ * A note to the card. `--body-file`, not `--body`: the text is assembled from a refusal reason and can carry
+ * Linear content, and an argv-length or quoting failure would turn a diagnostic into a broken dispatch.
+ */
+export async function addComment(cwd: string, issueId: string, body: string, dryRun = false): Promise<void> {
+  if (dryRun) return;
+  const dir = await mkdtemp(`${tmpdir()}/adpc-note-`);
+  const path = `${dir}/body.md`;
+  try {
+    await writeFile(path, body, { mode: 0o600 });
+    await chmod(path, 0o600);
+    await runLinear(cwd, ['comment', 'add', '--issue', issueId, '--body-file', path, '--json'], `linear comment add ${issueId}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Status moves are the caller's decision, never a side effect of a retry: this only performs the one asked for. */
+export async function setIssueStatus(cwd: string, issueId: string, status: string, dryRun = false): Promise<void> {
+  if (dryRun) return;
+  await runLinear(cwd, ['issue', 'status', issueId, status, '--json'], `linear issue status ${issueId}`);
 }

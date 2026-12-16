@@ -51,6 +51,14 @@ export function parseManifest(value: unknown): WatcherManifest {
   const manifest: WatcherManifest = { ...owner, status, heartbeatAt, endedAt, logPath: absolute(item.logPath, 'logPath'), enginePath: absolute(item.enginePath, 'enginePath'), lastError: item.lastError as string | null };
   const sweep = parseSweep(item.lastSweep);
   if (sweep) manifest.lastSweep = sweep;
+  // 3.3/4.8 audit fields: lenient, so a record written before the field existed still reads.
+  if (item.projectId === null) manifest.projectId = null;
+  else if (typeof item.projectId === 'string' && /^P-[A-Z]+-\d+$/.test(item.projectId)) manifest.projectId = item.projectId;
+  else if (item.projectId !== undefined) throw new Error('projectId must be canonical or null');
+  if (item.scope === 'all' || item.scope === 'project') manifest.scope = item.scope;
+  else if (item.scope !== undefined) throw new Error('invalid scope');
+  if (item.harness === 'opencode' || item.harness === 'doubao') manifest.harness = item.harness;
+  else if (item.harness !== undefined) throw new Error('invalid harness');
   return manifest;
 }
 // 0.1.6 audit trail: lenient on purpose — an older adpc must still be able to

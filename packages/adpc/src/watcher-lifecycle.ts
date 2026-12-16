@@ -12,21 +12,33 @@ import { formatInterval, parseManifest, parseOwner } from './watcher-validate.js
 import { loadMonitorBoundary, monitorConfigPath } from './monitor-config.js';
 import { logMonitorRejection } from './monitor-boundary.js';
 
-export interface WatcherStartOptions { paths: AdpcPaths; cwd?: string; intervalMs: number; projectId: string; payload?: string; version: string; dryRun?: boolean; monitorConfig?: string; force?: boolean; graceMs?: number }
+export interface WatcherStartOptions { paths: AdpcPaths; cwd?: string; intervalMs: number; projectId?: string; allProjects?: boolean; payload?: string; version: string; dryRun?: boolean; monitorConfig?: string; force?: boolean; graceMs?: number; harness?: 'opencode' | 'doubao' }
 export interface WatcherStopOptions { paths: AdpcPaths; cwd?: string; force?: boolean; graceMs?: number }
 
 export async function startWatcher(options: WatcherStartOptions): Promise<{ changed: boolean; manifest: WatcherManifest }> {
   const paths = watcherPaths(options.paths, options.cwd);  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
-  if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, paths.canonicalCwd, 'watcher-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: monitor project cannot be started as a task watcher'); }
+  const scope = resolveScope(options);
+  if (monitor !== null && options.projectId !== undefined && monitor.projectId === options.projectId) { await logMonitorRejection(options.paths, paths.canonicalCwd, 'watcher-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: monitor project cannot be started as a task watcher'); }
   await assertProjectPaths(paths);
   await validateProjectAuth(paths.canonicalCwd);
   await preflightLinear(paths.canonicalCwd);
   return await withLifecycleLock(paths, async () => {
     const existing = await loadWatcher(paths);
+    // Widening the scope is a deliberate act, not a side effect of forgetting `--project-id`:
+    // a record that was started for one project must not silently become "every assigned issue".
+    if (existing && scope.kind === 'all' && existing.scope === 'project' && options.allProjects !== true) {
+      throw new Error('SCOPE_EXPANDED: this watcher was started for one project; pass --all-projects to widen it to every assigned issue');
+    }
     let recorded: number[] = [];
     if (existing) {
       const proof = await proveOwnership(existing, paths);
-      if (proof === 'owned' && ['starting', 'running'].includes(existing.status)) return { changed: false, manifest: existing };
+      if (proof === 'owned' && ['starting', 'running'].includes(existing.status)) {
+        // A running watcher is not a "duplicate start": if the request asks for a different harness or a
+        // different scope, reporting `changed: false` would claim a Doubao watcher while an OpenCode one
+        // keeps dispatching. Refuse, and say which command actually changes it.
+        assertSameWatcher(existing, options, scope);
+        return { changed: false, manifest: existing };
+      }
       if (proof === 'foreign') { const stale = { ...existing, status: 'stale' as const, endedAt: now() }; await atomicJson(paths.manifestPath, stale); throw new Error('watcher PID ownership cannot be verified; refusing takeover'); }
       // 0.1.6: a record that says "not running" while the process is alive is a
       // duplicate-in-waiting. Terminate it first; never spawn a second poller
@@ -53,8 +65,8 @@ export async function startWatcher(options: WatcherStartOptions): Promise<{ chan
     await rm(paths.ownerPath, { force: true });
     await rm(paths.manifestPath, { force: true });
     const log = await open(paths.logPath, 'a', 0o600);
-    const placeholder: WatcherManifest = { schemaVersion: 1, projectKey: paths.projectKey, canonicalCwd: paths.canonicalCwd, pid: 0, processStartToken: randomBytes(32).toString('hex'), executablePath: childPath, adpcVersion: options.version, intervalMs: options.intervalMs, startedAt: now(), status: 'starting', heartbeatAt: now(), endedAt: null, logPath: paths.logPath, enginePath, lastError: null, lastSweep: sweepRecord };
-    const child = spawn(process.execPath, [childPath, '--owner', paths.ownerPath, '--manifest', paths.manifestPath, '--engine', enginePath, '--cwd', paths.canonicalCwd, '--state', paths.statePath, '--lock', paths.pollLockPath, '--monitor-config', options.monitorConfig ?? monitorConfigPath(), '--interval', formatInterval(options.intervalMs), '--project-id', options.projectId], { cwd: paths.canonicalCwd, detached: true, shell: false, stdio: ['ignore', log.fd, log.fd] });
+    const placeholder: WatcherManifest = { schemaVersion: 1, projectKey: paths.projectKey, canonicalCwd: paths.canonicalCwd, pid: 0, processStartToken: randomBytes(32).toString('hex'), executablePath: childPath, adpcVersion: options.version, intervalMs: options.intervalMs, projectId: scope.kind === 'all' ? null : scope.projectId, scope: scope.kind, harness: options.harness ?? 'opencode', startedAt: now(), status: 'starting', heartbeatAt: now(), endedAt: null, logPath: paths.logPath, enginePath, lastError: null, lastSweep: sweepRecord };
+    const child = spawn(process.execPath, [childPath, '--owner', paths.ownerPath, '--manifest', paths.manifestPath, '--engine', enginePath, '--cwd', paths.canonicalCwd, '--state', paths.statePath, '--lock', paths.pollLockPath, '--monitor-config', options.monitorConfig ?? monitorConfigPath(), '--interval', formatInterval(options.intervalMs), '--scope', scope.kind === 'all' ? 'all' : scope.projectId, ...(options.harness ? ['--harness', options.harness] : [])], { cwd: paths.canonicalCwd, detached: true, shell: false, stdio: ['ignore', log.fd, log.fd] });
     await log.close();
     if (!child.pid) throw new Error('watcher process failed to start');
     child.unref();
@@ -117,13 +129,33 @@ export async function restartWatcher(options: WatcherStartOptions & { force?: bo
   return { manifest: (await startWatcher(options)).manifest };
 }
 
-export async function watcherStatus(paths: AdpcPaths, cwd = process.cwd()): Promise<WatcherManifest | { schemaVersion: 1; projectKey: string; canonicalCwd: string; status: 'missing' }> {
+export interface WatcherQueueStatus { queued: number; deferred: number; scopeCursor: string | null }
+
+/**
+ * 4.2: "is anything queued?" has to be answerable without tailing the log or guessing from dispatches.
+ * The engine state file is the only place that knows, and it is optional: a watcher that has not ticked
+ * yet (or a project with no state) reports zeros rather than failing the whole status call.
+ */
+export async function readWatcherQueue(project: WatcherPaths): Promise<WatcherQueueStatus> {
+  try {
+    const state = await readJson(project.statePath) as { pendingNewIssues?: Record<string, string[]>; consecutiveDeferred?: Record<string, number>; scopeCursor?: string };
+    const queues = state.pendingNewIssues ?? {};
+    const queued = Object.values(queues).reduce((sum, queue) => sum + (Array.isArray(queue) ? queue.length : 0), 0);
+    const deferred = Object.values(state.consecutiveDeferred ?? {}).filter((count) => typeof count === 'number' && count > 0).length;
+    return { queued, deferred, scopeCursor: state.scopeCursor ?? null };
+  } catch { return { queued: 0, deferred: 0, scopeCursor: null }; }
+}
+
+export type WatcherReport = (WatcherManifest | { schemaVersion: 1; projectKey: string; canonicalCwd: string; status: 'missing' }) & { queue: WatcherQueueStatus };
+
+export async function watcherStatus(paths: AdpcPaths, cwd = process.cwd()): Promise<WatcherReport> {
   const project = watcherPaths(paths, cwd);
   const manifest = await loadWatcher(project);
-  if (!manifest) return { schemaVersion: 1, projectKey: project.projectKey, canonicalCwd: project.canonicalCwd, status: 'missing' };
+  const queue = await readWatcherQueue(project);
+  if (!manifest) return { schemaVersion: 1, projectKey: project.projectKey, canonicalCwd: project.canonicalCwd, status: 'missing', queue };
   const proof = await proveOwnership(manifest, project);
-  if (['starting', 'running', 'stopping'].includes(manifest.status) && proof !== 'owned') return { ...manifest, status: 'stale', endedAt: now() };
-  return manifest;
+  if (['starting', 'running', 'stopping'].includes(manifest.status) && proof !== 'owned') return { ...manifest, status: 'stale', endedAt: now(), queue };
+  return { ...manifest, queue };
 }
 
 export async function listWatchers(paths: AdpcPaths): Promise<WatcherManifest[]> {
@@ -164,6 +196,27 @@ async function preflightLinear(cwd: string): Promise<void> {
 }
 async function assertProjectPaths(paths: WatcherPaths): Promise<void> { for (const path of [paths.projectState, paths.ownerPath, paths.statePath, paths.pollLockPath, paths.lifecycleLockPath]) { assertSafeParent(path, [paths.canonicalCwd]); assertOwned(path); } await ensurePrivateDir(paths.projectState); assertSafeParent(paths.manifestPath, [dirname(paths.manifestPath)]); }
 async function withLifecycleLock<T>(paths: WatcherPaths, action: () => Promise<T>): Promise<T> { await ensurePrivateDir(paths.projectState); await writePrivate(paths.lifecycleLockPath, `${process.pid}\n`); try { return await action(); } finally { await rm(paths.lifecycleLockPath, { force: true }); } }
+function assertSameWatcher(existing: WatcherManifest, options: Pick<WatcherStartOptions, 'harness'>, scope: { kind: 'all' } | { kind: 'project'; projectId: string }): void {
+  const recordedHarness = existing.harness ?? 'opencode';
+  const requestedHarness = options.harness ?? 'opencode';
+  if (recordedHarness !== requestedHarness) {
+    throw new Error(`HARNESS_MISMATCH: the running watcher uses ${recordedHarness}; run \`adpc watcher restart --harness ${requestedHarness}\` (or stop it first)`);
+  }
+  const requestedProject = scope.kind === 'all' ? null : scope.projectId;
+  if (existing.projectId !== undefined && existing.projectId !== requestedProject) {
+    const recorded = existing.projectId === null ? 'all projects' : existing.projectId;
+    const wanted = requestedProject === null ? 'all projects' : requestedProject;
+    throw new Error(`SCOPE_MISMATCH: the running watcher covers ${recorded}; run \`adpc watcher restart\` with the scope you want (${wanted})`);
+  }
+}
+
+/** A missing `--project-id` means "all assigned issues" (D5). Explicit `--all-projects` wins, and both is a conflict. */
+export function resolveScope(options: Pick<WatcherStartOptions, 'projectId' | 'allProjects'>): { kind: 'all' } | { kind: 'project'; projectId: string } {
+  if (options.allProjects === true && options.projectId !== undefined) throw new Error('SCOPE_CONFLICT: --project-id and --all-projects are mutually exclusive');
+  if (options.allProjects === true || options.projectId === undefined) return { kind: 'all' };
+  return { kind: 'project', projectId: options.projectId };
+}
+
 async function proveOwnership(manifest: WatcherManifest, paths: WatcherPaths): Promise<'owned'|'dead'|'foreign'> {
   if (!manifest.pid) return 'dead';
   let identity;

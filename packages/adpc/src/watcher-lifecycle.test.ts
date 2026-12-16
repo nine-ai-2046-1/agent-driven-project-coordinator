@@ -208,3 +208,25 @@ test('stop sweeps an engine left behind by a desynced manifest', { timeout: 30_0
     assert.equal(stopped.pid, started.manifest.pid);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('a running watcher cannot be re-labelled as another harness or scope (review blocker)', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-mismatch-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    await assert.rejects(
+      startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0', harness: 'doubao' }),
+      /HARNESS_MISMATCH/
+    );
+    await assert.rejects(
+      startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-ENG-2', payload: f.payload, version: '0.1.0' }),
+      /SCOPE_MISMATCH/
+    );
+    // The same request stays a no-op, and the record still says what is actually running.
+    const again = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    assert.equal(again.changed, false);
+    assert.equal(again.manifest.harness, 'opencode');
+    assert.equal(again.manifest.projectId, 'P-NIN-22');
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

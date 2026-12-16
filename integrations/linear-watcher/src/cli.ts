@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from './validate.js';
 import { hostname } from 'node:os';
 import { runDoctor } from './doctor.js';
+import { clearPreemptionStreak } from './doubao-run.js';
 import { pollWithLock } from './watcher.js';
 import { runIntervalLoop } from './loop.js';
 
@@ -15,10 +16,11 @@ const defaults = {
   workspaceDir,
   statePath: resolve(workspaceDir, '.project-coordinator', 'linear-watcher-state.json'),
   lockPath: resolve(workspaceDir, '.project-coordinator', 'linear-watcher.lock'),
-  monitorConfigPath: resolve(process.env.XDG_CONFIG_HOME ?? resolve(process.env.HOME ?? '', '.config'), 'adpc', 'config.json'),
-  projectId: 'P-NIN-22'
+  monitorConfigPath: resolve(process.env.XDG_CONFIG_HOME ?? resolve(process.env.HOME ?? '', '.config'), 'adpc', 'config.json')
+  // No `projectId` default on purpose: v0.1.x defaulted to `P-NIN-22`, so forgetting `--project-id` silently
+  // watched the coordinator's own project instead of everything assigned to the viewer (D5, breaking change).
 };
-const usage = `Usage: watcher.sh [doctor] [--every 5m] [--project-dir <path>] [--workspace-dir <path>] [--project-id P-NIN-22] [--busy-ttl 30m] [--dispatch-timeout 15m] [--dry-run]\n\nLinear auth is required in --project-dir. Omit --every for one shot.`;
+const usage = `Usage: watcher.sh [doctor | clear-streak <ISSUE>] [--harness opencode|doubao] [--binary <path>] [--every 5m] [--project-dir <path>] [--workspace-dir <path>] [--project-id P-NIN-22 | --all-projects] [--busy-ttl 30m] [--dispatch-timeout 15m] [--dry-run]\n\nLinear auth is required in --project-dir. Omit --every for one shot.\n\`clear-streak\` is the human exit from PREEMPTED_ESCALATE: it zeroes the counter and nothing else.`;
 
 async function once(options: Awaited<ReturnType<typeof parseOptions>>): Promise<void> {
   const result = await pollWithLock(options);
@@ -33,22 +35,44 @@ function parseOptions() { return parseArgs(process.argv.slice(2), defaults); }
 async function doctor(): Promise<void> {
   // The real entry point passes the scope it was started with: without it the SCOPE_* checks can never fire
   // for the one caller that actually dispatches (review round 1, should-fix).
-  let projectId = defaults.projectId;
-  try { projectId = parseOptions().projectId; } catch { /* doctor must still report with a bad argv */ }
-  const report = await runDoctor({ workspaceDir, host: hostname(), argvScope: { kind: 'project', projectId } });
+  let argvScope: { kind: 'all' } | { kind: 'project'; projectId: string } = { kind: 'all' };
+  try {
+    const parsed = parseOptions();
+    const projectId = parsed.projectId;
+    argvScope = projectId === undefined ? { kind: 'all' } : { kind: 'project', projectId };
+  } catch { /* doctor must still report with a bad argv */ }
+  const report = await runDoctor({ workspaceDir, host: hostname(), argvScope });
   console.log(JSON.stringify(report, null, 2));
   if (report.migrationRecipe) console.error(report.migrationRecipe);
   if (!report.ok) process.exitCode = 1;
 }
 
+/**
+ * `watcher clear-streak <ISSUE>` — the only write the CLI performs outside a tick. It exists because
+ * §4.3.1 escalates to a human: without a documented, narrow way to say "I looked, try again", the escalation
+ * is a dead end and an operator's next move is to hand-edit the registry.
+ */
+async function clearStreak(identifier: string | undefined): Promise<void> {
+  if (!identifier) throw new Error('clear-streak requires an issue identifier like NIN-123');
+  const options = parseOptions();
+  const result = await clearPreemptionStreak(options.workspaceDir, identifier);
+  console.log(JSON.stringify({ ok: result.changed, ...result }));
+  if (!result.changed) process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
   if (process.argv[2] === 'doctor') { await doctor(); return; }
+  if (process.argv[2] === 'clear-streak') { await clearStreak(process.argv[3]); return; }
   let options;
   try { options = parseOptions(); }
   catch (error) {
     if ((error as Error).message === 'HELP') { console.log(usage); return; }
     throw error;
   }
+  // 3.2: the first line of the log says what this watcher is looking at, so a forgotten flag is visible
+  // without waiting for a card to (not) appear.
+  const scope = options.projectId === undefined ? 'all assigned issues' : `project ${options.projectId}`;
+  console.error(`linear-watcher: scope: ${scope}${options.allProjects === true ? ' (--all-projects)' : ''}`);
   if (!options.everyMs) { await once(options); return; }
   await runIntervalLoop({ everyMs: options.everyMs, worker: async () => { await once(options); } });
 }

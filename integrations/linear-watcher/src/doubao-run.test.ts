@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { SessionMissingError, type Dispatch } from './dispatch.js';
 import { DoubaoListingDeferred, type DoubaoDispatchOutcome } from './doubao-dispatch.js';
-import { runDoubaoCard, type DoubaoRunRequest } from './doubao-run.js';
+import { clearPreemptionStreak, runDoubaoCard, type DoubaoRunRequest } from './doubao-run.js';
 import { acquireLock, releaseAll } from './locks.js';
 import { readRegistry, writeRegistry, type RegistryV2 } from './registry-store.js';
 
@@ -331,5 +331,95 @@ test('a v1 registry is refused with the schema reason', async () => {
     const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('1') }));
     assert.equal(result.outcome, 'refused');
     assert.match(result.outcome === 'refused' ? result.reason : '', /REGISTRY_SCHEMA-VERSION|REGISTRY_SCHEMA/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('someone else using the conversation is recorded as external-activity, not as our own work (2.12)', async () => {
+  const dir = await workspace();
+  const baseline = '2026-12-16T00:00:00Z';
+  try {
+    const listing = async () => ({ complete: true as const, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: baseline, cwd: null }] });
+    await runDoubaoCard(request({ workspaceDir: dir, listing, run: async () => ok('38459709161696514') }));
+    // Nine minutes later the same conversation moved without us touching it.
+    const drifted = async () => ({ complete: true as const, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: '2026-12-16T00:09:00Z', cwd: null }] });
+    const second = await runDoubaoCard(request({ workspaceDir: dir, listing: drifted, run: async () => ({ ...ok('38459709161696514'), mode: 'resume', requestedSessionId: '38459709161696514' }) }));
+    assert.equal(second.outcome, 'dispatched');
+    const record = (await readRegistry(join(dir, 'agent-registry.json'))).ok ? (await readRegistry(join(dir, 'agent-registry.json')) as unknown as { registry: RegistryV2 }).registry.agents[0] : undefined;
+    assert.equal(record?.lastRun?.contextTrust, 'external-activity');
+    assert.match(second.outcome === 'dispatched' ? second.note ?? '' : '', /CONTEXT_EXTERNAL_ACTIVITY/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a resume that answers with a different conversation is suspect, never clean (2.12)', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const second = await runDoubaoCard(request({ workspaceDir: dir, run: async () => ({ ...ok('99999999999999999'), mode: 'resume', requestedSessionId: '38459709161696514' }) }));
+    assert.equal(second.outcome, 'dispatched');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.equal(read.ok && read.registry.agents[0]?.lastRun?.contextTrust, 'suspect');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('the same brief on an unchanged card is refused, and a status change releases it (DUPLICATE_BRIEF)', async () => {
+  const dir = await workspace();
+  try {
+    const first = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'InProgress', run: async () => ok('38459709161696514') }));
+    assert.equal(first.outcome, 'dispatched');
+    let called = false;
+    const duplicate = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'InProgress', run: async () => { called = true; return ok('38459709161696514'); } }));
+    assert.equal(duplicate.outcome, 'refused');
+    assert.match(duplicate.outcome === 'refused' ? duplicate.reason : '', /DUPLICATE_BRIEF/);
+    assert.equal(called, false, 'no second run of a brief that already ran against this exact card');
+    const moved = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Done', run: async () => ok('38459709161696514') }));
+    assert.equal(moved.outcome, 'dispatched', 'a changed card title/status is a new ask');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('an intent that has not had time to report yet is deferred, not read against the listing (PENDING_SETTLING)', async () => {
+  const dir = await workspace();
+  try {
+    const at = new Date().toISOString();
+    const registry: RegistryV2 = {
+      version: 1, schemaVersion: 2, workspace: dir, agents: [{
+        projectId: 'P-NIN-22', projectRef: '', issueIds: ['NIN-123'], sessionId: null, previousSessionId: null,
+        title: 't', state: 'unverified', status: 'idle', harness: 'doubao', cliVersion: '2.39.1', host,
+        workspace: dir, createdAt: at, updatedAt: at,
+        lastRun: { dispatchId: 'd', attempt: 1, briefHash: 'h', startedAt: at, endedAt: '', exitCode: null, isError: null, subtype: null, denials: 0, verdict: 'unverified', contextTrust: 'unknown', errorCode: null },
+        contextBaselineAt: null,
+        pending: { phase: 'intent', kind: 'spawn', dispatchId: 'd-1', attempt: 1, briefHash: 'h', startedAt: at, host, pid: 1, sessionId: null }
+      }]
+    };
+    await writeRegistry(join(dir, 'agent-registry.json'), registry);
+    let called = false;
+    const result = await runDoubaoCard(request({ workspaceDir: dir, run: async () => { called = true; return ok('1'); } }));
+    assert.equal(result.outcome, 'deferred');
+    assert.match(result.outcome === 'deferred' ? result.reason : '', /PENDING_SETTLING/);
+    assert.equal(called, false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('clear-streak zeroes the counter and nothing else, so the card can be dispatched again', async () => {
+  const dir = await workspace();
+  try {
+    const at = new Date(0).toISOString();
+    const registry: RegistryV2 = {
+      version: 1, schemaVersion: 2, workspace: dir, agents: [{
+        projectId: 'P-NIN-22', projectRef: '', issueIds: ['NIN-123'], sessionId: '38459709161696514', previousSessionId: null,
+        title: 't', state: 'active', status: 'idle', harness: 'doubao', cliVersion: '2.39.1', host,
+        workspace: dir, createdAt: at, updatedAt: at,
+        lastRun: null, contextBaselineAt: null, pending: null, consecutivePreempted: 2
+      }]
+    };
+    await writeRegistry(join(dir, 'agent-registry.json'), registry);
+    const cleared = await clearPreemptionStreak(dir, 'NIN-123', { host });
+    assert.equal(cleared.changed, true);
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    const record = read.ok ? read.registry.agents[0] : undefined;
+    assert.equal(record?.consecutivePreempted, 0);
+    assert.equal(record?.sessionId, '38459709161696514', 'the conversation is kept: this is not a re-session');
+    const again = await clearPreemptionStreak(dir, 'NIN-123', { host });
+    assert.equal(again.changed, false);
+    assert.match(again.reason, /NO_STREAK/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

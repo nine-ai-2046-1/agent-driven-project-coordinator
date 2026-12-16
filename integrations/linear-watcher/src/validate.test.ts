@@ -44,3 +44,22 @@ test('registry accepts a non-ISO updatedAt so freshness can fail open at read ti
   assert.equal(empty.agents[0]?.updatedAt, '', 'empty is corrupt, not fatal: freshness decides, and it fails open');
   assert.throws(() => parseRegistry({ version: 1, workspace: '/workspace', agents: [{ projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_ok-1', status: 'active', updatedAt: 42 }] }), /updatedAt must be a string/);
 });
+
+const bare = { projectDir: '/project', workspaceDir: '/workspace', statePath: '/state.json', lockPath: '/lock', monitorConfigPath: '/missing-adpc-config.json' };
+
+test('the scope is either one project or all of them, and never both (3.1/3.2)', () => {
+  assert.equal(parseArgs([], bare).projectId, undefined, 'no --project-id means "all assigned issues", not a hard-coded default');
+  assert.equal(parseArgs(['--all-projects'], bare).allProjects, true);
+  assert.equal(parseArgs(['--scope', 'all'], bare).allProjects, true);
+  assert.equal(parseArgs(['--scope', 'P-ENG-2'], bare).projectId, 'P-ENG-2');
+  assert.throws(() => parseArgs(['--all-projects', '--project-id', 'P-ENG-2'], bare), /SCOPE_CONFLICT/);
+  assert.throws(() => parseArgs(['--scope', 'nope'], bare), /--scope must be all or canonical/);
+});
+
+test('scope bookkeeping survives a restart without rewriting old state (3.2/3.7)', () => {
+  const state = parseState({ ...emptyState(), scopeCursor: 'P-ENG-2', consecutiveDeferred: { 'NIN-1': 2 } });
+  assert.equal(state.scopeCursor, 'P-ENG-2');
+  assert.deepEqual(state.consecutiveDeferred, { 'NIN-1': 2 });
+  assert.equal(parseState({ ...emptyState(), scopeCursor: 'not a project' }).scopeCursor, undefined);
+  assert.deepEqual(parseState({ ...emptyState(), consecutiveDeferred: { 'NIN-1': -1 } }).consecutiveDeferred, undefined);
+});
