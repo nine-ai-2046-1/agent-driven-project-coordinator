@@ -77,6 +77,8 @@ export interface WatcherState {
    * the same rule the version notice follows — and it is persisted, so a restart does not replay the flood.
    */
   timeoutConfigIgnored?: Record<string, string>;
+  /** The last runtime-config complaint that was logged, so a broken file is announced once per change. */
+  runtimeConfigProblem?: string;
   /** identifier -> the last note code posted for it (and when), so one fact is not re-posted every tick. */
   /** Issue id -> note code -> ISO timestamp of the last comment posted for that code. */
   notes?: Record<string, Record<string, string>>;

@@ -291,6 +291,30 @@ test('a token that claims an absurd budget cannot make the lock immortal (Muse r
   assert.equal(staleReason(recordedBeat, now - 3 * 30_000 - 1_000, now, timings, probe(false), host), 'heartbeat-silent-and-process-gone');
 });
 
+test('the contender clamp keeps an absurd reader from wedging a live-but-silent owner (Muse enable gate)', () => {
+  // Symmetry with the recorded half: `judgedTimings` takes the maximum, so a *reader* carrying 1e12 ms would put
+  // the `2 x` backstop beyond the end of time and nothing would ever be reclaimed. Both halves are clamped now.
+  const now = Date.parse('2026-12-16T02:00:00.000Z');
+  const absurdReader = { dispatchTimeoutMs: 1e12, heartbeatIntervalMs: 30_000 };
+  const held = token({ acquiredAt: new Date(now - 20 * 60 * 60_000).toISOString(), heartbeatAt: new Date(now - 100).toISOString() });
+  // 20 h held with a fresh heartbeat: past the clamped 8 h backstop (2 x 8 h = 16 h), so it is reclaimed.
+  assert.equal(staleReason(held, now - 100, now, absurdReader, probe(true), host), 'acquired-at-backstop');
+  // And the clamp does not shorten a legitimate long card either: 15 h held is inside 2 x 8 h.
+  const inside = token({ acquiredAt: new Date(now - 15 * 60 * 60_000).toISOString(), heartbeatAt: new Date(now - 100).toISOString() });
+  assert.equal(staleReason(inside, now - 100, now, absurdReader, probe(true), host), null);
+});
+
+test('an unreadable lock is classified as unreadable, not as a live owner', () => {
+  const error = new LockBusy('locks/NIN-1.lock.reclaim', null, 'the reclaim mutex cannot be read (EACCES)', 'unreadable');
+  assert.equal(error.kind, 'unreadable');
+  assert.equal(error.name, 'LockUnreadable');
+  assert.match(error.message, /^LOCK_UNREADABLE: locks\/NIN-1\.lock\.reclaim \(.*EACCES/);
+  // The default stays a plain busy error, so nothing that treats "busy" as a retry changes meaning.
+  const busy = new LockBusy('locks/workspace.lock', null, 'held by a live owner');
+  assert.equal(busy.kind, 'busy');
+  assert.match(busy.message, /^LOCK_BUSY: /);
+});
+
 test('a malformed --hash never degrades into "drop the last brief"', async () => {
   // The CLI parser is where the degradation happened: `--hash` with no value left `hash` undefined, and the
   // store then took its default branch, which on A → B → A drops B and leaves A still refused.
@@ -298,6 +322,8 @@ test('a malformed --hash never degrades into "drop the last brief"', async () =>
   assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--hash']), /--hash needs a value/);
   assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--hash', '--all']), /--hash needs a value/);
   assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--hash', '  ']), /--hash needs a value/);
+  // Two hashes is two answers; silently keeping the last one clears a streak the operator did not choose.
+  assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--hash', 'sha256:a', '--hash', 'sha256:b']), /more than once/);
   assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--all', '--hash', 'sha256:abc']), /cannot be combined/);
   assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--alll']), /unexpected argument --alll/);
   assert.deepEqual(parseClearArguments('clear-duplicate', ['NIN-1', '--hash', 'sha256:abc', '--workspace-dir', '/tmp/w']), {

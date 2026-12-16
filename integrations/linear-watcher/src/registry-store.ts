@@ -173,6 +173,9 @@ function recentRunsFrom(raw: Record<string, unknown>): { recentRuns?: RegistryBr
     const parsed = parseRecentRuns(raw['recentRuns']);
     return { recentRuns: parsed.runs, ...(parsed.dropped > 0 ? { recentRunsDropped: parsed.dropped } : {}) };
   }
+  // A field that exists and is not an array is damage, not absence: silently falling through to `lastRun`
+  // would report a healthy record whose history has already been thrown away.
+  const damaged = raw['recentRuns'] !== undefined;
   const lastRun = raw['lastRun'] as Record<string, unknown> | null;
   if (typeof lastRun?.['briefHash'] === 'string') {
     return {
@@ -181,10 +184,11 @@ function recentRunsFrom(raw: Record<string, unknown>): { recentRuns?: RegistryBr
         verdict: typeof lastRun['verdict'] === 'string' ? String(lastRun['verdict']) : 'unknown',
         at: typeof lastRun['endedAt'] === 'string' ? String(lastRun['endedAt']) : '',
         cardStatus: typeof raw['lastCardStatus'] === 'string' ? raw['lastCardStatus'] : null
-      }]
+      }],
+      ...(damaged ? { recentRunsDropped: 1 } : {})
     };
   }
-  return {};
+  return damaged ? { recentRuns: [], recentRunsDropped: 1 } : {};
 }
 
 /** Lenient on read: a malformed entry is dropped, not turned into a defective record — history is not identity. */

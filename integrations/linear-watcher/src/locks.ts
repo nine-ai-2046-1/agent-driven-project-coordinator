@@ -76,24 +76,35 @@ export function timingsForDispatch(dispatchTimeoutMs: number, base: LockTimings 
  * reclaim can never happen earlier than either side's policy allows, which is the only safe direction for a
  * liveness check whose failure mode is two writers.
  *
- * The recorded half is **clamped**, because taking the maximum turns a hand-written token into a hostage
+ * Both halves are **clamped** to the range the CLI itself accepts, because taking the maximum turns any
+ * hand-written number into a hostage
  * note: `dispatchTimeoutMs: 1e12` on a lock file (operator-writable by design, and writable by any process
  * running as the same user) would make the `2 x` backstop unreachable and wedge the workspace forever. A
  * recorded budget may not exceed the range the CLI itself accepts, and a recorded heartbeat may not exceed a
  * third of the budget it is judged under — the same invariant `assertTimings` enforces on configured value.
  */
+function clampTimings(timings: LockTimings): LockTimings {
+  // The contender's copy is clamped for the same reason the recorded one is: whatever produced it (a runtime
+  // file written by hand, a caller passing its own object) must not be able to set a budget the CLI itself
+  // refuses, or `2 x dispatchTimeoutMs` becomes a backstop that fires next year.
+  const dispatchTimeoutMs = Math.min(Math.max(timings.dispatchTimeoutMs, 1), MAX_DISPATCH_TIMEOUT_MS);
+  const heartbeatIntervalMs = Math.min(Math.max(timings.heartbeatIntervalMs, 1), Math.floor(dispatchTimeoutMs / 3));
+  return { dispatchTimeoutMs, heartbeatIntervalMs };
+}
+
 function judgedTimings(token: LockToken, timings: LockTimings): LockTimings {
+  const base = clampTimings(timings);
   const recordedDispatch = typeof token.dispatchTimeoutMs === 'number' && Number.isFinite(token.dispatchTimeoutMs) && token.dispatchTimeoutMs > 0
     ? Math.min(token.dispatchTimeoutMs, MAX_DISPATCH_TIMEOUT_MS)
     : 0;
   const recordedHeartbeat = typeof token.heartbeatIntervalMs === 'number' && Number.isFinite(token.heartbeatIntervalMs) && token.heartbeatIntervalMs > 0
     ? token.heartbeatIntervalMs
     : 0;
-  const dispatchTimeoutMs = Math.max(recordedDispatch, timings.dispatchTimeoutMs);
+  const dispatchTimeoutMs = Math.max(recordedDispatch, base.dispatchTimeoutMs);
   return {
     dispatchTimeoutMs,
     // Never above a third: a beat longer than that makes a live owner look silent before its budget ends.
-    heartbeatIntervalMs: Math.min(Math.max(recordedHeartbeat, timings.heartbeatIntervalMs), Math.floor(dispatchTimeoutMs / 3))
+    heartbeatIntervalMs: Math.min(Math.max(recordedHeartbeat, base.heartbeatIntervalMs), Math.floor(dispatchTimeoutMs / 3))
   };
 }
 
@@ -142,8 +153,18 @@ function normaliseStart(value: string): string {
   return value.replace(/\u00a0/g, ' ').trim().replace(/\s+/g, ' ');
 }
 
+export type LockBusyKind = 'busy' | 'unreadable';
+
 export class LockBusy extends Error {
-  constructor(readonly file: string, readonly holder: LockToken | null, reason: string) { super(`LOCK_BUSY: ${file} (${reason})`); this.name = 'LockBusy'; }
+  /**
+   * `kind` exists so an unreadable file is not mistaken for a live owner. Both are "come back next tick" for the
+   * acquire path, but only one of them is a deployment problem an operator has to fix — and a permissions error
+   * that masquerades as a busy lock looks exactly like a healthy queue that never moves.
+   */
+  constructor(readonly file: string, readonly holder: LockToken | null, reason: string, readonly kind: LockBusyKind = 'busy') {
+    super(`${kind === 'unreadable' ? 'LOCK_UNREADABLE' : 'LOCK_BUSY'}: ${file} (${reason})`);
+    this.name = kind === 'unreadable' ? 'LockUnreadable' : 'LockBusy';
+  }
 }
 
 /** Raised when a handle that was displaced tries to keep working (or to write a verdict). */
@@ -255,7 +276,7 @@ export async function acquireLock(directory: string, name: string, issueId: stri
     if (observed.token === null) {
       // A lock file that carries no token is either mid-publish by someone else, or a corpse from a crash
       // inside the old `open(wx)` + write window. Young: wait. Old: reclaim as unreadable.
-      if (now() - observed.mtimeMs <= 3 * timings.heartbeatIntervalMs) throw new LockBusy(file, null, 'the lock file is unreadable but young');
+      if (now() - observed.mtimeMs <= 3 * timings.heartbeatIntervalMs) throw new LockBusy(file, null, 'the lock file is unreadable but young', 'unreadable');
       await reclaim(file, null, 'unreadable-and-old', token, context);
       continue;
     }
@@ -286,7 +307,7 @@ async function reclaim(
     const again = await observe(file);
     if (!again) throw new LockBusy(file, null, 'the lock vanished while it was being reclaimed');
     if (again.token === null) {
-      if (context.now() - again.mtimeMs <= 3 * context.timings.heartbeatIntervalMs) throw new LockBusy(file, null, 'the lock file is unreadable but young');
+      if (context.now() - again.mtimeMs <= 3 * context.timings.heartbeatIntervalMs) throw new LockBusy(file, null, 'the lock file is unreadable but young', 'unreadable');
     } else {
       // Re-judge inside the mutex: the owner may have beaten (or been replaced) since we looked.
       const rejudged = staleReason(again.token, again.mtimeMs, context.now(), context.timings, context.probe, context.host);
@@ -419,7 +440,7 @@ async function assertMutexHeld(path: string, ownerLockId: string): Promise<void>
     held = await readMutexOrNull(path);
   } catch (error) {
     if (error instanceof LockIoError) {
-      throw new LockBusy(path, null, `the reclaim mutex cannot be read (${error.code}); refusing the rename rather than assuming ownership`);
+      throw new LockBusy(path, null, `the reclaim mutex cannot be read (${error.code}); this is a permissions or IO problem, not a live owner — refusing the rename`, 'unreadable');
     }
     throw error;
   }

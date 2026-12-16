@@ -68,6 +68,8 @@ const REGISTRY_FILE = 'agent-registry.json';
 export const CONTEXT_DRIFT_MS = 120_000;
 
 export const SETTLING_GRACE_MS = 60_000;
+/** Cards whose damaged brief history has already been reported, so one damaged registry logs once, not per tick. */
+const damagedHistoryWarned = new Set<string>();
 
 function blankRecord(request: DoubaoRunRequest, host: string, at: string): RegistryRecordV2 {
   return {
@@ -351,7 +353,13 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     // instead of disappearing inside `parseRecentRuns`, because the symptom of the loss is "the same brief ran
     // again" — which looks like a bug in the guard, not like a damaged registry.
     if (record !== null && (record.recentRunsDropped ?? 0) > 0) {
-      console.error(`linear-watcher: BRIEF_HISTORY_DAMAGED ${request.identifier} — ${String(record.recentRunsDropped)} unreadable entr(ies) in recentRuns were dropped; the duplicate guard is that much blinder`);
+      // Once per card per count, not once per dispatch attempt: the guard's verdict does not change between
+      // ticks, so repeating the line would bury the log under a fact that has already been reported.
+      const damageKey = `${request.identifier}:${String(record.recentRunsDropped)}`;
+      if (!damagedHistoryWarned.has(damageKey)) {
+        damagedHistoryWarned.add(damageKey);
+        console.error(`linear-watcher: BRIEF_HISTORY_DAMAGED ${request.identifier} — ${String(record.recentRunsDropped)} unreadable entr(ies) in recentRuns were dropped; the duplicate guard is that much blinder`);
+      }
     }
     // The same brief that already delivered, on the same card status, is not work: a resumed session would be
     // asked to do the same card twice. Both qualifiers matter — a real instruction changes the message

@@ -47,6 +47,9 @@ export function parseClearArguments(command: string, argv: readonly string[]): C
         throw new Error(`${command}: --hash needs a value, e.g. --hash sha256:… (the refusal message prints the exact hash)`);
       }
       if (all) throw new Error(`${command}: --all and --hash cannot be combined`);
+      // Two hashes is two answers to one question; keeping the last one silently is how the operator ends up
+      // clearing a streak they did not pick.
+      if (hash !== undefined) throw new Error(`${command}: --hash was given more than once`);
       hash = value.trim();
       index++;
       continue;
