@@ -5,6 +5,17 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { startCoordinator, stopCoordinator, capabilities } from './coordinator-adapter.js';
 import { testPaths } from './test-helpers.js';
+import { stopWatcher } from './watcher-lifecycle.js';
+
+/**
+ * These tests spawn a real detached watcher child (the payload's engine is a fake `setInterval`), so removing
+ * the temp root in `finally` used to leave it polling forever as an orphan — six of them, at a one-second
+ * interval, were found still alive on this machine hours later. Every test that starts one now stops it first.
+ */
+async function stopSpawnedWatcher(root: string, project: string): Promise<void> {
+  await stopWatcher({ paths: testPaths(root), cwd: project }).catch(() => undefined);
+}
+
 
 async function fixture(root: string) {
   let project = join(root, 'project'); const payload = join(root, 'payload'); const bin = join(root, 'bin', 'opencode');
@@ -23,8 +34,9 @@ async function fixture(root: string) {
 
 test('OpenCode start resumes explicit existing session then delegates watcher start', { timeout: 20_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'adpc-adapter-'));
+  let project = '';
   try {
-    const f = await fixture(root);
+    const f = await fixture(root); project = f.project;
     const report = await startCoordinator({ paths: f.paths, harness: 'opencode', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0', executable: f.bin, watcherPayload: f.payload });
     assert.equal(report.ok, true); assert.equal(report.sessionId, 'ses_existing'); assert.equal(report.watcherStatus, 'running');
     const calls = (await readFile(f.calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
@@ -32,13 +44,14 @@ test('OpenCode start resumes explicit existing session then delegates watcher st
     assert.ok(!calls.flat().includes('-c'));
     const session = JSON.parse(await readFile(join(f.project, '.project-coordinator', 'adpc-session.json'), 'utf8')); assert.equal(session.status, 'active');
     assert.equal(await readFile(join(f.project, 'agent-registry.json'), 'utf8'), '{"version":1,"agents":[]}');
-  } finally { await rm(root, { recursive: true, force: true }); }
+  } finally { await stopSpawnedWatcher(root, project); await rm(root, { recursive: true, force: true }); }
 });
 
 test('OpenCode start initializes agent-registry.json in an empty workspace when missing', async () => {
   const root = await mkdtemp(join(tmpdir(), 'adpc-adapter-init-reg-'));
+  let project = '';
   try {
-    const f = await fixture(root);
+    const f = await fixture(root); project = f.project;
     await rm(join(f.project, 'agent-registry.json'));
     const report = await startCoordinator({ paths: f.paths, harness: 'opencode', cwd: f.project, intervalMs: 1_000, projectId: 'P-NIN-22', version: '0.1.0', executable: f.bin, watcherPayload: f.payload });
     assert.equal(report.watcherStatus, 'running');
@@ -46,7 +59,7 @@ test('OpenCode start initializes agent-registry.json in an empty workspace when 
     assert.equal(created.version, 1);
     assert.equal(created.workspace, f.project);
     assert.deepEqual(created.agents, []);
-  } finally { await rm(root, { recursive: true, force: true }); }
+  } finally { await stopSpawnedWatcher(root, project); await rm(root, { recursive: true, force: true }); }
 });
 
 test('watcher failure never claims active coordinator metadata', async () => {

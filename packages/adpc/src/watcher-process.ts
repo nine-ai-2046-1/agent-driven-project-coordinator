@@ -27,17 +27,36 @@ async function linuxIdentity(pid: number): Promise<ProcessIdentity> {
   return { pid, command, startToken };
 }
 
+// `ps -o lstart=` renders a wall-clock string in the ambient locale: the same process reads
+// "Thu Dec 17 00:02:44 2026" under LC_ALL=C and "四 12月/17 00:02:44 2026" under LC_ALL=zh_CN.UTF-8.
+// Hashing that made the start token depend on which shell ran start and which ran stop — a live watcher
+// started from a Chinese-locale shell could not be stopped from an English-locale one, and `adpc watcher
+// stop` answered "ownership cannot be verified; refusing to signal". Read under a fixed C locale, and keep
+// the ambient rendering as an accepted alternative so records written before this change stay stoppable.
+const C_LOCALE = { ...process.env, LC_ALL: 'C', LANG: 'C', LC_TIME: 'C' };
+
 async function psIdentity(pid: number): Promise<ProcessIdentity> {
-  const result = await run('ps', ['-p', String(pid), '-o', 'lstart=', '-o', 'command=']);
+  const stable = await readPs(pid, C_LOCALE);
+  const ambient = await readPs(pid, process.env).catch(() => null);
+  const alt = ambient !== null && ambient.token !== stable.token ? [ambient.token] : [];
+  return { pid, command: stable.command, startToken: stable.token, ...(alt.length === 0 ? {} : { altStartTokens: alt }) };
+}
+
+async function readPs(pid: number, env: NodeJS.ProcessEnv): Promise<{ token: string; command: string }> {
+  const result = await run('ps', ['-p', String(pid), '-o', 'lstart=', '-o', 'command='], env);
   if (result.code !== 0 || !result.stdout.trim()) throw new Error(`process ${pid} is not running`);
   const raw = result.stdout.trim();
   const match = /^(.{24})\s+(.*)$/s.exec(raw);
   if (!match) throw new Error(`cannot parse process identity for ${pid}`);
-  const command = match[2]!.trim();
-  return { pid, command, startToken: createHash('sha256').update(`${pid}\n${match[1]!.trim()}`).digest('hex') };
+  return { token: createHash('sha256').update(`${pid}\n${match[1]!.trim()}`).digest('hex'), command: match[2]!.trim() };
+}
+
+/** One comparison for every caller: a record matches if it holds the stable token or an accepted legacy one. */
+export function startTokenMatches(identity: ProcessIdentity, expected: string): boolean {
+  return identity.startToken === expected || (identity.altStartTokens ?? []).includes(expected);
 }
 export async function identityMatches(pid: number, expected: string): Promise<ProcessIdentity | null> {
-  try { const actual = await processIdentity(pid); return actual.startToken === expected ? actual : null; }
+  try { const actual = await processIdentity(pid); return startTokenMatches(actual, expected) ? actual : null; }
   catch { return null; }
 }
 export async function currentCwd(pid: number): Promise<string> {
@@ -48,9 +67,9 @@ export async function currentCwd(pid: number): Promise<string> {
   if (!line) throw new Error(`process ${pid} has no discoverable working directory`);
   return line.slice(1);
 }
-export async function run(command: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+export async function run(command: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<{ code: number; stdout: string; stderr: string }> {
   return await new Promise((resolve, reject) => {
-    const child = spawn(command, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], env });
     const out: Buffer[] = []; const err: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => out.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => err.push(chunk));

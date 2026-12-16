@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { atomicJson, ensurePrivateDir, exists, readJson, writePrivate } from './fs.js';
 import type { AdpcPaths } from './paths.js';
 import { assertOwned, assertSafeParent, isWithin } from './paths.js';
-import { currentCwd, engineStatePath, identityMatches, listEngineProcesses, processIdentity } from './watcher-process.js';
+import { currentCwd, engineStatePath, identityMatches, listEngineProcesses, processIdentity, startTokenMatches } from './watcher-process.js';
 import { watcherPaths, type WatcherPaths } from './watcher-paths.js';
 import type { WatcherManifest, WatcherOwner } from './watcher-types.js';
 import { formatInterval, parseManifest, parseOwner } from './watcher-validate.js';
@@ -264,7 +264,7 @@ async function proveOwnership(manifest: WatcherManifest, paths: WatcherPaths): P
   // is dead, not foreign — we will never signal it, but start/stop must be able to
   // clean it up instead of blocking the project forever.
   if (!identity.command.includes(manifest.executablePath)) return 'dead';
-  if (identity.startToken !== manifest.processStartToken) return 'foreign';
+  if (!startTokenMatches(identity, manifest.processStartToken)) return 'foreign';
   let owner: WatcherOwner;
   try { owner = parseOwner(await readJson(paths.ownerPath)); } catch { return 'foreign'; }
   if (owner.pid !== manifest.pid || owner.processStartToken !== manifest.processStartToken || owner.projectKey !== paths.projectKey || owner.canonicalCwd !== paths.canonicalCwd) return 'foreign';
@@ -278,7 +278,7 @@ async function proveOwnership(manifest: WatcherManifest, paths: WatcherPaths): P
   }
   return 'foreign';
 }
-async function proveOwnershipForList(manifest: WatcherManifest): Promise<'owned'|'dead'|'foreign'> { if (!manifest.pid) return 'dead'; try { const identity = await processIdentity(manifest.pid); if (!identity.command.includes(manifest.executablePath)) return 'dead'; if (identity.startToken !== manifest.processStartToken) return 'foreign'; return await realpath(await currentCwd(manifest.pid)) === manifest.canonicalCwd ? 'owned' : 'foreign'; } catch { return 'dead'; } }
+async function proveOwnershipForList(manifest: WatcherManifest): Promise<'owned'|'dead'|'foreign'> { if (!manifest.pid) return 'dead'; try { const identity = await processIdentity(manifest.pid); if (!identity.command.includes(manifest.executablePath)) return 'dead'; if (!startTokenMatches(identity, manifest.processStartToken)) return 'foreign'; return await realpath(await currentCwd(manifest.pid)) === manifest.canonicalCwd ? 'owned' : 'foreign'; } catch { return 'dead'; } }
 async function markDead(manifest: WatcherManifest, paths: WatcherPaths): Promise<void> { await atomicJson(paths.manifestPath, { ...manifest, status: 'stopped', endedAt: now() }); await rm(paths.pollLockPath, { force: true }); }
 
 // 0.1.6 (NIN-438). Engines that feed this project's state file but are not the

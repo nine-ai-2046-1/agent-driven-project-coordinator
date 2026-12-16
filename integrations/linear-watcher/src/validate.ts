@@ -3,6 +3,14 @@ import { DEFAULT_STATUS_POLICY } from './types.js';
 import { readRegularFile } from './process.js';
 
 const projectIdPattern = /^P-[A-Z]+-\d+$/;
+// The user names a project canonically (`--project-id P-NIN-22`), but Linear's CLI reports a card's project
+// as its provider UUID (`linear issue get NIN-549 --json` → `"projectId": "60acdb6f-…"`, and `project get`
+// carries no `identifier` at all). Queue buckets are keyed by whatever the CLI said, so state written on the
+// default `--all-projects` path holds UUID keys. A validator stricter than the writer meant the first tick
+// wrote a state the second tick could not parse: "pending project key 60acdb6f-… is invalid", every tick,
+// forever. Both shapes are therefore legal here; the canonical pattern still guards the registry, which is
+// only ever filled from a user-supplied project id.
+const stateKeyPattern = /^(?:P-[A-Z]+-\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const issueIdPattern = /^[A-Z]+-\d+$/;
 const sessionIdPattern = /^ses_[A-Za-z0-9_-]+$/;
 const isoPattern = /^\d{4}-\d{2}-\d{2}T/;
@@ -144,7 +152,7 @@ export function parseState(value: unknown): WatcherState {
   }
   const pendingNewIssues: Record<string, string[]> = {};
   for (const [key, value] of Object.entries(pending)) {
-    if (!projectIdPattern.test(key)) throw new Error(`pending project key ${key} is invalid`);
+    if (!stateKeyPattern.test(key)) throw new Error(`pending project key ${key} is invalid`);
     pendingNewIssues[key] = array(value, `pendingNewIssues.${key}`).map((id) => {
       const parsed = text(id, 'pending issue');
       if (!issueIdPattern.test(parsed)) throw new Error('pending issue identifier is invalid');
@@ -153,7 +161,7 @@ export function parseState(value: unknown): WatcherState {
   }
   const observedBusyCounts: Record<string, number> = {};
   for (const [key, value] of Object.entries(busy)) {
-    if (!projectIdPattern.test(key) || !Number.isSafeInteger(value) || (value as number) < 0) throw new Error('observed busy count is invalid');
+    if (!stateKeyPattern.test(key) || !Number.isSafeInteger(value) || (value as number) < 0) throw new Error('observed busy count is invalid');
     observedBusyCounts[key] = value as number;
   }
   const dispatchedNewIssues = array(root['dispatchedNewIssues'], 'state.dispatchedNewIssues').map((id) => {
