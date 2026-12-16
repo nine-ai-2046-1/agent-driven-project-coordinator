@@ -178,13 +178,17 @@ export function parseState(value: unknown): WatcherState {
   if (rawWarnings && typeof rawWarnings === 'object' && !Array.isArray(rawWarnings)) {
     for (const [key, value] of Object.entries(rawWarnings as Record<string, unknown>)) if (value === true) versionWarnings[key] = true;
   }
-  const notes: Record<string, { code: string; at: string }> = {};
+  const notes: Record<string, Record<string, string>> = {};
   const rawNotes = root['notes'];
   if (rawNotes && typeof rawNotes === 'object' && !Array.isArray(rawNotes)) {
     for (const [key, value] of Object.entries(rawNotes as Record<string, unknown>)) {
       if (!issueIdPattern.test(key) || !value || typeof value !== 'object') continue;
       const entry = value as Record<string, unknown>;
-      if (typeof entry['code'] === 'string' && typeof entry['at'] === 'string') notes[key] = { code: entry['code'], at: entry['at'] };
+      // Old shape (0.2.1): one slot `{code, at}` per card. Read it, then write the new per-code map below.
+      if (typeof entry['code'] === 'string' && typeof entry['at'] === 'string') { notes[key] = { [entry['code']]: entry['at'] }; continue; }
+      const perCode: Record<string, string> = {};
+      for (const [code, at] of Object.entries(entry)) if (typeof at === 'string') perCode[code] = at;
+      if (Object.keys(perCode).length > 0) notes[key] = perCode;
     }
   }
   const cliVersion = typeof root['cliVersion'] === 'string' ? root['cliVersion'] : null;

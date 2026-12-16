@@ -66,7 +66,8 @@ export interface WatcherState {
   cliVersion?: string | null;
   versionWarnings?: Record<string, true>;
   /** identifier -> the last note code posted for it (and when), so one fact is not re-posted every tick. */
-  notes?: Record<string, { code: string; at: string }>;
+  /** Issue id -> note code -> ISO timestamp of the last comment posted for that code. */
+  notes?: Record<string, Record<string, string>>;
 }
 
 /**

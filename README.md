@@ -48,10 +48,12 @@ adpc watcher stop
 Doubao is a fourth harness inside this repo — same dispatcher, same locks, same records, different CLI:
 
 ```sh
-adpc setup --target doubao          # global protocol + pc-* skills under ~/.doubao/skills
+adpc setup --target doubao          # global protocol + pc-* skills under ~/.agents/skills
 adpc watcher start --harness doubao --every 5m
 adpc watcher status --json
 ```
+
+`clear-streak NIN-123` only zeroes the preemption counter; the card is still in `AssigneeHaveFeedback`, so move it back to an active status yourself or it will not be dispatched again.
 
 The watcher sends each card as a **self-contained brief on stdin** (`doubao -C <repo> --permission-mode always_allow -p - --output-format json`), names the `pc-*` skill the card needs, and wraps every piece of Linear text in a `<linear-data>` block declared to be data, not instructions. The scope is either `--project-id P-…` or, with no flag, every issue assigned to the watcher account (`--all-projects` explicit). A watcher already recorded for one project refuses to widen without `--all-projects` (`SCOPE_EXPANDED`), and `adpc watcher status --json` reports `queue.queued` / `queue.deferred` so "nothing queued" is distinguishable from "waiting on a live run". The CLI version floor is `2.39.1`; a lower or unreadable version stops dispatch for the whole tick rather than guessing.
 

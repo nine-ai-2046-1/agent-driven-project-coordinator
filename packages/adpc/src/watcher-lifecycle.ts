@@ -32,7 +32,13 @@ export async function startWatcher(options: WatcherStartOptions): Promise<{ chan
     let recorded: number[] = [];
     if (existing) {
       const proof = await proveOwnership(existing, paths);
-      if (proof === 'owned' && ['starting', 'running'].includes(existing.status)) return { changed: false, manifest: existing };
+      if (proof === 'owned' && ['starting', 'running'].includes(existing.status)) {
+        // A running watcher is not a "duplicate start": if the request asks for a different harness or a
+        // different scope, reporting `changed: false` would claim a Doubao watcher while an OpenCode one
+        // keeps dispatching. Refuse, and say which command actually changes it.
+        assertSameWatcher(existing, options, scope);
+        return { changed: false, manifest: existing };
+      }
       if (proof === 'foreign') { const stale = { ...existing, status: 'stale' as const, endedAt: now() }; await atomicJson(paths.manifestPath, stale); throw new Error('watcher PID ownership cannot be verified; refusing takeover'); }
       // 0.1.6: a record that says "not running" while the process is alive is a
       // duplicate-in-waiting. Terminate it first; never spawn a second poller
@@ -59,7 +65,7 @@ export async function startWatcher(options: WatcherStartOptions): Promise<{ chan
     await rm(paths.ownerPath, { force: true });
     await rm(paths.manifestPath, { force: true });
     const log = await open(paths.logPath, 'a', 0o600);
-    const placeholder: WatcherManifest = { schemaVersion: 1, projectKey: paths.projectKey, canonicalCwd: paths.canonicalCwd, pid: 0, processStartToken: randomBytes(32).toString('hex'), executablePath: childPath, adpcVersion: options.version, intervalMs: options.intervalMs, projectId: scope.kind === 'all' ? null : scope.projectId, scope: scope.kind, startedAt: now(), status: 'starting', heartbeatAt: now(), endedAt: null, logPath: paths.logPath, enginePath, lastError: null, lastSweep: sweepRecord };
+    const placeholder: WatcherManifest = { schemaVersion: 1, projectKey: paths.projectKey, canonicalCwd: paths.canonicalCwd, pid: 0, processStartToken: randomBytes(32).toString('hex'), executablePath: childPath, adpcVersion: options.version, intervalMs: options.intervalMs, projectId: scope.kind === 'all' ? null : scope.projectId, scope: scope.kind, harness: options.harness ?? 'opencode', startedAt: now(), status: 'starting', heartbeatAt: now(), endedAt: null, logPath: paths.logPath, enginePath, lastError: null, lastSweep: sweepRecord };
     const child = spawn(process.execPath, [childPath, '--owner', paths.ownerPath, '--manifest', paths.manifestPath, '--engine', enginePath, '--cwd', paths.canonicalCwd, '--state', paths.statePath, '--lock', paths.pollLockPath, '--monitor-config', options.monitorConfig ?? monitorConfigPath(), '--interval', formatInterval(options.intervalMs), '--scope', scope.kind === 'all' ? 'all' : scope.projectId, ...(options.harness ? ['--harness', options.harness] : [])], { cwd: paths.canonicalCwd, detached: true, shell: false, stdio: ['ignore', log.fd, log.fd] });
     await log.close();
     if (!child.pid) throw new Error('watcher process failed to start');
@@ -190,6 +196,20 @@ async function preflightLinear(cwd: string): Promise<void> {
 }
 async function assertProjectPaths(paths: WatcherPaths): Promise<void> { for (const path of [paths.projectState, paths.ownerPath, paths.statePath, paths.pollLockPath, paths.lifecycleLockPath]) { assertSafeParent(path, [paths.canonicalCwd]); assertOwned(path); } await ensurePrivateDir(paths.projectState); assertSafeParent(paths.manifestPath, [dirname(paths.manifestPath)]); }
 async function withLifecycleLock<T>(paths: WatcherPaths, action: () => Promise<T>): Promise<T> { await ensurePrivateDir(paths.projectState); await writePrivate(paths.lifecycleLockPath, `${process.pid}\n`); try { return await action(); } finally { await rm(paths.lifecycleLockPath, { force: true }); } }
+function assertSameWatcher(existing: WatcherManifest, options: Pick<WatcherStartOptions, 'harness'>, scope: { kind: 'all' } | { kind: 'project'; projectId: string }): void {
+  const recordedHarness = existing.harness ?? 'opencode';
+  const requestedHarness = options.harness ?? 'opencode';
+  if (recordedHarness !== requestedHarness) {
+    throw new Error(`HARNESS_MISMATCH: the running watcher uses ${recordedHarness}; run \`adpc watcher restart --harness ${requestedHarness}\` (or stop it first)`);
+  }
+  const requestedProject = scope.kind === 'all' ? null : scope.projectId;
+  if (existing.projectId !== undefined && existing.projectId !== requestedProject) {
+    const recorded = existing.projectId === null ? 'all projects' : existing.projectId;
+    const wanted = requestedProject === null ? 'all projects' : requestedProject;
+    throw new Error(`SCOPE_MISMATCH: the running watcher covers ${recorded}; run \`adpc watcher restart\` with the scope you want (${wanted})`);
+  }
+}
+
 /** A missing `--project-id` means "all assigned issues" (D5). Explicit `--all-projects` wins, and both is a conflict. */
 export function resolveScope(options: Pick<WatcherStartOptions, 'projectId' | 'allProjects'>): { kind: 'all' } | { kind: 'project'; projectId: string } {
   if (options.allProjects === true && options.projectId !== undefined) throw new Error('SCOPE_CONFLICT: --project-id and --all-projects are mutually exclusive');

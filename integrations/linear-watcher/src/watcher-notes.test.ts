@@ -20,7 +20,7 @@ async function linearStub(): Promise<{ dir: string; log: string; restore: () => 
 test('a CHECK-PROGRESS note is posted once per code and window, not once per tick', async () => {
   const stub = await linearStub();
   try {
-    const memory: { notes?: Record<string, { code: string; at: string }> } = {};
+    const memory: { notes?: Record<string, Record<string, string>> } = {};
     const now = Date.parse('2026-12-16T00:00:00Z');
     const posted = await postProgressNote(stub.dir, 'NIN-540', 'PROGRESS_UNREPORTED: 38459 moved past the baseline', { dryRun: false, now, memory });
     const again = await postProgressNote(stub.dir, 'NIN-540', 'PROGRESS_UNREPORTED: 38459 moved past the baseline', { dryRun: false, now: now + 60_000, memory });
@@ -58,11 +58,11 @@ test('operator-facing refusals stay out of the card', async () => {
 test('a dry-run tick records the intent but writes nothing to Linear', async () => {
   const stub = await linearStub();
   try {
-    const memory: { notes?: Record<string, { code: string; at: string }> } = {};
+    const memory: { notes?: Record<string, Record<string, string>> } = {};
     const posted = await postProgressNote(stub.dir, 'NIN-540', 'UNVERIFIED: listing unreadable', { dryRun: true, memory });
     assert.equal(posted, true);
     await assert.rejects(readFile(stub.log, 'utf8'), { code: 'ENOENT' });
-    assert.equal(memory.notes?.['NIN-540']?.code, 'UNVERIFIED', 'the memory still moves, so the next dry run is quiet');
+    assert.equal(memory.notes, undefined, 'a dry run must not consume the note: the real tick still has to post it');
   } finally { stub.restore(); await rm(stub.dir, { recursive: true, force: true }); }
 });
 
@@ -76,5 +76,23 @@ test('the two new P2 codes reach the card, and DEFERRED_CAP does not escalate (3
     assert.doesNotMatch(calls.join('\n'), /issue status .*DEFERRED_CAP/s, 'a deferral is a fact, not a hand-off to a human');
     assert.match(calls.at(-1) ?? '', /comment add --issue NIN-541/);
     assert.doesNotMatch(calls.join('\n'), /issue status NIN-541/, 'external activity is reported, not escalated');
+  } finally { stub.restore(); await rm(stub.dir, { recursive: true, force: true }); }
+});
+
+test('two codes taking turns do not defeat the six-hour window, and a failed status move does not re-post (review should 5)', async () => {
+  const stub = await linearStub();
+  try {
+    const memory: { notes?: Record<string, Record<string, string>> } = {};
+    const now = Date.parse('2026-12-16T00:00:00Z');
+    assert.equal(await postProgressNote(stub.dir, 'NIN-540', 'DEFERRED_CAP: busy', { dryRun: false, now, memory }), true);
+    assert.equal(await postProgressNote(stub.dir, 'NIN-540', 'UNVERIFIED: listing unreadable', { dryRun: false, now: now + 60_000, memory }), true);
+    assert.equal(await postProgressNote(stub.dir, 'NIN-540', 'DEFERRED_CAP: busy', { dryRun: false, now: now + 120_000, memory }), false, 'the first code keeps its own stamp');
+    assert.equal(await postProgressNote(stub.dir, 'NIN-540', 'UNVERIFIED: listing unreadable', { dryRun: false, now: now + 180_000, memory }), false);
+    // A status move that fails must not undo the comment stamp: the escalation comment is already on the card.
+    const callsBefore = (await readFile(stub.log, 'utf8')).trim().split('\n').length;
+    assert.equal(await postProgressNote(stub.dir, 'NIN-541', 'PREEMPTED_ESCALATE: two losses', { dryRun: false, now, memory }), true);
+    assert.equal(await postProgressNote(stub.dir, 'NIN-541', 'PREEMPTED_ESCALATE: two losses', { dryRun: false, now: now + 60_000, memory }), false);
+    const calls = (await readFile(stub.log, 'utf8')).trim().split('\n');
+    assert.equal(calls.length, callsBefore + 2, 'one comment + one status call, and no repeat a minute later');
   } finally { stub.restore(); await rm(stub.dir, { recursive: true, force: true }); }
 });

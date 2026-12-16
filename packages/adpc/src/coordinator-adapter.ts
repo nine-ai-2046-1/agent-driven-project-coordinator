@@ -7,7 +7,7 @@ import { assertOwned, assertSafeParent } from './paths.js';
 import type { AdapterCapability, CoordinatorReport, CoordinatorSession } from './adapter-types.js';
 import { canonicalCwd, parseSession } from './adapter-validate.js';
 import type { HarnessName } from './setup-types.js';
-import { startWatcher, stopWatcher } from './watcher-lifecycle.js';
+import { startWatcher, stopWatcher, watcherStatus } from './watcher-lifecycle.js';
 import { loadMonitorBoundary, monitorConfigPath } from './monitor-config.js';
 import { logMonitorRejection } from './monitor-boundary.js';
 
@@ -47,6 +47,7 @@ export async function stopCoordinator(options: CoordinatorOptions): Promise<Coor
   if (monitor !== null && options.projectId !== undefined && monitor.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-stop monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
   if (options.harness === 'doubao') return await stopDoubaoWatcher(options);
   const session = await loadExistingSession(options);
+  await assertHarnessOfRunningWatcher(options, session.canonicalCwd, options.harness);
   const watcher = await stopWatcher({ paths: options.paths, cwd: session.canonicalCwd, force: options.force ?? false, ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }) });
   await resumeOpenCode(options, session.sessionId, '/pc-stop-coordinator');
   const inactive: CoordinatorSession = { ...session, status: 'inactive', updatedAt: now() };
@@ -66,8 +67,18 @@ async function startDoubaoWatcher(options: CoordinatorOptions): Promise<Coordina
   return { ok: true, harness: 'doubao', sessionId: '', canonicalCwd: cwd, watcherStatus: 'running', updatedAt: now(), changed: watcher.changed };
 }
 
+async function assertHarnessOfRunningWatcher(options: Pick<CoordinatorOptions, 'paths'|'harness'>, cwd: string, expected: HarnessName): Promise<void> {
+  const status = await watcherStatus(options.paths, cwd);
+  if (!('pid' in status)) return;
+  const recorded = status.harness ?? 'opencode';
+  if (recorded !== expected) throw new Error(`HARNESS_MISMATCH: the running watcher uses ${recorded}, not ${expected}; run \`adpc watcher stop\` if that is the one you mean`);
+}
+
 async function stopDoubaoWatcher(options: CoordinatorOptions): Promise<CoordinatorReport> {
   const cwd = canonicalCwd(options.cwd ?? process.cwd());
+  // Stopping by harness means "stop the Doubao poller". If the live record is an OpenCode watcher,
+  // killing it here would silently take down someone else's dispatcher.
+  await assertHarnessOfRunningWatcher(options, cwd, 'doubao');
   const watcher = await stopWatcher({ paths: options.paths, cwd, force: options.force ?? false, ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }) });
   return { ok: true, harness: 'doubao', sessionId: '', canonicalCwd: cwd, watcherStatus: watcher.status === 'running' ? 'running' : 'stopped', updatedAt: now(), changed: true };
 }

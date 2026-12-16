@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 import { DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, type Dispatch } from './dispatch.js';
 import { dispatchDoubao, DoubaoListingDeferred, listDoubaoSessions, type DoubaoDispatchOutcome, type DoubaoVerdict, type SessionListing } from './doubao-dispatch.js';
@@ -115,11 +116,8 @@ function runRecord(pending: RegistryPending, outcome: DoubaoDispatchOutcome, at:
 }
 
 function briefHashOf(message: string): string {
-  // A cheap, stable fingerprint: the point is "same brief as last time", not cryptographic strength.
-  let hash = 0;
-  for (let index = 0; index < message.length; index++) hash = (hash * 31 + message.charCodeAt(index)) | 0;
-  // 31-multiply, not FNV-1a: the label has to name what the code does, or the next reader "fixes" it.
-  return `hash31:${(hash >>> 0).toString(16)}`;
+  // A collision here would silently refuse a *new* brief, so it is a real digest, not a 32-bit fold.
+  return `sha256:${createHash('sha256').update(message).digest('hex')}`;
 }
 
 type EvidenceStep =

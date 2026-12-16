@@ -95,6 +95,14 @@ async function readCoordinatorSession(workspaceDir: string): Promise<string | un
   } catch { return undefined; }
 }
 
+/**
+ * Only the timeout of *this* dispatch counts as unconfirmed. Anchored, because an error message that merely
+ * quotes the phrase further in (a captured log tail, a wrapped cause) must not suppress a retry.
+ */
+export function isOwnOpencodeTimeout(message: string): boolean {
+  return /^DISPATCH_TIMEOUT: opencode dispatch exceeded /.test(message);
+}
+
 export const opencodeDispatcher: Dispatcher = {
   harness: 'opencode',
   async run(context: CardContext): Promise<CardOutcome> {
@@ -125,7 +133,7 @@ export const opencodeDispatcher: Dispatcher = {
         // A dispatch child that timed out has already been started, so it may well have delivered the work
         // before the deadline killed it. Retrying next tick would run the issue twice, which is the failure
         // mode that matters to an operator; every other failure still propagates.
-        if (!timedOut || !/opencode dispatch/.test(message)) throw error;
+        if (!timedOut || !isOwnOpencodeTimeout(message)) throw error;
         console.error(`linear-watcher: DISPATCH_UNCONFIRMED ${context.identifier} — ${message}; recorded as dispatched so the next tick does not run it twice`);
         return { kind: 'dispatched', via: sessionId, unconfirmed: true };
       }

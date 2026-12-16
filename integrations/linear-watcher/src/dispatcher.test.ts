@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { dispatcherFor, type CardContext } from './dispatcher.js';
+import { isOwnOpencodeTimeout, dispatcherFor, type CardContext } from './dispatcher.js';
 import { readRegistry, writeRegistry, type RegistryV2 } from './registry-store.js';
 import type { DoubaoDispatchOutcome } from './doubao-dispatch.js';
 import type { LinearIssue } from './types.js';
@@ -102,4 +102,10 @@ test('the opencode adapter keeps refusing a control event with no candidate', as
     assert.equal(outcome.kind, 'refused');
     assert.match(outcome.kind === 'refused' ? outcome.reason : '', /no worker session is assigned/);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('only this dispatch\'s own timeout counts as unconfirmed (review should 1)', () => {
+  assert.equal(isOwnOpencodeTimeout('DISPATCH_TIMEOUT: opencode dispatch exceeded 900000ms; child was terminated'), true);
+  assert.equal(isOwnOpencodeTimeout('Error: earlier log said DISPATCH_TIMEOUT: opencode dispatch exceeded 1ms'), false);
+  assert.equal(isOwnOpencodeTimeout('DISPATCH_TIMEOUT: doubao dispatch exceeded 900000ms; child was terminated'), false);
 });

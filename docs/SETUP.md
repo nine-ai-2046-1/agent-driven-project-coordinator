@@ -59,7 +59,7 @@ Installed global protocol: `~/.project-coordinator/COORDINATOR.md`. Harness asse
 - OpenCode: agent, `pc-*` skills, and command wrappers under `~/.config/opencode/`.
 - Copilot: generated agent and `pc-*` skills under `~/.copilot/`.
 - Cursor: `pc-*` skills and the discoverability rule under `~/.cursor/`.
-- Doubao: `pc-*` skills under `~/.doubao/skills/` (no command wrappers — Doubao reaches a skill by name when a brief names it).
+- Doubao: `pc-*` skills under `~/.agents/skills/` (no command wrappers — Doubao reaches a skill by name when a brief names it).
 
 Setup assets come from the active versioned ADPC payload. Per-harness manifests live under `${XDG_STATE_HOME:-~/.local/state}/adpc/setup/`. Identical hashes are not rewritten or backed up. An unknown existing file or user-modified managed file fails closed; `adpc setup --force` creates a private backup and replaces it. `--check` never writes destinations or manifests.
 

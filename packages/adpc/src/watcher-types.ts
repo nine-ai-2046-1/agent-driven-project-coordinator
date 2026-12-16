@@ -30,6 +30,8 @@ export interface WatcherManifest extends WatcherOwner {
   projectId?: string | null;
   /** 3.3: how the scope was resolved at start; absent on records written before 0.2.2. */
   scope?: 'all' | 'project';
+  /** Which dispatcher this watcher actually runs; absent on records written before 0.2.3 means opencode. */
+  harness?: 'opencode' | 'doubao';
 }
 
 export interface ProcessIdentity {

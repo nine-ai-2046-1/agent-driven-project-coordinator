@@ -24,7 +24,7 @@ const NOTE_CODES = ['PROGRESS_UNREPORTED', 'PREEMPTED_ESCALATE', 'PENDING_OVERDU
 /** The same code is not re-posted inside this window; a changed code always posts. */
 export const NOTE_REPEAT_WINDOW_MS = 6 * 60 * 60_000;
 
-export interface NoteMemory { notes?: Record<string, { code: string; at: string }> }
+export interface NoteMemory { notes?: Record<string, Record<string, string>> }
 
 export interface NoteOptions {
   dryRun: boolean;
@@ -69,14 +69,19 @@ export async function postProgressNote(cwd: string, identifier: string, reason: 
   if (code === null) return false;
   const now = options.now ?? Date.now();
   const memory = options.memory;
-  const previous = memory?.notes?.[identifier];
-  if (previous?.code === code && now - Date.parse(previous.at) < NOTE_REPEAT_WINDOW_MS) return false;
+  // Per code, not one slot per card: two codes taking turns would otherwise re-post on every flip.
+  const stamps = memory?.notes?.[identifier] ?? {};
+  const last = stamps[code];
+  if (last !== undefined && now - Date.parse(last) < NOTE_REPEAT_WINDOW_MS) return false;
 
   await addComment(cwd, identifier, bodyFor(code, reason), options.dryRun);
+  // Record the comment before touching the status: if the status move fails, the fact has already been
+  // told to the card, and re-posting the same comment every tick would be worse than a quiet retry below.
+  if (memory && options.dryRun !== true) memory.notes = { ...(memory.notes ?? {}), [identifier]: { ...stamps, [code]: new Date(now).toISOString() } };
   if (code === 'PREEMPTED_ESCALATE') {
     // §4.3.1 step 3: the status move is the part a human notices without reading comments.
-    await setIssueStatus(cwd, identifier, 'AssigneeHaveFeedback', options.dryRun);
+    try { await setIssueStatus(cwd, identifier, 'AssigneeHaveFeedback', options.dryRun); }
+    catch (error) { console.error(`linear-watcher: ESCALATE_STATUS_FAILED ${identifier} — ${error instanceof Error ? error.message : String(error)}; the comment is already posted`); }
   }
-  if (memory) memory.notes = { ...(memory.notes ?? {}), [identifier]: { code, at: new Date(now).toISOString() } };
   return true;
 }
