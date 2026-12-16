@@ -67,6 +67,11 @@ Three consequences that are easy to miss:
   of that is work. The instruction is the status move. This is a **default configuration**, not a law of the
   code: put `ReadyForReview` in `--feedback-status` and every "LGTM" spins the worker up again (that is exactly
   what happened before 0.1.5).
+
+  Inert means inert **to this watcher's dispatch**, not "nobody will ever read it". The reviewer is the one who
+  listens on this status, and their tooling is not this watcher: a reviewer agent that wakes on new comment
+  activity does pick the comment up. So a comment written while the card sits on `ReadyForReview` reaches the
+  **reviewer** and never the worker — which is the correct audience, and the reason this is not a lost handoff.
 - **Cards outside the watcher's scope are not seen at all.** With `--project-id` set, a card in another project
   never gets its marker cleared and never has its transition observed.
 
