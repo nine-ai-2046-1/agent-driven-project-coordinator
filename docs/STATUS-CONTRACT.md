@@ -13,8 +13,9 @@ itself writes). If they disagree with this file, the code wins and this file is 
 
 ## 1. The status is the instruction; the comment is only the payload
 
-A comment never wakes anyone on its own. The watcher decides what to deliver from the card's **status** first,
-and the comment only travels as the body of that decision.
+A comment never wakes anyone **in this watcher** on its own. The watcher decides what to deliver from the card's
+**status** first, and the comment only travels as the body of that decision. A different agent reading the same
+issue with its own tooling is outside this contract, and may well wake on the comment — see §2.
 
 Three lists decide everything (`StatusPolicy`, `types.ts:91-98`; defaults `types.ts:107-111`):
 
@@ -72,6 +73,12 @@ Three consequences that are easy to miss:
   listens on this status, and their tooling is not this watcher: a reviewer agent that wakes on new comment
   activity does pick the comment up. So a comment written while the card sits on `ReadyForReview` reaches the
   **reviewer** and never the worker — which is the correct audience, and the reason this is not a lost handoff.
+
+  Splitting that claim by its evidence, because only half of it is ours: the code half is `watcher.ts:193` — the
+  comment loop `continue`s on any status not in `policy.feedback` — and that is a fact about our dispatch. The
+  other half (the reviewer's own reader waking on comment activity) is **not in this repo** and cannot be
+  anchored here; it is observed behaviour in the NIN workflow, and it would keep holding even if this watcher
+  never ran. Treat the code half as normative and this half as observation.
 - **Cards outside the watcher's scope are not seen at all.** With `--project-id` set, a card in another project
   never gets its marker cleared and never has its transition observed.
 
@@ -206,6 +213,19 @@ Two rows in that table are traps in practice, and both are about creation rather
   `queue` produces `NEW-ISSUE`. `Triage` is a creation default, not a stage of your workflow.
 - `Todo` is equally silent, but with no way out: it is in no list at all. Neither status is a "hold here and
   someone will pick it up later" status, and the watcher will never complain that a card is sitting in either.
+
+Where that comes from, in code rather than in style (all of it on `b5c5f00`):
+
+- Visibility is not dispatch. `linear.ts:119-131` reads *every* issue assigned to the viewer with no status
+  filter, so a `Triage` card is in `visible` on every tick — and still does nothing, because both dispatch
+  gates are status gates: `queueNewIssues` only adds statuses in `policy.queue` and prunes everything else
+  (`dispatch.ts:101-110`, gates at `104` and `109`), and the comment loop `continue`s before
+  `commentDispatch` unless the status is in `policy.feedback` or entering `revision` (`watcher.ts:193`).
+- `Triage` and `Todo` are in none of the three default lists (`types.ts:107-111`: `queue: ['Backlog']`,
+  `feedback: ['InProgress', 'InReview', 'ReviewRejected']`, `revision: ['ReviewRejected']`), which is exactly
+  why assignment alone cannot wake anyone. Nothing in the code special-cases `triage` as a *type*: `statusType`
+  is parsed and validated (`validate.ts:64`) and then never read, so every gate is an exact string compare on
+  the status name.
 
 ## 7. Known gaps
 
