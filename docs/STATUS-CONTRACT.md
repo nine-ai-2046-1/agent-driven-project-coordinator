@@ -76,7 +76,8 @@ Three consequences that are easy to miss:
   is the correct audience, and the reason this is not a lost handoff.
 
   Splitting that claim by its evidence, because only half of it is ours: the code half is `watcher.ts:202` — the
-  comment loop `continue`s on any status not in `policy.feedback` — and that is a fact about our dispatch. The
+  comment loop `continue`s unless the status is in `policy.feedback` or the card is entering `revision` (that
+  exception is the whole point of §6) — and that is a fact about our dispatch. The
   other half (the reviewer's own reader waking on comment activity) is **not in this repo** and cannot be
   anchored here; it is observed behaviour in the NIN workflow. Treat the code half as normative and this half as
   observation.
@@ -215,7 +216,7 @@ Two rows in that table are traps in practice, and both are about creation rather
 - `Todo` is equally silent, and has no watcher-driven way out: it is in no list at all. Neither status is a "hold here and
   someone will pick it up later" status, and the watcher will never complain that a card is sitting in either.
 
-Where that comes from, in code rather than in style (all of it on `b5c5f00`):
+Where that comes from, in code rather than in style (all of it on `d114abe`):
 
 - Visibility is not dispatch. `linear.ts:119-138` reads *every* issue assigned to the viewer with no status
   filter, so a `Triage` card is in `visible` on every tick — and still does nothing, because both dispatch
