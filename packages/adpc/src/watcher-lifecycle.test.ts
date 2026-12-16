@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { cp, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,11 +52,14 @@ test('failed start and stale lifecycle lock leave safe diagnostics', { timeout: 
   try {
     const f = await fixture(root); const project = await f.makeProject('project');
     const wp = watcherPaths(f.paths, project); await mkdir(wp.projectState, { recursive: true }); await writeFile(wp.lifecycleLockPath, 'stale\n');
-    await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /EEXIST/);
-    await rm(wp.lifecycleLockPath);
+    // A lock with no pid is a crashed writer's leftover: the command reclaims it instead of dying on EEXIST.
+    const reclaimed = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    assert.equal(reclaimed.changed, true);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
     await rm(join(f.payload, 'dist', 'watcher-child.js'));
     await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /required watcher file/);
-    assert.equal((await watcherStatus(f.paths, project) as { status: string }).status, 'missing');
+    // The replaced payload fails before anything is spawned; the record stays a safe terminal shape.
+    assert.ok(['missing', 'stopped', 'failed'].includes((await watcherStatus(f.paths, project) as { status: string }).status));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -301,4 +305,38 @@ test('restart --dry-run refuses before stopping anything', { timeout: 20_000 }, 
       assert.equal(after.pid, running.manifest.pid);
     } finally { await stopWatcher({ paths: f.paths, cwd: project, force: true }); }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// A CLI killed inside the critical section used to leave watcher-lifecycle.lock behind, and because the file is
+// created O_EXCL and only removed on the way out, every later start/stop answered
+// "EEXIST: file already exists, open '…/watcher-lifecycle.lock'" with no command able to clear it.
+test('a lifecycle lock left by a dead process is reclaimed instead of blocking every command', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-stale-lock-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const lockPath = watcherPaths(f.paths, project).lifecycleLockPath;
+    await mkdir(join(project, '.project-coordinator'), { recursive: true });
+    await writeFile(lockPath, '999999\n');
+    const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    assert.equal(started.changed, true);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
+    // and an empty lock, the shape a crash during write leaves
+    await writeFile(lockPath, '');
+    const again = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    assert.equal(again.manifest.pid !== undefined, true);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a lifecycle lock held by a live process is refused by name, not with a raw EEXIST', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-busy-lock-'));
+  const holder = spawn('sleep', ['30'], { stdio: 'ignore' });
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const lockPath = watcherPaths(f.paths, project).lifecycleLockPath;
+    await mkdir(join(project, '.project-coordinator'), { recursive: true });
+    await writeFile(lockPath, `${holder.pid}\n`);
+    await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /WATCHER_BUSY: another adpc process \(pid \d+\) is holding/);
+    assert.equal(await readFile(lockPath, 'utf8'), `${holder.pid}\n`, 'the live holder\'s lock is untouched');
+  } finally { holder.kill('SIGKILL'); await rm(root, { recursive: true, force: true }); }
 });

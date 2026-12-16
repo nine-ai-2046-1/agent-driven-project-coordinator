@@ -234,7 +234,33 @@ async function preflightLinear(cwd: string): Promise<void> {
   }
 }
 async function assertProjectPaths(paths: WatcherPaths): Promise<void> { for (const path of [paths.projectState, paths.ownerPath, paths.statePath, paths.pollLockPath, paths.lifecycleLockPath]) { assertSafeParent(path, [paths.canonicalCwd]); assertOwned(path); } await ensurePrivateDir(paths.projectState); assertSafeParent(paths.manifestPath, [dirname(paths.manifestPath)]); }
-async function withLifecycleLock<T>(paths: WatcherPaths, action: () => Promise<T>): Promise<T> { await ensurePrivateDir(paths.projectState); await writePrivate(paths.lifecycleLockPath, `${process.pid}\n`); try { return await action(); } finally { await rm(paths.lifecycleLockPath, { force: true }); } }
+/**
+ * The lock file was created with O_EXCL and only removed on the way out, so a CLI that died inside the critical
+ * section (kill, crash, terminal closed) left it behind and every later start/stop answered
+ * `EEXIST: file already exists, open '.../watcher-lifecycle.lock'` — forever, with no command able to fix it.
+ * Reclaim it when the recorded owner is gone; refuse with a readable error when it is still alive.
+ */
+async function withLifecycleLock<T>(paths: WatcherPaths, action: () => Promise<T>): Promise<T> {
+  await ensurePrivateDir(paths.projectState);
+  await acquireLifecycleLock(paths.lifecycleLockPath);
+  try { return await action(); } finally { await rm(paths.lifecycleLockPath, { force: true }); }
+}
+
+async function acquireLifecycleLock(lockPath: string): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { await writePrivate(lockPath, `${process.pid}\n`); return; } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const owner = Number.parseInt((await readFile(lockPath, 'utf8').catch(() => '')).trim(), 10);
+    // An empty or garbled lock has no owner to prove alive, which is exactly the case a crashed writer leaves.
+    if (Number.isSafeInteger(owner) && owner > 0) {
+      const alive = await processIdentity(owner).then(() => true, () => false);
+      if (alive) throw new Error(`WATCHER_BUSY: another adpc process (pid ${owner}) is holding ${lockPath}; let it finish and retry`);
+    }
+    await rm(lockPath, { force: true });
+  }
+  throw new Error(`WATCHER_BUSY: could not take ${lockPath} after reclaiming a stale lock; inspect the file`);
+}
 function assertSameWatcher(existing: WatcherManifest, options: Pick<WatcherStartOptions, 'harness'>, scope: { kind: 'all' } | { kind: 'project'; projectId: string }): void {
   const recordedHarness = existing.harness ?? 'opencode';
   const requestedHarness = options.harness ?? 'opencode';
