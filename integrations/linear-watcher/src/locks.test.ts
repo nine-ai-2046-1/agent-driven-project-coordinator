@@ -272,3 +272,36 @@ test('the holder records its timings, and a short dispatch gets a heartbeat that
     assert.equal(staleReason(token({ acquiredAt: new Date(0).toISOString() }), 0, 10 * 60 * 60_000, timings, probe(true), host), 'acquired-at-backstop');
   } finally { await rm(locks, { recursive: true, force: true }); }
 });
+
+test('a token that claims an absurd budget cannot make the lock immortal (Muse round 2)', () => {
+  // The token is operator-writable, so "trust the holder's recorded budget" was a way to wedge a workspace:
+  // `dispatchTimeoutMs: 1e12` put the `2 x` backstop beyond the end of time and nothing could ever reclaim.
+  const now = Date.parse('2026-12-16T02:00:00.000Z');
+  const ancient = new Date(now - 100 * 60 * 60_000).toISOString(); // held 100 h: past even the 8 h ceiling
+  const absurd = token({ acquiredAt: ancient, dispatchTimeoutMs: 1e12, heartbeatIntervalMs: 1e9 });
+  assert.equal(staleReason(absurd, now - 100, now, timings, probe(true), host), 'acquired-at-backstop');
+
+  // A heartbeat longer than a third of the budget is clamped to the same invariant `assertTimings` enforces:
+  // otherwise a claimed beat of 1e9 ms makes any live owner look silent and reclaimable.
+  const slowBeat = token({ acquiredAt: new Date(now - 1_000).toISOString(), dispatchTimeoutMs: 60 * 60_000, heartbeatIntervalMs: 1e9 });
+  const silent = now - 3 * (60 * 60_000 / 3) - 1_000;
+  assert.equal(staleReason(slowBeat, silent, now, timings, probe(false), host), 'heartbeat-silent-and-process-gone');
+  // ...and the clamp is a clamp, not a rewrite: a beat inside the invariant is still honoured as recorded.
+  const recordedBeat = token({ dispatchTimeoutMs: 3 * 60 * 60_000, heartbeatIntervalMs: 30_000 });
+  assert.equal(staleReason(recordedBeat, now - 3 * 30_000 - 1_000, now, timings, probe(false), host), 'heartbeat-silent-and-process-gone');
+});
+
+test('a malformed --hash never degrades into "drop the last brief"', async () => {
+  // The CLI parser is where the degradation happened: `--hash` with no value left `hash` undefined, and the
+  // store then took its default branch, which on A → B → A drops B and leaves A still refused.
+  const { parseClearArguments } = await import('./cli-args.js');
+  assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--hash']), /--hash needs a value/);
+  assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--hash', '--all']), /--hash needs a value/);
+  assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--hash', '  ']), /--hash needs a value/);
+  assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--all', '--hash', 'sha256:abc']), /cannot be combined/);
+  assert.throws(() => parseClearArguments('clear-duplicate', ['NIN-1', '--alll']), /unexpected argument --alll/);
+  assert.deepEqual(parseClearArguments('clear-duplicate', ['NIN-1', '--hash', 'sha256:abc', '--workspace-dir', '/tmp/w']), {
+    identifier: 'NIN-1', all: false, hash: 'sha256:abc', flags: ['--workspace-dir', '/tmp/w']
+  });
+  assert.deepEqual(parseClearArguments('clear-streak', ['NIN-1', '--all']), { identifier: 'NIN-1', all: true, hash: undefined, flags: [] });
+});

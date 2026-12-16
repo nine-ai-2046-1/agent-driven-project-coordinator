@@ -83,3 +83,32 @@ test('nothing may set a timeout above the ceiling or below the floor', async () 
     assert.equal(resolved.source, 'default');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('several timeout labels resolve to the largest budget, and a broken one no longer shadows a good one (Muse round 2)', () => {
+  // The old rule was "the first match decides", so a typo in the first label silently won over the label the
+  // operator wrote correctly behind it, and two valid labels made the budget depend on order.
+  const largest = timeoutFromLabels(['timeout:90m', 'timeout:3h']);
+  assert.deepEqual(largest, {
+    ms: 3 * 60 * 60_000,
+    ignored: 'conflicting timeout labels (timeout:90m, timeout:3h); using timeout:3h, the largest budget, so a stray shorter label cannot cut a long run short'
+  });
+
+  // A malformed first label is reported, not obeyed: the good one behind it still sets the budget.
+  const shadow = timeoutFromLabels(['timeout:ninety minutes', 'timeout:2h']);
+  assert.equal('ms' in (shadow ?? {}), true);
+  assert.equal((shadow as { ms: number }).ms, 2 * 60 * 60_000);
+  assert.match((shadow as { ignored?: string }).ignored ?? '', /timeout:ninety minutes/);
+
+  // An out-of-range label is reported and skipped too, so the in-range one behind it is not lost.
+  const outOfRange = timeoutFromLabels(['timeout:1s', 'timeout:45m']);
+  assert.equal((outOfRange as { ms: number }).ms, 45 * 60_000);
+
+  // Nothing parseable: every complaint is carried, and the layer below decides.
+  const broken = timeoutFromLabels(['timeout:', 'timeout:forever']);
+  assert.equal(broken !== null && !('ms' in broken), true);
+
+  const resolved = resolveDispatchTimeoutMs({ labels: ['timeout:90m', 'timeout:3h'], defaultMs: DEFAULT_DISPATCH_TIMEOUT_MS });
+  assert.equal(resolved.ms, 3 * 60 * 60_000);
+  assert.equal(resolved.source, 'label');
+  assert.match(resolved.ignored ?? '', /conflicting/);
+});

@@ -69,6 +69,14 @@ export interface WatcherState {
   /** 2.14: the CLI version last seen, and which versions have already been announced. */
   cliVersion?: string | null;
   versionWarnings?: Record<string, true>;
+  /**
+   * Identifier -> the exact `TIMEOUT_CONFIG_IGNORED` text already reported for it.
+   *
+   * A bad `timeout:` label or a broken runtime file is read on every tick for every card, so logging it
+   * unconditionally turned one typo into a line per card per tick. It is logged once per *change* instead,
+   * the same rule the version notice follows — and it is persisted, so a restart does not replay the flood.
+   */
+  timeoutConfigIgnored?: Record<string, string>;
   /** identifier -> the last note code posted for it (and when), so one fact is not re-posted every tick. */
   /** Issue id -> note code -> ISO timestamp of the last comment posted for that code. */
   notes?: Record<string, Record<string, string>>;

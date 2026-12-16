@@ -347,6 +347,12 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
 
     const guard = guardDispatch(record, host);
     if (!guard.allowed) return { outcome: 'refused', reason: guard.reason };
+    // A history that lost entries is a guard that lost proofs. It is said out loud once per dispatch run
+    // instead of disappearing inside `parseRecentRuns`, because the symptom of the loss is "the same brief ran
+    // again" — which looks like a bug in the guard, not like a damaged registry.
+    if (record !== null && (record.recentRunsDropped ?? 0) > 0) {
+      console.error(`linear-watcher: BRIEF_HISTORY_DAMAGED ${request.identifier} — ${String(record.recentRunsDropped)} unreadable entr(ies) in recentRuns were dropped; the duplicate guard is that much blinder`);
+    }
     // The same brief that already delivered, on the same card status, is not work: a resumed session would be
     // asked to do the same card twice. Both qualifiers matter — a real instruction changes the message
     // (REVISION/FEEDBACK) and a reopened or re-queued card changes the status, so only the "nobody touched it,
@@ -507,11 +513,15 @@ export async function clearDuplicateBrief(workspaceDir: string, identifier: stri
     // `--hash` exists because "drop the last one" was the wrong default for the case the refusal is about: on
     // A → B → A the newest entry is B, so clearing it did not release A and the operator had to reach for
     // `--all`. The refusal message prints the exact hash, so the exit it names now actually works.
+    //
+    // The match is **exact**. It used to be `startsWith`, which made the flag quietly destructive: an empty
+    // value or a bare `sha256:` prefix matched every entry and cleared the whole history — an unannounced
+    // `--all` on the command that is supposed to be the narrow exit.
     let kept: typeof history;
     if (options.hash !== undefined) {
-      const prefix = options.hash.trim();
-      kept = history.filter((entry) => !entry.briefHash.startsWith(prefix));
-      if (kept.length === history.length) return { changed: false, reason: `NOT_FOUND: ${identifier} has no recorded brief matching ${prefix}` };
+      const wanted = options.hash.trim();
+      kept = history.filter((entry) => entry.briefHash !== wanted);
+      if (kept.length === history.length) return { changed: false, reason: `NOT_FOUND: ${identifier} has no recorded brief matching ${wanted}` };
     } else if (options.all === true) {
       kept = [];
     } else {
