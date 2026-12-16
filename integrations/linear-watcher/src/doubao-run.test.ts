@@ -333,3 +333,30 @@ test('a v1 registry is refused with the schema reason', async () => {
     assert.match(result.outcome === 'refused' ? result.reason : '', /REGISTRY_SCHEMA-VERSION|REGISTRY_SCHEMA/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('someone else using the conversation is recorded as external-activity, not as our own work (2.12)', async () => {
+  const dir = await workspace();
+  const baseline = '2026-12-16T00:00:00Z';
+  try {
+    const listing = async () => ({ complete: true as const, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: baseline, cwd: null }] });
+    await runDoubaoCard(request({ workspaceDir: dir, listing, run: async () => ok('38459709161696514') }));
+    // Nine minutes later the same conversation moved without us touching it.
+    const drifted = async () => ({ complete: true as const, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: '2026-12-16T00:09:00Z', cwd: null }] });
+    const second = await runDoubaoCard(request({ workspaceDir: dir, listing: drifted, run: async () => ({ ...ok('38459709161696514'), mode: 'resume', requestedSessionId: '38459709161696514' }) }));
+    assert.equal(second.outcome, 'dispatched');
+    const record = (await readRegistry(join(dir, 'agent-registry.json'))).ok ? (await readRegistry(join(dir, 'agent-registry.json')) as unknown as { registry: RegistryV2 }).registry.agents[0] : undefined;
+    assert.equal(record?.lastRun?.contextTrust, 'external-activity');
+    assert.match(second.outcome === 'dispatched' ? second.note ?? '' : '', /CONTEXT_EXTERNAL_ACTIVITY/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a resume that answers with a different conversation is suspect, never clean (2.12)', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    const second = await runDoubaoCard(request({ workspaceDir: dir, run: async () => ({ ...ok('99999999999999999'), mode: 'resume', requestedSessionId: '38459709161696514' }) }));
+    assert.equal(second.outcome, 'dispatched');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.equal(read.ok && read.registry.agents[0]?.lastRun?.contextTrust, 'suspect');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

@@ -65,3 +65,16 @@ test('a dry-run tick records the intent but writes nothing to Linear', async () 
     assert.equal(memory.notes?.['NIN-540']?.code, 'UNVERIFIED', 'the memory still moves, so the next dry run is quiet');
   } finally { stub.restore(); await rm(stub.dir, { recursive: true, force: true }); }
 });
+
+test('the two new P2 codes reach the card, and DEFERRED_CAP does not escalate (3.5/2.12)', async () => {
+  const stub = await linearStub();
+  try {
+    assert.equal(await postProgressNote(stub.dir, 'NIN-540', 'DEFERRED_CAP: NIN-540 deferred 3 ticks; something else keeps taking the workspace', { dryRun: false }), true);
+    assert.equal(await postProgressNote(stub.dir, 'NIN-541', 'CONTEXT_EXTERNAL_ACTIVITY: session 38459 moved after baseline; the brief was delivered, but the context is shared', { dryRun: false }), true);
+    const calls = (await readFile(stub.log, 'utf8')).trim().split('\n');
+    assert.match(calls[0] ?? '', /comment add --issue NIN-540/);
+    assert.doesNotMatch(calls.join('\n'), /issue status .*DEFERRED_CAP/s, 'a deferral is a fact, not a hand-off to a human');
+    assert.match(calls.at(-1) ?? '', /comment add --issue NIN-541/);
+    assert.doesNotMatch(calls.join('\n'), /issue status NIN-541/, 'external activity is reported, not escalated');
+  } finally { stub.restore(); await rm(stub.dir, { recursive: true, force: true }); }
+});

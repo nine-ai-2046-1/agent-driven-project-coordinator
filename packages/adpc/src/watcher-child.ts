@@ -4,7 +4,7 @@ import { atomicJson, readJson } from './fs.js';
 import type { WatcherManifest, WatcherOwner } from './watcher-types.js';
 import { parseManifest, parseOwner } from './watcher-validate.js';
 
-interface ChildOptions { ownerPath: string; manifestPath: string; enginePath: string; cwd: string; statePath: string; lockPath: string; monitorConfig: string; interval: string; projectId: string; harness?: 'opencode' | 'doubao' }
+interface ChildOptions { ownerPath: string; manifestPath: string; enginePath: string; cwd: string; statePath: string; lockPath: string; monitorConfig: string; interval: string; scope: string; harness?: 'opencode' | 'doubao' }
 
 async function main(): Promise<void> {
   const options = parse(process.argv.slice(2));
@@ -31,7 +31,7 @@ async function main(): Promise<void> {
 
 function runEngine(options: ChildOptions, onSpawn: (child: ChildProcess) => void): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [options.enginePath, '--every', options.interval, '--project-dir', options.cwd, '--workspace-dir', options.cwd, '--state-path', options.statePath, '--lock-path', options.lockPath, '--monitor-config', options.monitorConfig, '--project-id', options.projectId, ...(options.harness ? ['--harness', options.harness] : [])], { cwd: options.cwd, shell: false, stdio: 'inherit' });
+    const child = spawn(process.execPath, [options.enginePath, '--every', options.interval, '--project-dir', options.cwd, '--workspace-dir', options.cwd, '--state-path', options.statePath, '--lock-path', options.lockPath, '--monitor-config', options.monitorConfig, '--scope', options.scope, ...(options.harness ? ['--harness', options.harness] : [])], { cwd: options.cwd, shell: false, stdio: 'inherit' });
     onSpawn(child);
     child.once('error', reject);
     child.once('exit', (code, signal) => resolve(code ?? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1)));
@@ -58,6 +58,6 @@ function parse(args: string[]): ChildOptions {
   const map = new Map<string, string>();
   for (let index = 0; index < args.length; index += 2) { const key = args[index]; const value = args[index + 1]; if (!key?.startsWith('--') || !value) throw new Error('invalid watcher child arguments'); map.set(key.slice(2), value); }
   const required = (key: string) => { const value = map.get(key); if (!value) throw new Error(`missing --${key}`); return value; };
-  return { ownerPath: required('owner'), manifestPath: required('manifest'), enginePath: required('engine'), cwd: required('cwd'), statePath: required('state'), lockPath: required('lock'), monitorConfig: required('monitor-config'), interval: required('interval'), projectId: required('project-id'), ...(harness(map.get('harness'))) };
+  return { ownerPath: required('owner'), manifestPath: required('manifest'), enginePath: required('engine'), cwd: required('cwd'), statePath: required('state'), lockPath: required('lock'), monitorConfig: required('monitor-config'), interval: required('interval'), scope: required('scope'), ...(harness(map.get('harness'))) };
 }
 main().catch((error) => { console.error(`adpc watcher child: ${redact(error)}`); process.exitCode = 1; });

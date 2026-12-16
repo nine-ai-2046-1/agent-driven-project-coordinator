@@ -45,6 +45,10 @@ export interface WatcherState {
   version: 1;
   processedComments: Record<string, string>;
   pendingNewIssues: Record<string, string[]>;
+  /** Rotation cursor for the all-projects scan: the project the next tick starts from (§3.7). */
+  scopeCursor?: string;
+  /** Identifier -> consecutive ticks that deferred it. Used to escalate once instead of logging forever. */
+  consecutiveDeferred?: Record<string, number>;
   /** Audit trail of every identifier ever queued as NEW-ISSUE. Never used as the queue gate. */
   dispatchedNewIssues: string[];
   observedBusyCounts: Record<string, number>;
@@ -106,7 +110,14 @@ export interface Options {
   statePath: string;
   lockPath: string;
   monitorConfigPath: string;
-  projectId: string;
+  /**
+   * `undefined` means "every issue assigned to me", which is D5's default. It is deliberately not a
+   * sentinel string: a `''` or `'ALL'` would flow into `--project` and into the state keys, and one of
+   * those would silently become a project that does not exist.
+   */
+  projectId?: string;
+  /** Explicit opt-in for the all-projects scope, so an expansion is a decision and not a typo (§2.2). */
+  allProjects?: boolean;
   everyMs?: number;
   dryRun: boolean;
   busyTtlMs?: number;

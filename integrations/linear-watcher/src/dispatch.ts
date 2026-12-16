@@ -106,6 +106,46 @@ export function queueNewIssues(state: WatcherState, projectId: string, issues: L
   state.pendingNewIssues[projectId] = [...queued].sort((a, b) => numericIdentifier(a) - numericIdentifier(b));
 }
 
+/**
+ * The all-projects queue (3.4–3.6): every project is its own bucket, and one tick dispatches at most one
+ * card. The buckets are visited in a rotation that starts where the last dispatch left off, so a busy or a
+ * permanently queued project cannot starve the ones after it (3.7) — the old "stop at the first problem"
+ * shape would have done exactly that the moment a second project was in scope.
+ */
+export function nextScopedDispatch(registry: Registry, state: WatcherState, projects: string[], nowMs: number = Date.now(), ttlMs: number = DEFAULT_BUSY_TTL_MS): Dispatch | undefined {
+  const sorted = [...new Set(projects)].sort();
+  const start = state.scopeCursor === undefined ? 0 : Math.max(0, sorted.indexOf(state.scopeCursor) + 1);
+  const ordered = [...sorted.slice(start), ...sorted.slice(0, start)];
+  for (const projectId of ordered) {
+    const queue = state.pendingNewIssues[projectId] ?? [];
+    if (queue.length === 0) continue;
+    if (projectBusy(registry, projectId, nowMs, ttlMs)) {
+      state.observedBusyCounts[projectId] = (state.observedBusyCounts[projectId] ?? 0) + 1;
+      continue;
+    }
+    state.observedBusyCounts[projectId] = 0;
+    state.scopeCursor = projectId;
+    return { projectId, message: `NEW-ISSUE ${projectId}`, kind: 'new-issue', issueId: queue[0]! };
+  }
+  return undefined;
+}
+
+/**
+ * Queue every issue in scope against **its own** project (3.5). The keys stay real project ids, so a scope
+ * switch neither replays the Backlog nor loses `backlogDispatched`/`lastSeenStatus`.
+ */
+export function queueScopedIssues(state: WatcherState, issues: LinearIssue[], policy: StatusPolicy): void {
+  const byProject = new Map<string, LinearIssue[]>();
+  for (const issue of issues) {
+    const bucket = byProject.get(issue.projectId);
+    if (bucket) bucket.push(issue);
+    else byProject.set(issue.projectId, [issue]);
+  }
+  for (const [projectId, list] of byProject) queueNewIssues(state, projectId, list, policy);
+  // A project that left the scope keeps no queue: its ids would otherwise be dispatched the moment it came back.
+  for (const projectId of Object.keys(state.pendingNewIssues)) if (!byProject.has(projectId)) state.pendingNewIssues[projectId] = [];
+}
+
 export function nextNewIssueDispatch(registry: Registry, state: WatcherState, projectId: string, nowMs: number = Date.now(), ttlMs: number = DEFAULT_BUSY_TTL_MS): Dispatch | undefined {
   if (projectBusy(registry, projectId, nowMs, ttlMs)) {
     state.observedBusyCounts[projectId] = (state.observedBusyCounts[projectId] ?? 0) + 1;

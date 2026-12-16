@@ -20,7 +20,9 @@ export interface CliOptions {
   sessionId?: string;
   agentMonitor?: string;
   interval: string;
-  projectId: string;
+  /** Absent means "every issue assigned to the viewer" — the D5 default. No silent P-NIN-22. */
+  projectId?: string;
+  allProjects: boolean;
   graceMs: number;
   timezone: 'UTC' | 'UTC+8';
   issue?: string;
@@ -34,7 +36,7 @@ export interface CliOptions {
 }
 
 export function parseArgs(args: string[]): CliOptions {
-  if (args.length === 0 || args.includes('--help') || args.includes('-h')) return { command: 'help', json: false, check: false, force: false, all: false, kill: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC+8' };
+  if (args.length === 0 || args.includes('--help') || args.includes('-h')) return { command: 'help', json: false, check: false, force: false, all: false, kill: false, sourceType: 'release', interval: '5m', graceMs: 5_000, timezone: 'UTC+8', allProjects: false };
   let command = args[0] ?? '';
   let offset = 1;
   let harness: HarnessName | undefined;
@@ -46,7 +48,7 @@ export function parseArgs(args: string[]): CliOptions {
   if (command === 'watcher') { const action = args[1]; if (!action || !['start', 'stop', 'status', 'restart', 'sweep'].includes(action)) throw new Error('watcher requires start, stop, status, restart, or sweep'); command = `watcher-${action}`; offset = 2; }
   else if (command === 'watchers' && args[1] === 'list') { command = 'watchers-list'; offset = 2; }
   if (!['version', 'doctor', 'upgrade', 'rollback', 'uninstall', 'setup', 'init', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watcher-sweep', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(command)) throw new Error(`unknown command: ${command}`);
-  const result: CliOptions = { command: command as CliOptions['command'], json: false, check: false, force: false, all: false, kill: false, sourceType: 'release', interval: '5m', projectId: 'P-NIN-22', graceMs: 5_000, timezone: 'UTC+8', ...(harness ? { harness } : {}) };
+  const result: CliOptions = { command: command as CliOptions['command'], json: false, check: false, force: false, all: false, kill: false, sourceType: 'release', interval: '5m', graceMs: 5_000, timezone: 'UTC+8', allProjects: false, ...(harness ? { harness } : {}) };
   for (let index = offset; index < args.length; index++) {
     const item = args[index];
     if (item === '--json') result.json = true;
@@ -63,6 +65,7 @@ export function parseArgs(args: string[]): CliOptions {
     else if (item === '--source') { const value = args[++index]; if (value !== 'release' && value !== 'source') throw new Error('--source must be release or source'); result.sourceType = value; }
     else if (item === '--every') { const value = args[++index]; if (!value) throw new Error('--every requires an interval'); result.interval = value; }
     else if (item === '--project-id') { const value = args[++index]; if (!value || !/^P-[A-Z]+-\d+$/.test(value)) throw new Error('--project-id must be canonical'); result.projectId = value; }
+    else if (item === '--all-projects') result.allProjects = true;
     else if (item === '--grace') { const value = Number(args[++index]); if (!Number.isSafeInteger(value) || value < 0 || value > 60_000) throw new Error('--grace must be 0-60000ms'); result.graceMs = value; }
     else if (item === '--timezone') { const value = args[++index]; if (value !== 'UTC' && value !== 'UTC+8') throw new Error('--timezone must be UTC or UTC+8'); result.timezone = value; }
     else if (item === '--issue') { const v = args[++index]; if (v !== undefined) result.issue = v; }

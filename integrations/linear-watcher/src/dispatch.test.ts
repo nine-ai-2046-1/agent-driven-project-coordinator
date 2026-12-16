@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_BUSY_TTL_MS, commentDispatch, nextNewIssueDispatch, projectBusy, queueNewIssues, staleActiveAgents } from './dispatch.js';
+import { DEFAULT_BUSY_TTL_MS, commentDispatch, nextNewIssueDispatch, nextScopedDispatch, projectBusy, queueNewIssues, queueScopedIssues, staleActiveAgents } from './dispatch.js';
 import { emptyState } from './validate.js';
 import type { LinearIssue, Registry } from './types.js';
 import { DEFAULT_STATUS_POLICY } from './types.js';
@@ -69,4 +69,32 @@ test('ttl boundary is inclusive at the configured ceiling and stale agents are r
   assert.equal(projectBusy(boundary, 'P-NIN-22', nowMs, ttl), true, 'exactly at the ceiling is still fresh');
   assert.equal(projectBusy(boundary, 'P-NIN-22', nowMs + 1, ttl), false, 'one millisecond past the ceiling is stale');
   assert.deepEqual(staleActiveAgents(boundary, 'P-NIN-22', nowMs + 1, ttl).map((a) => a.sessionId), ['ses_main-1']);
+});
+
+const scoped = (identifier: string, projectId: string, createdAt = '2026-12-16T00:00:00Z'): LinearIssue => ({ ...issue(identifier, createdAt), projectId });
+
+test('an all-projects queue keeps one bucket per card project and empties the ones that left (3.5)', () => {
+  const state = emptyState();
+  queueScopedIssues(state, [scoped('NIN-1', 'P-NIN-22'), scoped('ENG-1', 'P-ENG-2'), scoped('ENG-2', 'P-ENG-2')], DEFAULT_STATUS_POLICY);
+  assert.deepEqual(state.pendingNewIssues, { 'P-NIN-22': ['NIN-1'], 'P-ENG-2': ['ENG-1', 'ENG-2'] });
+  // Only one project is visible this tick: the other bucket must not survive to be dispatched on return.
+  queueScopedIssues(state, [scoped('ENG-1', 'P-ENG-2')], DEFAULT_STATUS_POLICY);
+  assert.deepEqual(state.pendingNewIssues, { 'P-NIN-22': [], 'P-ENG-2': ['ENG-1'] });
+});
+
+test('the all-projects dispatch rotates instead of starving the projects after a busy one (3.7)', () => {
+  const state = emptyState();
+  queueScopedIssues(state, [scoped('NIN-1', 'P-NIN-22'), scoped('ENG-1', 'P-ENG-2')], DEFAULT_STATUS_POLICY);
+  const none: Registry = { version: 1, workspace: '/w', agents: [] };
+  const first = nextScopedDispatch(none, state, ['P-NIN-22', 'P-ENG-2']);
+  assert.equal(first?.projectId, 'P-ENG-2', 'sorted order decides the first pick');
+  assert.equal(state.scopeCursor, 'P-ENG-2');
+  const second = nextScopedDispatch(none, state, ['P-NIN-22', 'P-ENG-2']);
+  assert.equal(second?.projectId, 'P-NIN-22', 'the cursor moves on instead of re-picking the same project');
+  state.scopeCursor = 'P-NIN-22';
+  state.pendingNewIssues['P-NIN-22'] = []; // the watcher removes a dispatched card; this test drives the cursor only
+  const busy: Registry = { version: 1, workspace: '/w', agents: [{ projectId: 'P-ENG-2', issueIds: [], sessionId: 's', status: 'active', updatedAt: freshStamp() }] };
+  const third = nextScopedDispatch(busy, state, ['P-NIN-22', 'P-ENG-2']);
+  assert.equal(third, undefined, 'a busy project must not be skipped for a card we already dispatched: nothing is left');
+  assert.equal(state.observedBusyCounts['P-ENG-2'], 1);
 });

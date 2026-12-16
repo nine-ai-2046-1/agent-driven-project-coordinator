@@ -83,6 +83,20 @@ What differs from OpenCode:
 - **Escalation exit.** `clear-streak <ISSUE>` on the watcher CLI zeroes the preemption counter and touches nothing else; the conversation, state and attempt trail stay.
 - **Dry run.** `--dry-run` builds the command and prints the decision lines (record, guard, mode, lock, transport) without taking a lock, writing the registry, or calling the CLI.
 
+### Scope: one project or all assigned issues
+
+`--project-id` is optional and there is no silent default. With no flag the watcher polls **every issue assigned to the authenticated account** across every project it can see; `--all-projects` says the same thing explicitly and is the alias to use in scripts. Passing both exits with `SCOPE_CONFLICT`.
+
+```bash
+adpc watcher start --harness doubao --every 5m                 # all assigned issues
+adpc watcher start --harness doubao --project-id P-NIN-22      # one project
+adpc watcher start --harness doubao --all-projects             # same as the first, spelled out
+```
+
+The consequence is real: in all-projects mode **any** card assigned to the watcher account is in scope, and an unrelated one is dispatched once before anyone notices. The only mechanical protection is the expansion gate — a watcher recorded with `scope: project` refuses to widen to `all` unless `--all-projects` is passed (`SCOPE_EXPANDED`), and writes nothing when it refuses. The resolved scope is the first line of the watcher log (`scope: all assigned issues` / `scope: project P-NIN-22`) and is persisted in the manifest as `projectId` + `scope`.
+
+`adpc watcher status --json` also answers "is anything waiting?": `queue.queued` counts cards queued across every project in scope, `queue.deferred` counts cards that have been deferred at least once this session, and `queue.scopeCursor` is the project the rotation will start from on the next tick.
+
 `pc-start-coordinator doubao` starts and stops the poller only. Doubao has no `--session` to hand a prompt to, so no `adpc-session.json` is created and no coordinator prompt is sent; the conversation identity is the watcher's registry record, written on the first dispatch.
 
 ## Watcher lifecycle

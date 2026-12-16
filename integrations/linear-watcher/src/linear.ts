@@ -127,6 +127,16 @@ export async function getProjectIssues(cwd: string, projectId: string): Promise<
   return listPages(cwd, ['issue', 'list', '--assignee', 'me', '--project', projectId, '--sort', 'created'], parseIssues);
 }
 
+/**
+ * One read for the whole scope (3.4). With no project id this is "every issue assigned to me", which is the
+ * D5 default; the partition happens on each issue's own `projectId`, so a ticket that moved projects is
+ * queued against the project it is actually in rather than the one the watcher was told about.
+ */
+export async function getScopedIssues(cwd: string, projectId?: string): Promise<LinearIssue[]> {
+  if (projectId !== undefined) return await getProjectIssues(cwd, projectId);
+  return await listPages(cwd, ['issue', 'list', '--assignee', 'me', '--sort', 'created'], parseIssues);
+}
+
 export async function getLatestComment(cwd: string, issueId: string): Promise<LinearComment | undefined> {
   const raw = await runLinear(cwd, ['comment', 'list', '--issue', issueId, '--limit', '250', '--sort', 'created', '--json'], 'linear comment list');
   const comments = parseComments(parseJson(raw, `comments for ${issueId}`));

@@ -23,18 +23,18 @@ export const capabilities: Record<HarnessName, AdapterCapability> = {
   doubao: { harness: 'doubao', staticIntegration: true, sessionLifecycle: false, startSupported: true, stopSupported: true, reason: 'Doubao owns its conversation in the watcher registry record; start/stop manage the poller only' }
 };
 
-export interface CoordinatorOptions { paths: AdpcPaths; harness: HarnessName; cwd?: string; intervalMs: number; projectId: string; version: string; force?: boolean; graceMs?: number; executable?: string; watcherPayload?: string; monitorConfig?: string }
+export interface CoordinatorOptions { paths: AdpcPaths; harness: HarnessName; cwd?: string; intervalMs: number; projectId?: string; allProjects?: boolean; version: string; force?: boolean; graceMs?: number; executable?: string; watcherPayload?: string; monitorConfig?: string }
 
 export async function startCoordinator(options: CoordinatorOptions): Promise<CoordinatorReport> {
   const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
   const capability = capabilities[options.harness];
   if (!capability.startSupported) throw unsupported(options.harness, 'start');
-  if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
+  if (monitor !== null && options.projectId !== undefined && monitor.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
   if (options.harness === 'doubao') return await startDoubaoWatcher(options);
   const session = await loadExistingSession(options);
   await ensureAgentRegistry(session.canonicalCwd);
   await resumeOpenCode(options, session.sessionId, '/pc-start-coordinator');
-  const watcher = await startWatcher({ paths: options.paths, cwd: session.canonicalCwd, intervalMs: options.intervalMs, projectId: options.projectId, version: options.version, ...(options.watcherPayload ? { payload: options.watcherPayload } : {}), ...(options.monitorConfig ? { monitorConfig: options.monitorConfig } : {}) });
+  const watcher = await startWatcher({ paths: options.paths, cwd: session.canonicalCwd, intervalMs: options.intervalMs, ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), version: options.version, ...(options.watcherPayload ? { payload: options.watcherPayload } : {}), ...(options.monitorConfig ? { monitorConfig: options.monitorConfig } : {}) });
   const active: CoordinatorSession = { ...session, status: 'active', updatedAt: now() };
   await atomicJson(sessionPath(session.canonicalCwd), active);
   return { ok: true, harness: options.harness, sessionId: active.sessionId, canonicalCwd: active.canonicalCwd, watcherStatus: 'running', updatedAt: active.updatedAt, changed: watcher.changed };
@@ -44,7 +44,7 @@ export async function stopCoordinator(options: CoordinatorOptions): Promise<Coor
   const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
   const capability = capabilities[options.harness];
   if (!capability.stopSupported) throw unsupported(options.harness, 'stop');
-  if (monitor?.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-stop monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
+  if (monitor !== null && options.projectId !== undefined && monitor.projectId === options.projectId) { await logMonitorRejection(options.paths, canonicalCwd(options.cwd ?? process.cwd()), 'pc-stop monitor project'); throw new Error('MONITOR_CONTROL_TICKET: coordinator command cannot target the monitor project'); }
   if (options.harness === 'doubao') return await stopDoubaoWatcher(options);
   const session = await loadExistingSession(options);
   const watcher = await stopWatcher({ paths: options.paths, cwd: session.canonicalCwd, force: options.force ?? false, ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }) });
@@ -62,7 +62,7 @@ export async function stopCoordinator(options: CoordinatorOptions): Promise<Coor
 async function startDoubaoWatcher(options: CoordinatorOptions): Promise<CoordinatorReport> {
   const cwd = canonicalCwd(options.cwd ?? process.cwd());
   await ensureAgentRegistry(cwd);
-  const watcher = await startWatcher({ paths: options.paths, cwd, intervalMs: options.intervalMs, projectId: options.projectId, version: options.version, harness: 'doubao', ...(options.watcherPayload ? { payload: options.watcherPayload } : {}), ...(options.monitorConfig ? { monitorConfig: options.monitorConfig } : {}) });
+  const watcher = await startWatcher({ paths: options.paths, cwd, intervalMs: options.intervalMs, ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), version: options.version, harness: 'doubao', ...(options.watcherPayload ? { payload: options.watcherPayload } : {}), ...(options.monitorConfig ? { monitorConfig: options.monitorConfig } : {}) });
   return { ok: true, harness: 'doubao', sessionId: '', canonicalCwd: cwd, watcherStatus: 'running', updatedAt: now(), changed: watcher.changed };
 }
 

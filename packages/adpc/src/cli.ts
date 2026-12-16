@@ -71,7 +71,7 @@ async function main(): Promise<void> {
     }
     case 'watcher-start': {
       const version = await adpcVersion(paths.current);
-      const result = await startWatcher({ paths, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, force: options.force, graceMs: options.graceMs, ...(options.projectDir ? { cwd: options.projectDir } : {}), ...(dispatcherHarness(options.harness)) });
+      const result = await startWatcher({ paths, intervalMs: parseInterval(options.interval), ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), version, force: options.force, graceMs: options.graceMs, ...(options.projectDir ? { cwd: options.projectDir } : {}), ...(dispatcherHarness(options.harness)) });
       console.log(JSON.stringify({ ok: true, changed: result.changed, watcher: renderWatcher(result.manifest, options.timezone) }, null, options.json ? 0 : 2));
       break;
     }
@@ -97,7 +97,7 @@ async function main(): Promise<void> {
     }
     case 'watcher-restart': {
       const version = await adpcVersion(paths.current);
-      console.log(JSON.stringify({ ok: true, watcher: renderWatcher((await restartWatcher({ paths, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, force: options.force, graceMs: options.graceMs, ...(options.projectDir ? { cwd: options.projectDir } : {}), ...(dispatcherHarness(options.harness)) })).manifest, options.timezone) }, null, options.json ? 0 : 2));
+      console.log(JSON.stringify({ ok: true, watcher: renderWatcher((await restartWatcher({ paths, intervalMs: parseInterval(options.interval), ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), version, force: options.force, graceMs: options.graceMs, ...(options.projectDir ? { cwd: options.projectDir } : {}), ...(dispatcherHarness(options.harness)) })).manifest, options.timezone) }, null, options.json ? 0 : 2));
       break;
     }
     case 'watcher-status': {
@@ -121,13 +121,13 @@ async function main(): Promise<void> {
     }
     case 'pc-start': {
       const version = await adpcVersion(paths.current);
-      const report = await startCoordinator({ paths, harness: options.harness!, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, ...(options.force ? { force: true } : {}) });
+      const report = await startCoordinator({ paths, harness: options.harness!, intervalMs: parseInterval(options.interval), ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), version, ...(options.force ? { force: true } : {}) });
       console.log(JSON.stringify(report, null, options.json ? 0 : 2));
       break;
     }
     case 'pc-stop': {
       const version = await adpcVersion(paths.current);
-      const report = await stopCoordinator({ paths, harness: options.harness!, intervalMs: parseInterval(options.interval), projectId: options.projectId, version, force: options.force, graceMs: options.graceMs });
+      const report = await stopCoordinator({ paths, harness: options.harness!, intervalMs: parseInterval(options.interval), ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), version, force: options.force, graceMs: options.graceMs });
       console.log(JSON.stringify(report, null, options.json ? 0 : 2));
       break;
     }

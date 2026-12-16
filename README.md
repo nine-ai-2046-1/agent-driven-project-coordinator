@@ -53,7 +53,7 @@ adpc watcher start --harness doubao --every 5m
 adpc watcher status --json
 ```
 
-The watcher sends each card as a **self-contained brief on stdin** (`doubao -C <repo> --permission-mode always_allow -p - --output-format json`), names the `pc-*` skill the card needs, and wraps every piece of Linear text in a `<linear-data>` block declared to be data, not instructions. The CLI version floor is `2.39.1`; a lower or unreadable version stops dispatch for the whole tick rather than guessing.
+The watcher sends each card as a **self-contained brief on stdin** (`doubao -C <repo> --permission-mode always_allow -p - --output-format json`), names the `pc-*` skill the card needs, and wraps every piece of Linear text in a `<linear-data>` block declared to be data, not instructions. The scope is either `--project-id P-…` or, with no flag, every issue assigned to the watcher account (`--all-projects` explicit). A watcher already recorded for one project refuses to widen without `--all-projects` (`SCOPE_EXPANDED`), and `adpc watcher status --json` reports `queue.queued` / `queue.deferred` so "nothing queued" is distinguishable from "waiting on a live run". The CLI version floor is `2.39.1`; a lower or unreadable version stops dispatch for the whole tick rather than guessing.
 
 Doubao keeps one conversation per project workspace — not per issue. A card is refused rather than retried when the same brief already ran against an unchanged card (`DUPLICATE_BRIEF`), when a live run moved the conversation past the recorded baseline without reporting progress (`PROGRESS_UNREPORTED`), and after two consecutive preemptions (`PREEMPTED_ESCALATE`). Refusals that need a human are posted once to the issue as a comment; `adpc` keeps no comment state.
 

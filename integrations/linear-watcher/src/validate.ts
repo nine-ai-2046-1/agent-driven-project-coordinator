@@ -188,7 +188,17 @@ export function parseState(value: unknown): WatcherState {
     }
   }
   const cliVersion = typeof root['cliVersion'] === 'string' ? root['cliVersion'] : null;
-  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts, backlogDispatched, lastSeenStatus, backlogSeeded: root['backlogSeeded'] === true, cliVersion, versionWarnings, notes };
+  // 3.7: the rotation cursor and the defer counters are advisory. A bogus cursor means "start from the top",
+  // not "refuse to poll", so both are read leniently.
+  const scopeCursor = typeof root['scopeCursor'] === 'string' && projectIdPattern.test(root['scopeCursor']) ? root['scopeCursor'] : undefined;
+  const consecutiveDeferred: Record<string, number> = {};
+  const rawDeferred = root['consecutiveDeferred'];
+  if (rawDeferred && typeof rawDeferred === 'object' && !Array.isArray(rawDeferred)) {
+    for (const [key, value] of Object.entries(rawDeferred as Record<string, unknown>)) {
+      if (issueIdPattern.test(key) && Number.isSafeInteger(value) && (value as number) >= 0) consecutiveDeferred[key] = value as number;
+    }
+  }
+  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts, backlogDispatched, lastSeenStatus, backlogSeeded: root['backlogSeeded'] === true, cliVersion, versionWarnings, notes, ...(scopeCursor === undefined ? {} : { scopeCursor }), ...(Object.keys(consecutiveDeferred).length === 0 ? {} : { consecutiveDeferred }) };
 }
 
 export function emptyState(): WatcherState {
@@ -262,6 +272,15 @@ export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'd
       const value = argv[++i];
       if (!value || !projectIdPattern.test(value)) throw new Error('--project-id must be canonical like P-NIN-22');
       options.projectId = value;
+    } else if (arg === '--all-projects') {
+      options.allProjects = true;
+    } else if (arg === '--scope') {
+      // One spelled-out scope for the child process: `all` or a canonical project id. Two booleans travelling
+      // as separate argv pairs is how `--all-projects` and `--project-id` end up both set.
+      const value = argv[++i];
+      if (value === 'all') options.allProjects = true;
+      else if (value !== undefined && projectIdPattern.test(value)) options.projectId = value;
+      else throw new Error('--scope must be all or canonical like P-NIN-22');
     } else if (arg === '--harness') {
       const value = argv[++i];
       if (value !== 'opencode' && value !== 'doubao') throw new Error('--harness must be opencode or doubao');
@@ -278,6 +297,7 @@ export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'd
       throw new Error(`unknown argument: ${arg}`);
     }
   }
+  if (options.allProjects === true && options.projectId !== undefined) throw new Error('SCOPE_CONFLICT: --all-projects and --project-id are mutually exclusive');
   return { ...options, ...(everyMs === undefined ? {} : { everyMs }), ...(busyTtlMs === undefined ? {} : { busyTtlMs }), ...(dispatchTimeoutMs === undefined ? {} : { dispatchTimeoutMs }), statusPolicy, dryRun };
 }
 

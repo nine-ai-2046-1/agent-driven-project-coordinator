@@ -1,8 +1,8 @@
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, commentDispatch, nextNewIssueDispatch, queueNewIssues, revisionDispatch, staleActiveAgents, type Dispatch } from './dispatch.js';
+import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, commentDispatch, nextNewIssueDispatch, nextScopedDispatch, queueNewIssues, queueScopedIssues, revisionDispatch, staleActiveAgents, type Dispatch } from './dispatch.js';
 import { dispatcherFor, type CardContext, type Harness } from './dispatcher.js';
-import { getLatestComment, getProjectIssues, validateProjectAuth } from './linear.js';
+import { getLatestComment, getScopedIssues, validateProjectAuth } from './linear.js';
 import { acquireLock, atomicWriteJson, readJsonFile, withDeadline } from './process.js';
 import { DEFAULT_STATUS_POLICY, type Options, type Registry, type WatcherState } from './types.js';
 import { loadValidatedState, parseRegistry } from './validate.js';
@@ -40,6 +40,13 @@ function removeDispatched(state: WatcherState, projectId: string, issueId: strin
  * legacy audit trail on the first tick keeps the upgrade silent; afterwards the two fields diverge on purpose
  * (the map is cleared when a card leaves the queue, the array never is).
  */
+/** How much is waiting, across whatever scope this tick read. */
+function queuedCount(state: WatcherState): number {
+  return Object.values(state.pendingNewIssues).reduce((sum, queue) => sum + queue.length, 0);
+}
+
+const DEFERRED_CAP = 3;
+
 function seedLegacyDispatched(state: WatcherState): void {
   // `backlogSeeded` is the one-shot marker, not "the map happens to be empty": the map empties again
   // whenever the last queued card leaves Backlog, and re-seeding there would resurrect the old gate.
@@ -56,7 +63,11 @@ export async function poll(options: Options): Promise<PollResult> {
   const viewer = auth.viewer;
   const registry = await loadRegistry(workspaceDir);
   const state = await loadValidatedState(options.statePath);
-  const issues = await getProjectIssues(projectDir, options.projectId);
+  // 3.1: no project id means the whole scope. The scope is resolved once, here, and everything below reads
+  // it instead of `options.projectId`, so there is exactly one place that decides what this tick looks at.
+  const scope: { kind: 'all' } | { kind: 'project'; projectId: string } = options.projectId === undefined ? { kind: 'all' } : { kind: 'project', projectId: options.projectId };
+  const scopeKey = scope.kind === 'project' ? scope.projectId : 'all assigned issues';
+  const issues = await getScopedIssues(projectDir, options.projectId);
   const policy = options.statusPolicy ?? DEFAULT_STATUS_POLICY;
   const monitor = await loadMonitorBoundary(options.monitorConfigPath);
   const monitorIds = new Set(issues.filter((issue) => monitor && (issue.projectId === monitor.projectId || issue.projectId === monitor.providerProjectId)).map((issue) => issue.identifier));
@@ -65,8 +76,10 @@ export async function poll(options: Options): Promise<PollResult> {
     for (const issueId of monitorIds) { delete state.processedComments[issueId]; delete state.lastSeenStatus[issueId]; }
   }
   const visible = filterMonitorIssues(issues, monitor);
-  if (monitor?.projectId === options.projectId) {
-    state.pendingNewIssues[options.projectId] = [];
+  // 3.9: the monitor project is excluded by the issue's own project, which covers both scopes; the old
+  // equality check only fired when the watcher happened to be watching that exact project.
+  if (scope.kind === 'project' && monitor?.projectId === scope.projectId) {
+    state.pendingNewIssues[scope.projectId] = [];
     await atomicWriteJson(options.statePath, state);
     return { dispatches: 0, queued: 0, deferred: false };
   }
@@ -75,12 +88,13 @@ export async function poll(options: Options): Promise<PollResult> {
   const busyTtlMs = options.busyTtlMs ?? DEFAULT_BUSY_TTL_MS;
   const dispatchTimeoutMs = options.dispatchTimeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS;
 
-  for (const stale of staleActiveAgents(registry, options.projectId, nowMs, busyTtlMs)) {
+  for (const stale of staleActiveAgents(registry, scope.kind === 'project' ? scope.projectId : (visible[0]?.projectId ?? scopeKey), nowMs, busyTtlMs)) {
     console.error(`linear-watcher: REGISTRY_STALE agent=${stale.sessionId} issues=${stale.issueIds.join(',')} updatedAt=${stale.updatedAt} ttlMs=${busyTtlMs} — treated as not busy so the queue keeps moving`);
   }
 
   seedLegacyDispatched(state);
-  queueNewIssues(state, options.projectId, visible, policy);
+  if (scope.kind === 'project') queueNewIssues(state, scope.projectId, visible, policy);
+  else queueScopedIssues(state, visible, policy);
 
   const harness: Harness = options.harness ?? 'opencode';
   const dispatcher = dispatcherFor(harness);
@@ -89,14 +103,15 @@ export async function poll(options: Options): Promise<PollResult> {
   const version = harness === 'doubao' ? await checkVersionOnce(state, options) : null;
   if (version?.below === true) {
     await atomicWriteJson(options.statePath, state);
-    return { dispatches: 0, queued: state.pendingNewIssues[options.projectId]?.length ?? 0, deferred: true, ...(version.version === null ? {} : { version: version.version }) };
+    return { dispatches: 0, queued: queuedCount(state), deferred: true, ...(version.version === null ? {} : { version: version.version }) };
   }
 
   const runCard = async (issue: typeof visible[number], event: Dispatch, comment?: Awaited<ReturnType<typeof getLatestComment>>): Promise<boolean> => {
     const context: CardContext = {
       workspaceDir,
       projectWorkspace: projectDir,
-      projectId: options.projectId,
+      // The card's own project, not the watcher's scope: a record is keyed by the project the issue is in.
+      projectId: issue.projectId,
       identifier: issue.identifier,
       dispatch: event,
       issue,
@@ -112,13 +127,26 @@ export async function poll(options: Options): Promise<PollResult> {
     const outcome = await dispatcher.run(context);
     switch (outcome.kind) {
       case 'dispatched':
-        if (outcome.note) console.error(`linear-watcher: ${issue.identifier} ${outcome.note}`);
+        if (outcome.note) {
+          console.error(`linear-watcher: ${issue.identifier} ${outcome.note}`);
+          // A note that names a code is a fact the card owns (e.g. the context was used by someone else); the
+          // rest are diagnostics for whoever reads the log.
+          if (harness === 'doubao') await postProgressNote(projectDir, issue.identifier, outcome.note, { dryRun: options.dryRun, memory: state });
+        }
         return true;
       case 'dry-run':
         console.log(JSON.stringify({ ok: true, dryRun: true, issue: issue.identifier, command: outcome.command, decision: outcome.decision }));
         return true;
       case 'deferred':
         console.error(`linear-watcher: deferring ${issue.identifier} — ${outcome.reason}`);
+        // 3.7: a card that defers forever is invisible without this. One note at the cap, then the counter
+        // resets, so the next three ticks are silent again instead of one comment per tick.
+        state.consecutiveDeferred = state.consecutiveDeferred ?? {};
+        state.consecutiveDeferred[issue.identifier] = (state.consecutiveDeferred[issue.identifier] ?? 0) + 1;
+        if (state.consecutiveDeferred[issue.identifier]! >= DEFERRED_CAP) {
+          state.consecutiveDeferred[issue.identifier] = 0;
+          if (harness === 'doubao') await postProgressNote(projectDir, issue.identifier, `DEFERRED_CAP: deferred ${String(DEFERRED_CAP)} ticks in a row — ${outcome.reason}`, { dryRun: options.dryRun, memory: state });
+        }
         return false;
       case 'refused':
         console.error(`linear-watcher: refusing ${issue.identifier} — ${outcome.reason}`);
@@ -151,6 +179,7 @@ export async function poll(options: Options): Promise<PollResult> {
       // leave the transition unrecorded, or the same REVISION is delivered twice.
       state.lastSeenStatus[issue.identifier] = issue.status;
       dispatches++;
+      if (state.consecutiveDeferred) delete state.consecutiveDeferred[issue.identifier];
       // Persist immediately: a later failure in this poll (comment fetch, monitor
       // reconcile) must not lose the record of a dispatch that already happened,
       // or the next tick will deliver the same issue twice.
@@ -158,12 +187,14 @@ export async function poll(options: Options): Promise<PollResult> {
     }
   }
 
-  const event = nextNewIssueDispatch(registry, state, options.projectId, nowMs, busyTtlMs);
+  const event = scope.kind === 'project'
+    ? nextNewIssueDispatch(registry, state, scope.projectId, nowMs, busyTtlMs)
+    : nextScopedDispatch(registry, state, Object.keys(state.pendingNewIssues), nowMs, busyTtlMs);
   if (event?.issueId) {
-    const issue = visible.find((candidate) => candidate.identifier === event.issueId) ?? { identifier: event.issueId, projectId: options.projectId } as typeof visible[number];
+    const issue = visible.find((candidate) => candidate.identifier === event.issueId) ?? { identifier: event.issueId, projectId: event.projectId } as typeof visible[number];
     const comment = harness === 'doubao' ? await getLatestComment(projectDir, event.issueId) : undefined;
     if (await runCard(issue, event, comment)) {
-      removeDispatched(state, options.projectId, event.issueId);
+      removeDispatched(state, event.projectId, event.issueId);
       dispatches++;
       await atomicWriteJson(options.statePath, state);
     } else {
@@ -175,9 +206,10 @@ export async function poll(options: Options): Promise<PollResult> {
   for (const issue of visible) state.lastSeenStatus[issue.identifier] = issue.status;
   for (const issueId of Object.keys(state.lastSeenStatus)) if (!visibleIds.has(issueId)) delete state.lastSeenStatus[issueId];
   await atomicWriteJson(options.statePath, state);
-  const result: PollResult = { dispatches, queued: state.pendingNewIssues[options.projectId]?.length ?? 0, deferred: (state.pendingNewIssues[options.projectId]?.length ?? 0) > 0 };
+  const queued = queuedCount(state);
+  const result: PollResult = { dispatches, queued, deferred: queued > 0 };
   if (options.everyMs) result.monitor = monitor
-    ? await reconcileMonitor(projectDir, viewer, monitor, registry, options.projectId, dispatches, options.dryRun, busyTtlMs)
+    ? await reconcileMonitor(projectDir, viewer, monitor, registry, scope.kind === 'project' ? scope.projectId : monitor.projectId, dispatches, options.dryRun, busyTtlMs)
     : { attempted: false, changed: false, issueId: null, status: null, warning: 'monitor not configured' };
   return result;
 }

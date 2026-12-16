@@ -56,6 +56,16 @@ const REGISTRY_FILE = 'agent-registry.json';
  * The window in which a `pending` marker is believed rather than resolved. Shorter than the dispatch timeout
  * by orders of magnitude: it only covers "the child has not reached its first listing yet".
  */
+/**
+ * §2.4.1: the second axis. `contextTrust` answers "was the context still ours when this run started", which is
+ * a different question from "did the run succeed" — a successful run on a conversation a human has been using
+ * is still a clean delivery, but the reader of the card deserves to know.
+ *
+ * 120 s matches the design: a listing's `updated_at` has second granularity and a run's own tail can land a
+ * little after our baseline, so a tighter window would flag our own work.
+ */
+export const CONTEXT_DRIFT_MS = 120_000;
+
 export const SETTLING_GRACE_MS = 60_000;
 
 function blankRecord(request: DoubaoRunRequest, host: string, at: string): RegistryRecordV2 {
@@ -309,6 +319,25 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     }
     const mode: 'spawn' | 'resume' = guard.mode;
     const resumeId = mode === 'resume' ? record?.sessionId ?? undefined : undefined;
+    // Before the run, not after: after it, the listing has moved because of us. Only meaningful for a resume
+    // with a recorded baseline — a spawn has no conversation to have been used by anyone else.
+    const baselineAt = record?.contextBaselineAt ?? null;
+    const drift = mode === 'resume' && resumeId !== undefined && baselineAt !== null
+      ? await (async (): Promise<string | null> => {
+        try {
+          const evidence = await listing();
+          if (!evidence.complete) return null;
+          const entry = evidence.sessions.find((candidate) => candidate.sessionId === resumeId);
+          if (!entry) return null;
+          const moved = Date.parse(entry.updatedAt ?? '');
+          // `?? ''` keeps the closure type-safe; an unparseable baseline is `NaN`, which the finite check rejects.
+          const baseline = Date.parse(baselineAt ?? '');
+          return Number.isFinite(moved) && Number.isFinite(baseline) && moved > baseline + CONTEXT_DRIFT_MS
+            ? `session ${resumeId} moved to ${entry.updatedAt} after baseline ${baselineAt}`
+            : null;
+        } catch { return null; }
+      })()
+      : null;
     const attempt = (record?.lastRun?.attempt ?? 0) + 1;
     const dispatchId = `${request.identifier}-${String(attempt)}-${String(now())}`;
     const pending: RegistryPending = {
@@ -364,6 +393,11 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     const verdict: DoubaoVerdict = outcome.verdict === 'dry-run' ? 'unverified' : outcome.verdict;
     const settledRun = runRecord(pending, outcome, finishedAt);
     const clean = verdict === 'success' || verdict === 'degraded';
+    // `suspect` is the echo check failing: we asked for one conversation and the CLI answered with another,
+    // which means the brief landed somewhere we do not have a baseline for.
+    const echoMismatch = outcome.requestedSessionId !== null && outcome.result !== null && outcome.result.sessionId !== outcome.requestedSessionId;
+    settledRun.contextTrust = drift !== null ? 'external-activity' : echoMismatch ? 'suspect' : clean ? 'clean' : 'unknown';
+    if (drift !== null) note = `CONTEXT_EXTERNAL_ACTIVITY: ${drift}; the brief was delivered, but the context is shared with someone else`;
     const settled: RegistryRecordV2 = {
       ...withIntent,
       sessionId,
