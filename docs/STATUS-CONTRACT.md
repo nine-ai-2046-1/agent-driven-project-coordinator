@@ -180,7 +180,7 @@ code does, and it only ever goes to the project's main worker session.
 | --- | --- | --- | --- |
 | `Backlog` | backlog | the assignee, **once**, when the card is new | `NEW-ISSUE`, at most once per card (marker rules in §3.2) |
 | `Todo` | unstarted | nobody | none — in no list; do not park work here |
-| `Triage` | triage | nobody yet | none |
+| `Triage` | triage | nobody — this is where a card is **born**, not where work waits for a taker | none |
 | `InProgress` | started | the worker (comments here reach it) | `FEEDBACK` on a new non-viewer comment |
 | `InReview` | started | the worker (comments here reach it) | `FEEDBACK` on a new non-viewer comment |
 | `ReviewHaveFeedback` | started | **reviewer → worker**: the reviewer wants changes | `FEEDBACK` only if you add it to `--feedback-status` (§5.4); not a default |
@@ -193,6 +193,14 @@ code does, and it only ever goes to the project's main worker session.
 | `Done` | completed | nobody | none; marker cleared |
 | `Canceled` | canceled | nobody | none; marker cleared |
 | `Duplicate` | duplicate | nobody | none; marker cleared |
+
+Two rows in that table are traps in practice, and both are about creation rather than dispatch:
+
+- A card created from the CLI or the API is born in `Triage`. It is not in `queue`, so **assigning it dispatches
+  nothing** — the assignee is never woken. Set the assignee *and* move it to `Backlog`; only the move into
+  `queue` produces `NEW-ISSUE`. `Triage` is a creation default, not a stage of your workflow.
+- `Todo` is equally silent, but with no way out: it is in no list at all. Neither status is a "hold here and
+  someone will pick it up later" status, and the watcher will never complain that a card is sitting in either.
 
 ## 7. Known gaps
 
