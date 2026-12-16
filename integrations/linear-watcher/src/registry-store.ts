@@ -94,6 +94,8 @@ export interface RegistryRecordV2 {
   lastCardStatus?: string | null;
   /** Briefs this card already delivered, oldest first. The duplicate guard reads this, not just `lastRun`. */
   recentRuns?: RegistryBriefRun[];
+  /** How many entries of a written `recentRuns` could not be read; the guard is that much blinder. */
+  recentRunsDropped?: number;
   /** Required fields this record failed to carry; a non-empty list makes the record `unverified`. */
   defects?: string[];
 }
@@ -153,27 +155,45 @@ function normaliseRecord(raw: Record<string, unknown>): RegistryRecordV2 {
     // The history is the duplicate guard's only source. A record written before the history existed seeds it
     // from `lastRun` **once** — and the key is written from then on, so an explicitly emptied history (a human
     // running `clear-duplicate --all`) is not re-seeded on the next read.
-    ...(Array.isArray(raw['recentRuns'])
-      ? { recentRuns: parseRecentRuns(raw['recentRuns']) }
-      : typeof (raw['lastRun'] as Record<string, unknown> | null)?.['briefHash'] === 'string'
-        ? {
-          recentRuns: [{
-            briefHash: String((raw['lastRun'] as Record<string, unknown>)['briefHash']),
-            verdict: typeof (raw['lastRun'] as Record<string, unknown>)['verdict'] === 'string' ? String((raw['lastRun'] as Record<string, unknown>)['verdict']) : 'unknown',
-            at: typeof (raw['lastRun'] as Record<string, unknown>)['endedAt'] === 'string' ? String((raw['lastRun'] as Record<string, unknown>)['endedAt']) : '',
-            cardStatus: typeof raw['lastCardStatus'] === 'string' ? raw['lastCardStatus'] : null
-          }]
-        }
-        : {})
+    ...recentRunsFrom(raw),
   };
 }
 
+/**
+ * The history half of a record, including how much of it was unreadable.
+ *
+ * Dropping a junk entry silently was the one gap left in the duplicate guard: a registry someone had edited by
+ * hand lost briefs from the history and the only symptom was "the same brief was dispatched again". The count
+ * is carried on the record (`recentRunsDropped`) so a reader can say it out loud; it is deliberately **not** a
+ * `defect`, because a damaged history must not turn a healthy session into `unverified` — the guard loses a
+ * proof, the card does not lose its conversation.
+ */
+function recentRunsFrom(raw: Record<string, unknown>): { recentRuns?: RegistryBriefRun[]; recentRunsDropped?: number } {
+  if (Array.isArray(raw['recentRuns'])) {
+    const parsed = parseRecentRuns(raw['recentRuns']);
+    return { recentRuns: parsed.runs, ...(parsed.dropped > 0 ? { recentRunsDropped: parsed.dropped } : {}) };
+  }
+  const lastRun = raw['lastRun'] as Record<string, unknown> | null;
+  if (typeof lastRun?.['briefHash'] === 'string') {
+    return {
+      recentRuns: [{
+        briefHash: String(lastRun['briefHash']),
+        verdict: typeof lastRun['verdict'] === 'string' ? String(lastRun['verdict']) : 'unknown',
+        at: typeof lastRun['endedAt'] === 'string' ? String(lastRun['endedAt']) : '',
+        cardStatus: typeof raw['lastCardStatus'] === 'string' ? raw['lastCardStatus'] : null
+      }]
+    };
+  }
+  return {};
+}
+
 /** Lenient on read: a malformed entry is dropped, not turned into a defective record — history is not identity. */
-function parseRecentRuns(value: unknown[]): RegistryBriefRun[] {
+function parseRecentRuns(value: unknown[]): { runs: RegistryBriefRun[]; dropped: number } {
   const out: RegistryBriefRun[] = [];
+  let dropped = 0;
   for (const entry of value) {
-    if (!isRecord(entry)) continue;
-    if (typeof entry['briefHash'] !== 'string' || entry['briefHash'] === '') continue;
+    if (!isRecord(entry)) { dropped++; continue; }
+    if (typeof entry['briefHash'] !== 'string' || entry['briefHash'] === '') { dropped++; continue; }
     out.push({
       briefHash: entry['briefHash'],
       verdict: typeof entry['verdict'] === 'string' ? entry['verdict'] : 'unknown',
@@ -181,7 +201,7 @@ function parseRecentRuns(value: unknown[]): RegistryBriefRun[] {
       cardStatus: typeof entry['cardStatus'] === 'string' ? entry['cardStatus'] : null
     });
   }
-  return out.slice(-MAX_RECENT_RUNS);
+  return { runs: out.slice(-MAX_RECENT_RUNS), dropped };
 }
 
 /**
@@ -273,14 +293,22 @@ export function clearPending(record: RegistryRecordV2, updatedAt: string): Regis
  *
  * A `startedAt` in the future is not "a run that just began": the clock moved, the record was written by
  * another machine, or someone edited it. Reading the negative age literally made a card defer forever, because
- * every tick saw a run younger than the 60 s grace. Unknown age resolves to the conservative end — treat it as
- * old, so the card goes through the overdue/unverified exits instead of wedging.
+ * every tick saw a run younger than the 60 s grace.
+ *
+ * But answering `Infinity` for *any* future stamp was too blunt the other way: two hosts with a few seconds of
+ * skew turned every fresh run into "overdue", so a card was refused as a crash window the moment it started.
+ * Inside `PENDING_CLOCK_SKEW_TOLERANCE_MS` the skew is treated as "just started" (age 0); beyond it the age is
+ * unknown, and unknown resolves to the conservative end — old — so the card goes through the overdue/unverified
+ * exits instead of wedging.
  */
+export const PENDING_CLOCK_SKEW_TOLERANCE_MS = 5 * 60_000;
+
 export function pendingAgeMs(pending: RegistryPending, nowMs: number): number {
   const started = Date.parse(pending.startedAt);
   if (Number.isNaN(started)) return Number.POSITIVE_INFINITY;
   const age = nowMs - started;
-  return age < 0 ? Number.POSITIVE_INFINITY : age;
+  if (age < 0) return -age <= PENDING_CLOCK_SKEW_TOLERANCE_MS ? 0 : Number.POSITIVE_INFINITY;
+  return age;
 }
 
 export function pendingOverdue(record: RegistryRecordV2, nowMs: number, dispatchTimeoutMs: number): boolean {

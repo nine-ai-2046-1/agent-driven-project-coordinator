@@ -554,3 +554,21 @@ test('a pending whose startedAt is in the future is not treated as "just started
     assert.match(outcome.outcome === 'refused' ? outcome.reason : '', /PENDING_OVERDUE/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('clear-duplicate --hash matches the whole hash, never a prefix or a bare scheme (Muse round 2)', async () => {
+  const dir = await workspace();
+  try {
+    const run = async (): Promise<DoubaoDispatchOutcome> => ok('38459709161696514');
+    await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Backlog', run }));
+    // `startsWith` made this destructive: `sha256:` matched every entry, so a truncated value silently cleared
+    // the entire history — an `--all` nobody asked for, on the command that is meant to be the narrow exit.
+    for (const prefix of ['sha256:', 'sha256:0', '']) {
+      const attempt = await clearDuplicateBrief(dir, 'NIN-123', { host, hash: prefix });
+      assert.equal(attempt.changed, false, `${JSON.stringify(prefix)} must not match`);
+      assert.match(attempt.reason, /NOT_FOUND/);
+    }
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.ok(read.ok);
+    assert.equal(read.registry.agents[0]?.recentRuns?.length, 1, 'nothing was cleared by a near-miss');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

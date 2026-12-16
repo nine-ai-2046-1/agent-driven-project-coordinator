@@ -37,17 +37,38 @@ function clamp(value: number, source: string): { ms: number } | { ignored: strin
   return { ms: value };
 }
 
-/** Read `timeout:<duration>` from the card's labels. The first match wins; a malformed one is reported. */
-export function timeoutFromLabels(labels: readonly string[] | undefined): { ms: number } | { ignored: string } | null {
+/**
+ * Read `timeout:<duration>` from the card's labels.
+ *
+ * Every `timeout:` label is looked at, not just the first one. First-match-wins was wrong twice over: a
+ * broken label (`timeout:90 minutes`, `timeout:` with the value in the description) silently shadowed a
+ * perfectly good one behind it, and two labels on the same card made the budget depend on label order.
+ *
+ * So: parse them all, drop the ones that do not parse (each one is reported in `ignored`), and when more than
+ * one survives take the **largest**. A card that says two different things is ambiguous, and the safe
+ * direction for an ambiguity about "how long may this run" is the one that does not kill a legitimate long
+ * run halfway — the lower bound (`MIN_DISPATCH_TIMEOUT_MS`) already stops a typo from making a dispatch
+ * instant.
+ */
+export function timeoutFromLabels(labels: readonly string[] | undefined): { ms: number; ignored?: string } | { ignored: string } | null {
+  const candidates: { ms: number; label: string }[] = [];
+  const problems: string[] = [];
   for (const label of labels ?? []) {
     const match = CARD_TIMEOUT_LABEL.exec(label.trim());
     if (!match) continue;
     const raw = (match[1] ?? '').trim();
     let parsed: number;
-    try { parsed = parseDuration(raw); } catch (error) { return { ignored: `label "${label}" — ${(error as Error).message}` }; }
-    return clamp(parsed, `label "${label}"`);
+    try { parsed = parseDuration(raw); } catch (error) { problems.push(`label "${label}" — ${(error as Error).message}`); continue; }
+    const bounded = clamp(parsed, `label "${label}"`);
+    if ('ignored' in bounded) { problems.push(bounded.ignored); continue; }
+    candidates.push({ ms: bounded.ms, label });
   }
-  return null;
+  if (candidates.length === 0) return problems.length > 0 ? { ignored: problems.join('; ') } : null;
+  const chosen = candidates.reduce((best, candidate) => (candidate.ms > best.ms ? candidate : best));
+  if (candidates.length > 1) {
+    problems.push(`conflicting timeout labels (${candidates.map((candidate) => candidate.label).join(', ')}); using ${chosen.label}, the largest budget, so a stray shorter label cannot cut a long run short`);
+  }
+  return { ms: chosen.ms, ...(problems.length > 0 ? { ignored: problems.join('; ') } : {}) };
 }
 
 export const RUNTIME_FILE = 'watcher-runtime.json';
@@ -105,7 +126,10 @@ export function resolveDispatchTimeoutMs(inputs: TimeoutInputs): TimeoutResoluti
   if (inputs.runtime?.problem) problems.push(inputs.runtime.problem);
   const fromLabel = timeoutFromLabels(inputs.labels);
   if (fromLabel !== null) {
-    if ('ms' in fromLabel) return { ms: fromLabel.ms, source: 'label', ...(problems.length > 0 ? { ignored: problems.join('; ') } : {}) };
+    if ('ms' in fromLabel) {
+      const conflicts = fromLabel.ignored === undefined ? problems : [...problems, fromLabel.ignored];
+      return { ms: fromLabel.ms, source: 'label', ...(conflicts.length > 0 ? { ignored: conflicts.join('; ') } : {}) };
+    }
     problems.push(fromLabel.ignored);
   }
   if (inputs.runtime?.dispatchTimeoutMs !== undefined) {

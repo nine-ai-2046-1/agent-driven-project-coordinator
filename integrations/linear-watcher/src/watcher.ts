@@ -123,7 +123,18 @@ export async function poll(options: Options): Promise<PollResult> {
     if (timeout.source === 'label' || timeout.source === 'runtime') {
       console.error(`linear-watcher: dispatch timeout ${String(timeout.ms)}ms for ${issue.identifier} (${timeout.source})`);
     }
-    if (timeout.ignored) console.error(`linear-watcher: TIMEOUT_CONFIG_IGNORED ${issue.identifier} — ${timeout.ignored}`);
+    // Logged once per change, not once per tick: a card that keeps a bad label must not write a line every
+    // poll (the same rule the CLI-version notice follows). The text of the complaint is the key, so a fixed
+    // label is announced again only if it breaks again in a different way.
+    if (timeout.ignored) {
+      state.timeoutConfigIgnored = state.timeoutConfigIgnored ?? {};
+      if (state.timeoutConfigIgnored[issue.identifier] !== timeout.ignored) {
+        console.error(`linear-watcher: TIMEOUT_CONFIG_IGNORED ${issue.identifier} — ${timeout.ignored}`);
+        state.timeoutConfigIgnored[issue.identifier] = timeout.ignored;
+      }
+    } else if (state.timeoutConfigIgnored?.[issue.identifier] !== undefined) {
+      delete state.timeoutConfigIgnored[issue.identifier];
+    }
     const context: CardContext = {
       workspaceDir,
       projectWorkspace: projectDir,

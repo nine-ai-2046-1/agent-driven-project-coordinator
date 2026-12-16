@@ -65,9 +65,9 @@ To exit an escalation after you have looked at the card:
 node <payload>/integrations/linear-watcher/dist/cli.js clear-streak NIN-123
 ```
 
-A `DUPLICATE_BRIEF` refusal has its own exit — `clear-duplicate <ISSUE> --hash <sha256:…>` forgets **that** brief, `--all` forgets the whole history, and with neither the last entry is dropped. Use the hash the refusal prints: on A → B → A the newest entry is B, so "drop the last one" would release B and leave A refused. The command touches nothing else — the session, the state and the attempt trail stay.
+A `DUPLICATE_BRIEF` refusal has its own exit — `clear-duplicate <ISSUE> --hash <sha256:…>` forgets **that** brief, `--all` forgets the whole history, and with neither the last entry is dropped. The hash is matched **exactly** (copy it whole from the refusal; a prefix is not accepted, and `--hash` with no value is an error rather than a silent "drop the last one"). Use the hash the refusal prints: on A → B → A the newest entry is B, so "drop the last one" would release B and leave A refused. The command touches nothing else — the session, the state and the attempt trail stay.
 
-The history is bounded at 12 delivered briefs, so it is a duplicate guard, not a permanent ledger: after a dozen further attempts on the same card, the oldest brief can be dispatched again.
+The history is bounded at 12 **settled attempts** (an attempt is recorded when it settles, not when it is sent), so it is a duplicate guard, not a permanent ledger: after a dozen further attempts on the same card, the oldest brief can be dispatched again.
 
 ### Dispatch timeout
 

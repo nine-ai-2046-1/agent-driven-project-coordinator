@@ -2,6 +2,7 @@ import { link, open, readFile, rename, stat, unlink, utimes } from 'node:fs/prom
 import { spawnSync } from 'node:child_process';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { MAX_DISPATCH_TIMEOUT_MS } from './timeout-policy.js';
 
 /**
  * The two lock files (design §4.1): `locks/workspace.lock`, then `locks/<issueId>.lock` in sorted order.
@@ -74,13 +75,25 @@ export function timingsForDispatch(dispatchTimeoutMs: number, base: LockTimings 
  * stale short policy would keep a lock for an hour it has already abandoned. Taking the maximum means a
  * reclaim can never happen earlier than either side's policy allows, which is the only safe direction for a
  * liveness check whose failure mode is two writers.
+ *
+ * The recorded half is **clamped**, because taking the maximum turns a hand-written token into a hostage
+ * note: `dispatchTimeoutMs: 1e12` on a lock file (operator-writable by design, and writable by any process
+ * running as the same user) would make the `2 x` backstop unreachable and wedge the workspace forever. A
+ * recorded budget may not exceed the range the CLI itself accepts, and a recorded heartbeat may not exceed a
+ * third of the budget it is judged under — the same invariant `assertTimings` enforces on configured value.
  */
 function judgedTimings(token: LockToken, timings: LockTimings): LockTimings {
-  const recordedDispatch = typeof token.dispatchTimeoutMs === 'number' && Number.isFinite(token.dispatchTimeoutMs) && token.dispatchTimeoutMs > 0 ? token.dispatchTimeoutMs : 0;
-  const recordedHeartbeat = typeof token.heartbeatIntervalMs === 'number' && Number.isFinite(token.heartbeatIntervalMs) && token.heartbeatIntervalMs > 0 ? token.heartbeatIntervalMs : 0;
+  const recordedDispatch = typeof token.dispatchTimeoutMs === 'number' && Number.isFinite(token.dispatchTimeoutMs) && token.dispatchTimeoutMs > 0
+    ? Math.min(token.dispatchTimeoutMs, MAX_DISPATCH_TIMEOUT_MS)
+    : 0;
+  const recordedHeartbeat = typeof token.heartbeatIntervalMs === 'number' && Number.isFinite(token.heartbeatIntervalMs) && token.heartbeatIntervalMs > 0
+    ? token.heartbeatIntervalMs
+    : 0;
+  const dispatchTimeoutMs = Math.max(recordedDispatch, timings.dispatchTimeoutMs);
   return {
-    dispatchTimeoutMs: Math.max(recordedDispatch, timings.dispatchTimeoutMs),
-    heartbeatIntervalMs: Math.max(recordedHeartbeat, timings.heartbeatIntervalMs)
+    dispatchTimeoutMs,
+    // Never above a third: a beat longer than that makes a live owner look silent before its budget ends.
+    heartbeatIntervalMs: Math.min(Math.max(recordedHeartbeat, timings.heartbeatIntervalMs), Math.floor(dispatchTimeoutMs / 3))
   };
 }
 
@@ -323,16 +336,23 @@ async function withReclaimMutex(
       // The beat re-reads the id before it touches the file. Beating a mutex that already belongs to a
       // successor would keep *their* mutex alive on our behalf and hide the fact that we lost it; stopping
       // instead lets `assertMutexHeld` refuse the rename, which is the whole point of having the check.
+      const beatOnce = async (): Promise<void> => {
+        const live = await readMutexOrNull(mutex);
+        if (live === null || live.lockId !== mutexId) {
+          clearInterval(beat);
+          console.error(`linear-watcher: LOCK_MUTEX_LOST ${mutex} — another reclaimer owns it now; this reclaimer will refuse the rename`);
+          return;
+        }
+        await utimes(mutex, new Date(), new Date()).catch(() => undefined);
+      };
+      // The rejection is caught **here**, not left to the interval callback: a failed `readMutexOrNull`
+      // (EACCES, EIO) inside `setInterval(() => { void … })` used to become an unhandled rejection, and Node
+      // terminates the process on those — a reclaim racing an IO error was a crash loop, not an error message.
+      // Losing one beat is recoverable (the beat is only liveness); `assertMutexHeld` still decides the rename.
       const beat = setInterval(() => {
-        void (async () => {
-          const live = await readMutexOrNull(mutex);
-          if (live === null || live.lockId !== mutexId) {
-            clearInterval(beat);
-            console.error(`linear-watcher: LOCK_MUTEX_LOST ${mutex} — another reclaimer owns it now; this reclaimer will refuse the rename`);
-            return;
-          }
-          await utimes(mutex, new Date(), new Date()).catch(() => undefined);
-        })();
+        void beatOnce().catch((error: unknown) => {
+          console.error(`linear-watcher: LOCK_MUTEX_BEAT_FAILED ${mutex} — ${(error as Error).message}; this beat is skipped`);
+        });
       }, context.timings.heartbeatIntervalMs);
       beat.unref();
       try { await body(); } finally {
@@ -359,13 +379,18 @@ async function withReclaimMutex(
       // The mtime is re-checked after the rename, not trusted from before it: the file we judged old could have
       // been replaced by a fresh publish in the window between `stat` and `rename`, and breaking *that* one
       // would take a mutex out from under a live reclaimer. Judged-then-moved is only the same file if it was
-      // never touched.
+      // never touched — checked on **inode as well as mtime**, because a replacement republished within the
+      // same filesystem timestamp tick carries an identical mtime and would otherwise pass as "unchanged".
       const judgedMtime = info === null ? null : info.mtimeMs;
+      const judgedInode = info === null ? null : info.ino;
       const scratch = `${mutex}.broken.${cryptoRandom()}`;
       try { await rename(mutex, scratch); } catch { continue; }
       const movedInfo = await stat(scratch).catch(() => null);
       const moved = await readMutexOrNull(scratch);
-      const replaced = moved !== null || movedInfo === null || (judgedMtime !== null && movedInfo.mtimeMs !== judgedMtime);
+      const replaced = moved !== null
+        || movedInfo === null
+        || (judgedMtime !== null && movedInfo.mtimeMs !== judgedMtime)
+        || (judgedInode !== null && movedInfo.ino !== judgedInode);
       if (replaced) {
         await restoreNoClobber(scratch, mutex);
         throw new LockBusy(file, null, 'another reclaimer is active');
@@ -379,9 +404,25 @@ async function withReclaimMutex(
   throw new LockBusy(file, null, 'another reclaimer is active');
 }
 
-/** `LockLost` unless the mutex at `path` still carries *our* id. */
+/**
+ * `LockLost` unless the mutex at `path` still carries *our* id.
+ *
+ * An unreadable mutex is **not** proof of loss, and it is not proof of ownership either. It is answered with
+ * `LockBusy` — "somebody else is active, come back next tick" — because that is the only classification that
+ * cannot move a file: `LockLost` would tell the caller "you were displaced", and the `LockIoError` itself would
+ * escape as an exception type the acquire path does not classify. The errno is kept in the message, so an
+ * operator still sees "fix permissions" instead of a silent retry loop.
+ */
 async function assertMutexHeld(path: string, ownerLockId: string): Promise<void> {
-  const held = await readMutexOrNull(path);
+  let held: { lockId: string } | null;
+  try {
+    held = await readMutexOrNull(path);
+  } catch (error) {
+    if (error instanceof LockIoError) {
+      throw new LockBusy(path, null, `the reclaim mutex cannot be read (${error.code}); refusing the rename rather than assuming ownership`);
+    }
+    throw error;
+  }
   if (held === null || held.lockId !== `${ownerLockId}:mutex`) {
     throw new LockLost(path);
   }
@@ -433,7 +474,14 @@ function handleFor(file: string, token: LockToken, timings: LockTimings): LockHa
     const now = new Date();
     await utimes(file, now, now).catch(() => undefined);
   };
-  timer = setInterval(() => { void beat(); }, timings.heartbeatIntervalMs);
+  // Same rule as the reclaim-mutex beat: an interval callback that returns a rejected promise is an unhandled
+  // rejection, and Node exits on those. The beat already swallows its own read failures, so this catch is the
+  // backstop for anything that slips past it rather than a second policy.
+  timer = setInterval(() => {
+    void beat().catch((error: unknown) => {
+      console.error(`linear-watcher: LOCK_BEAT_FAILED ${file} — ${(error as Error).message}; this beat is skipped`);
+    });
+  }, timings.heartbeatIntervalMs);
   timer.unref();
   return {
     file,

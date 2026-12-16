@@ -6,11 +6,14 @@ import test from 'node:test';
 import {
   REGISTRY_SCHEMA_VERSION,
   clearPending,
+  PENDING_CLOCK_SKEW_TOLERANCE_MS,
+  pendingAgeMs,
   pendingOverdue,
   readRegistry,
   recordForIdentifier,
   withPending,
   writeRegistry,
+  type RegistryBriefRun,
   type RegistryRecordV2,
   type RegistryV2
 } from './registry-store.js';
@@ -150,4 +153,45 @@ test('lookup prefers an exact identifier and falls back to the same project', ()
   assert.equal(recordForIdentifier(only, 'P-NIN-22', 'NIN-123')?.sessionId, mine.sessionId);
   assert.equal(recordForIdentifier(only, 'P-NIN-22', 'NIN-555')?.sessionId, other.sessionId, 'project fallback appends the identifier');
   assert.equal(recordForIdentifier(only, 'P-NIN-99', 'NIN-555'), null);
+});
+
+test('a future startedAt inside the clock-skew tolerance counts as just started, not as overdue (Muse round 2)', () => {
+  const now = Date.parse('2026-12-16T02:00:00.000Z');
+  const pending = (startedAt: string) => ({ phase: 'spawned' as const, kind: 'spawn' as const, dispatchId: 'd-1', attempt: 1, briefHash: 'sha256:' + 'a'.repeat(64), startedAt, host: 'h', pid: null, sessionId: null });
+  // A few seconds ahead is a clock, not a crash: answering Infinity refused a run the moment it began.
+  assert.equal(pendingAgeMs(pending(new Date(now + 30_000).toISOString()), now), 0);
+  assert.equal(pendingAgeMs(pending(new Date(now + PENDING_CLOCK_SKEW_TOLERANCE_MS).toISOString()), now), 0);
+  // Beyond that the age really is unknown, and unknown resolves to "old" so the card moves through the exits.
+  assert.equal(pendingAgeMs(pending(new Date(now + PENDING_CLOCK_SKEW_TOLERANCE_MS + 1).toISOString()), now), Number.POSITIVE_INFINITY);
+  assert.equal(pendingAgeMs(pending('not-a-date'), now), Number.POSITIVE_INFINITY);
+});
+
+test('junk history entries are counted instead of vanishing without a trace', async () => {
+  const dir = await workspace();
+  try {
+    const base = (): RegistryRecordV2 => ({
+      projectId: 'P-NIN-22', projectRef: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: null, previousSessionId: null,
+      title: 'card', state: 'active', status: 'active', harness: 'doubao', cliVersion: '2.39.1', host: 'h', workspace: dir,
+      createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z',
+      lastRun: { dispatchId: 'd-1', attempt: 1, briefHash: 'sha256:' + 'a'.repeat(64), startedAt: '2026-12-16T00:00:00Z', endedAt: null, exitCode: null, isError: null, subtype: null, denials: 0, verdict: 'success', contextTrust: 'clean', errorCode: null },
+      contextBaselineAt: null, pending: null
+    });
+    await writeRegistry(join(dir, 'agent-registry.json'), { version: 1, schemaVersion: REGISTRY_SCHEMA_VERSION, workspace: dir, agents: [base()] });
+    // Hand-damage the history: one good entry, two that cannot be read.
+    const raw = JSON.parse(await readFile(join(dir, 'agent-registry.json'), 'utf8')) as RegistryV2;
+    raw.agents[0]!.recentRuns = [
+      { briefHash: 'sha256:' + 'b'.repeat(64), verdict: 'success', at: '2026-12-16T00:00:00Z', cardStatus: 'Backlog' },
+      { briefHash: '', verdict: 'success', at: '', cardStatus: null },
+      'not-an-object'
+    ] as unknown as RegistryBriefRun[];
+    await writeFile(join(dir, 'agent-registry.json'), JSON.stringify(raw), 'utf8');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.ok(read.ok);
+    const record = read.registry.agents[0]!;
+    assert.equal(record.recentRuns?.length, 1, 'the readable entry survives');
+    assert.equal(record.recentRunsDropped, 2, 'the loss is countable, not silent');
+    // A damaged history is a weaker guard, not a defective session: the card must still be resumable.
+    assert.equal(record.state, 'active');
+    assert.equal(record.defects, undefined);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
