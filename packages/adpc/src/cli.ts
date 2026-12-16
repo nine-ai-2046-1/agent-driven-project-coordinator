@@ -76,7 +76,9 @@ async function main(): Promise<void> {
       break;
     }
     case 'watcher-dry-run': {
-      // Foreground rehearsal: one engine tick with --dry-run, nothing written, nothing dispatched.
+      // Foreground rehearsal: one engine tick with --dry-run. It creates the .project-coordinator directory if
+      // this project has never run, and a monitor-project refusal still lands in the log — everything that
+      // decides a dispatch (poll lock, state, manifest, registry, comment) is skipped.
       const code = await dryRunWatcher({ paths, ...(options.projectId === undefined ? {} : { projectId: options.projectId }), ...(options.allProjects ? { allProjects: true } : {}), ...(options.projectDir ? { cwd: options.projectDir } : {}), ...(dispatcherHarness(options.harness)) });
       if (code !== 0) process.exitCode = code;
       break;

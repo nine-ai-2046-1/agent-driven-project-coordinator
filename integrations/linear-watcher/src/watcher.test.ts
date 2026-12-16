@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { dispatchCandidates, poll } from './watcher.js';
+import { dispatchCandidates, poll, pollWithLock } from './watcher.js';
 import { emptyState } from './validate.js';
 
 /** Live `active` records must be fresh or the TTL liveness policy treats them as stale. */
@@ -445,5 +445,21 @@ test('a dry-run tick decides but never writes the state it read', async () => {
     assert.equal(saved.backlogSeeded, false, 'dry run must not consume the seeding marker');
     assert.deepEqual(saved.lastSeenStatus, {}, 'dry run must not re-baseline status transitions');
     assert.equal(saved.cliVersion, null, 'dry run must not consume the once-per-version notice');
+  } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('a dry-run tick takes no poll lock and writes no state', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${f.bin}:${oldPath}`;
+  try {
+    await writeFile(f.state, JSON.stringify({ ...emptyState(), backlogSeeded: false }));
+    const before = await stat(f.state);
+    await pollWithLock({ projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: true });
+    // 1) no lock file, so a rehearsal is safe next to a live watcher; 2) the state it read is byte-identical.
+    assert.equal(await stat(f.lock).then(() => 'exists', () => 'missing'), 'missing');
+    const after = await stat(f.state);
+    assert.equal(after.mtimeMs, before.mtimeMs);
+    assert.equal((JSON.parse(await readFile(f.state, 'utf8')) as { backlogSeeded: boolean }).backlogSeeded, false);
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });

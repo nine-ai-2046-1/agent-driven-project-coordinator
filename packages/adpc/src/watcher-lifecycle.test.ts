@@ -266,3 +266,39 @@ test('watcher dry-run runs one engine tick with --dry-run and writes no manifest
     assert.equal((await watcherStatus(f.paths, project) as { status: string }).status, 'missing');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('start --dry-run refuses before touching a running watcher', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-dryrun-live-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('p');
+    const running = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.3.4' });
+    try {
+      // The guard is the first statement in startWatcher, so this must not stop, restart or rewrite anything.
+      await assert.rejects(
+        startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.3.4', dryRun: true }),
+        /use `adpc watcher dry-run`/,
+      );
+      const after = await watcherStatus(f.paths, project) as { status: string; pid: number };
+      assert.equal(after.status, 'running');
+      assert.equal(after.pid, running.manifest.pid);
+    } finally { await stopWatcher({ paths: f.paths, cwd: project, force: true }); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('restart --dry-run refuses before stopping anything', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-dryrun-restart-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('p');
+    const running = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.3.4' });
+    try {
+      await assert.rejects(
+        restartWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.3.4', dryRun: true }),
+        /nothing is stopped/,
+      );
+      // Still the same live process: a refused rehearsal must not leave the project with nothing running.
+      const after = await watcherStatus(f.paths, project) as { status: string; pid: number };
+      assert.equal(after.status, 'running');
+      assert.equal(after.pid, running.manifest.pid);
+    } finally { await stopWatcher({ paths: f.paths, cwd: project, force: true }); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

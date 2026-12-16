@@ -29,3 +29,20 @@ test('watcher scope flags belong to the watcher commands that use them', () => {
   assert.throws(() => parseArgs(['doctor', '--project-dir', '/tmp/p']), /--project-dir is supported by watcher/);
   assert.throws(() => parseArgs(['watcher', 'stop', '--project-dir']), /--project-dir requires a directory/);
 });
+
+test('--dry-run is only honoured where it is implemented', () => {
+  // The bug being fixed: a flag that is accepted and then ignored. Anything not rehearsable must say so.
+  for (const argv of [['watcher', 'stop'], ['uninstall'], ['pc-start-coordinator', 'doubao'], ['setup']]) {
+    assert.throws(() => parseArgs([...argv, '--dry-run']), /--dry-run is not supported/, argv.join(' '));
+  }
+  assert.equal(parseArgs(['progress', '--issue', 'NIN-1', '--dry-run']).dryRun, true);
+  assert.equal(parseArgs(['watcher', 'start', '--dry-run']).dryRun, true);
+});
+
+test('watcher dry-run rejects options it would otherwise ignore', () => {
+  assert.throws(() => parseArgs(['watcher', 'dry-run', '--every', '5m']), /--every is not supported by watcher dry-run/);
+  assert.throws(() => parseArgs(['watcher', 'dry-run', '--grace', '5000']), /--grace is not supported by watcher dry-run/);
+  assert.throws(() => parseArgs(['watcher', 'dry-run', '--timezone', 'UTC']), /--timezone is not supported by watcher dry-run/);
+  assert.throws(() => parseArgs(['watcher', 'dry-run', '--dry-run']), /already a dry run/);
+  assert.equal(parseArgs(['watcher', 'dry-run', '--project-id', 'P-NIN-22']).command, 'watcher-dry-run');
+});

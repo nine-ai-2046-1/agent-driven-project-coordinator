@@ -261,6 +261,10 @@ export async function poll(options: Options): Promise<PollResult> {
 export { dispatchCandidates } from './dispatcher.js';
 
 export async function pollWithLock(options: Options): Promise<PollResult> {
+  // A dry run must not take the poll lock: taking it would fail against a live watcher (so a rehearsal could
+  // not even run) and would create-then-delete a lock file when nothing was running. Reading and deciding
+  // without the lock is the weaker but honest promise — it is exactly why the state write is skipped too.
+  if (options.dryRun) return await poll(options);
   const release = await acquireLock(options.lockPath);
   try { return await poll(options); }
   finally { await release(); }
