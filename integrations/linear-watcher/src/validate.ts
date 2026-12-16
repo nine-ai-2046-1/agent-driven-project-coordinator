@@ -105,7 +105,11 @@ export function parseRegistry(value: unknown): Registry {
   const agents = array(root['agents'], 'registry.agents').map((entry, index) => {
     const item = record(entry, `registry.agents[${index}]`);
     const projectId = text(item['projectId'], `registry.agents[${index}].projectId`);
-    if (!projectIdPattern.test(projectId)) throw new Error(`registry.agents[${index}].projectId is invalid`);
+    // Same duality as the queue keys: a card scoped by `--project-id P-NIN-22` yields the canonical key, but the
+    // default `--all-projects` path only ever sees the provider UUID. The registry is written by the dispatcher
+    // from that value, so a P-key-only validator made the *first real dispatch* poison the file:
+    // "registry.agents[0].projectId is invalid" on every tick afterwards, with the watcher alive but idle.
+    if (!stateKeyPattern.test(projectId)) throw new Error(`registry.agents[${index}].projectId is invalid`);
     const sessionId = text(item['sessionId'], `registry.agents[${index}].sessionId`);
     if (!sessionIdPattern.test(sessionId)) throw new Error(`registry.agents[${index}].sessionId is invalid`);
     const status = text(item['status'], `registry.agents[${index}].status`);
@@ -217,7 +221,7 @@ export function parseState(value: unknown): WatcherState {
   }
   // 3.7: the rotation cursor and the defer counters are advisory. A bogus cursor means "start from the top",
   // not "refuse to poll", so both are read leniently.
-  const scopeCursor = typeof root['scopeCursor'] === 'string' && projectIdPattern.test(root['scopeCursor']) ? root['scopeCursor'] : undefined;
+  const scopeCursor = typeof root['scopeCursor'] === 'string' && stateKeyPattern.test(root['scopeCursor']) ? root['scopeCursor'] : undefined;
   const consecutiveDeferred: Record<string, number> = {};
   const rawDeferred = root['consecutiveDeferred'];
   if (rawDeferred && typeof rawDeferred === 'object' && !Array.isArray(rawDeferred)) {
