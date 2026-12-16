@@ -66,7 +66,9 @@ test('a missing runtime file is not a problem; a broken one is reported but neve
     assert.match(broken.problem ?? '', /unreadable/);
     const resolved = resolveDispatchTimeoutMs({ runtime: broken, defaultMs: DEFAULT_DISPATCH_TIMEOUT_MS });
     assert.equal(resolved.source, 'default', 'a broken file must not change the effective timeout by accident');
-    assert.match(resolved.ignored ?? '', /unreadable/);
+    // The broken file is *not* re-reported per card: `runtime.problem` is one global fact and the poll announces
+    // it once per change. Folding it in here logged it once per dispatched card instead (PR #36 should-fix 2).
+    assert.equal(resolved.ignored, undefined);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

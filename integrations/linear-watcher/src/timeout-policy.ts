@@ -122,8 +122,11 @@ export interface TimeoutInputs {
 }
 
 export function resolveDispatchTimeoutMs(inputs: TimeoutInputs): TimeoutResolution {
+  // `inputs.runtime.problem` is deliberately *not* folded in here. A broken runtime file is one global fact, and
+  // the poll already announces it once per change (`state.runtimeConfigProblem`); copying it into every card's
+  // `ignored` list turned one broken file into one log line per dispatched card, per tick — the same flood the
+  // once-per-change rule exists to stop (PR #36 review, should-fix 2).
   const problems: string[] = [];
-  if (inputs.runtime?.problem) problems.push(inputs.runtime.problem);
   const fromLabel = timeoutFromLabels(inputs.labels);
   if (fromLabel !== null) {
     if ('ms' in fromLabel) {

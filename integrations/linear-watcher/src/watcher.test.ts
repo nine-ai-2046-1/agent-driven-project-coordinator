@@ -404,3 +404,27 @@ setTimeout(()=>process.exit(0), 5000);
     assert.equal(runs, 2, 'the second tick must not dispatch either issue again');
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
 });
+
+test('a broken runtime file is announced once across ticks, and announced again if it breaks differently (PR #36 review)', async () => {
+  const f = await fixture(false);
+  const oldPath = process.env.PATH; process.env.PATH = `${f.bin}:${oldPath}`;
+  const original = console.error; const errors: string[] = [];
+  console.error = (...args: unknown[]) => { errors.push(args.map((value) => String(value)).join(' ')); };
+  const hits = (): string[] => errors.filter((line) => line.includes('TIMEOUT_CONFIG_IGNORED'));
+  try {
+    const options = { projectDir: f.project, workspaceDir: f.root, statePath: f.state, lockPath: f.lock, monitorConfigPath: join(f.root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false };
+    const runtime = join(f.root, '.project-coordinator');
+    await mkdir(runtime, { recursive: true });
+    await writeFile(join(runtime, 'watcher-runtime.json'), JSON.stringify({ dispatchTimeoutMs: 'banana' }));
+    await poll(options); await poll(options);
+    // The dedupe key lives in the state file, so the second poll has to read it back — a `parseState` that drops
+    // the field makes this a per-process notice and the second poll logs again.
+    assert.equal(hits().length, 1);
+    await writeFile(join(runtime, 'watcher-runtime.json'), JSON.stringify({ dispatchTimeoutMs: 90 * 60_000 }));
+    await poll(options);
+    assert.equal(hits().length, 1);
+    await writeFile(join(runtime, 'watcher-runtime.json'), '[]');
+    await poll(options);
+    assert.equal(hits().length, 2);
+  } finally { console.error = original; process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});

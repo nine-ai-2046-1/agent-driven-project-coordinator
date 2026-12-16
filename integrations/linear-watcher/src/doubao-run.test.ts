@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SessionMissingError, type Dispatch } from './dispatch.js';
 import { DoubaoListingDeferred, type DoubaoDispatchOutcome } from './doubao-dispatch.js';
-import { clearDuplicateBrief, clearPreemptionStreak, runDoubaoCard, type DoubaoRunRequest } from './doubao-run.js';
-import { acquireLock, releaseAll } from './locks.js';
+import { classifyLockFailure, clearDuplicateBrief, clearPreemptionStreak, runDoubaoCard, type DoubaoRunRequest } from './doubao-run.js';
+import { LockBusy, acquireLock, releaseAll } from './locks.js';
 import { readRegistry, writeRegistry, type RegistryV2 } from './registry-store.js';
 
 const host = 'test-host';
@@ -570,5 +570,32 @@ test('clear-duplicate --hash matches the whole hash, never a prefix or a bare sc
     const read = await readRegistry(join(dir, 'agent-registry.json'));
     assert.ok(read.ok);
     assert.equal(read.registry.agents[0]?.recentRuns?.length, 1, 'nothing was cleared by a near-miss');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('an unreadable lock is a refusal, not a busy deferral (PR #36 review, should-fix 1)', async () => {
+  // A fresh lock file that carries no token is owner-shaped with no owner: the acquire path classifies it
+  // `unreadable`. Treating that as `busy` deferred the card and only changed the prefix, so a permissions
+  // problem still looked like a healthy queue that never moves.
+  assert.deepEqual(classifyLockFailure(new LockBusy('locks/workspace.lock', null, 'the lock file is unreadable but young', 'unreadable')), {
+    kind: 'io',
+    reason: 'LOCK_UNREADABLE: locks/workspace.lock (the lock file is unreadable but young)'
+  });
+  assert.deepEqual(classifyLockFailure(new LockBusy('locks/workspace.lock', null, 'held by a live owner')), {
+    kind: 'busy',
+    reason: 'LOCK_BUSY: locks/workspace.lock (held by a live owner)'
+  });
+  const dir = await workspace();
+  try {
+    // The lock files live directly in the workspace dir, not in a `locks/` subdirectory.
+    await writeFile(join(dir, 'workspace.lock'), 'not a token');
+    const outcome = await runDoubaoCard(request({ workspaceDir: dir, run: async () => { throw new Error('a refused dispatch must not spawn'); } }));
+    assert.equal(outcome.outcome, 'refused');
+    assert.match(outcome.outcome === 'refused' ? outcome.reason : '', /^LOCK_UNREADABLE: /);
+    // The same failure on the clear path must not end up as `LOCK_BUSY: LOCK_UNREADABLE: ...`.
+    const cleared = await clearDuplicateBrief(dir, 'NIN-123');
+    assert.equal(cleared.changed, false);
+    assert.match(cleared.reason, /^LOCK_UNREADABLE: /);
+    assert.doesNotMatch(cleared.reason, /LOCK_BUSY/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

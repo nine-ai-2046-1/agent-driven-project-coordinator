@@ -68,7 +68,11 @@ const REGISTRY_FILE = 'agent-registry.json';
 export const CONTEXT_DRIFT_MS = 120_000;
 
 export const SETTLING_GRACE_MS = 60_000;
-/** Cards whose damaged brief history has already been reported, so one damaged registry logs once, not per tick. */
+/**
+ * Cards whose damaged brief history has already been reported, so one damaged registry logs once, not per tick.
+ * Per-process on purpose: a restart re-reports once, which is acceptable for a line that names a registry defect
+ * an operator has to fix anyway, and persisting it would need its own state key for one log line.
+ */
 const damagedHistoryWarned = new Set<string>();
 
 function blankRecord(request: DoubaoRunRequest, host: string, at: string): RegistryRecordV2 {
@@ -150,7 +154,15 @@ function deliveredBriefs(record: RegistryRecordV2): DeliveredBrief[] {
 
 /** Lock failures are three different operator conversations, so the caller has to be able to tell them apart. */
 export function classifyLockFailure(error: unknown): { kind: 'busy' | 'io' | 'other'; reason: string } {
-  if (error instanceof LockBusy) return { kind: 'busy', reason: error.message };
+  if (error instanceof LockBusy) {
+    // `LockBusy` covers two different situations and only one of them is an owner. An unreadable lock file is a
+    // deployment problem (permissions, disk, a directory where a file should be), so it takes the same treatment
+    // as `LockIoError`: a refusal that names the file, never a silent "workspace busy" deferral — which is
+    // precisely how a permissions error was able to look like a healthy queue that never moves. Its message
+    // already carries the `LOCK_UNREADABLE` prefix, so the downstream formatter must not prefix it again.
+    if (error.kind === 'unreadable') return { kind: 'io', reason: error.message };
+    return { kind: 'busy', reason: error.message };
+  }
   if (error instanceof LockIoError) {
     // A permission/IO failure is *not* another owner: releasing the lock and letting the next process in is
     // the one reaction that is unsafe, so it becomes a refusal that names the file and the errno.
