@@ -27,6 +27,10 @@ export interface LinearIssue {
   uuid: string;
   identifier: string;
   title: string;
+  /** Card description. Optional because an older CLI does not return it; the brief then says so in-band. */
+  body?: string;
+  /** Label names, used for per-card knobs such as `timeout:90m`. */
+  labels?: string[];
   createdAt: string;
   status: string;
   statusType: string;

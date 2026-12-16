@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { LockBusy, acquireAll, acquireLock, lockPath, releaseAll, staleReason, type ProcessProbe, type LockToken } from './locks.js';
+import { LockBusy, acquireAll, acquireLock, assertTimings, lockPath, releaseAll, staleReason, type ProcessProbe, type LockToken } from './locks.js';
 
 const host = 'test-host';
 const timings = { dispatchTimeoutMs: 60_000, heartbeatIntervalMs: 1_000 };
@@ -223,4 +223,12 @@ test('the fixed order is workspace first, then issue ids sorted, and a failure r
     await releaseAll(all);
     assert.equal(existsSync(lockPath(locks, 'workspace')), false);
   } finally { await rm(locks, { recursive: true, force: true }); }
+});
+
+test('timings are refused when three silent beats outlast a legal dispatch', () => {
+  // The old check only compared heartbeat ≤ dispatch, which passes here — and that is the bug: a 5-minute
+  // heartbeat means a live 10-minute run is silent long enough to be judged stale on the third beat.
+  assert.throws(() => assertTimings({ dispatchTimeoutMs: 60 * 60_000, heartbeatIntervalMs: 25 * 60_000 }), /LOCK_TIMINGS: heartbeatIntervalMs/);
+  assert.doesNotThrow(() => assertTimings({ dispatchTimeoutMs: 60 * 60_000, heartbeatIntervalMs: 30_000 }));
+  assert.doesNotThrow(() => assertTimings({ dispatchTimeoutMs: 90_000, heartbeatIntervalMs: 30_000 }));
 });

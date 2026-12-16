@@ -42,15 +42,21 @@ export const DEFAULT_LOCK_TIMINGS: LockTimings = { dispatchTimeoutMs: 15 * 60_00
 
 /**
  * Timings are configuration, and a zero or negative heartbeat is a lock that never beats — every owner looks
- * dead, every reclaim succeeds, and the two-owner bug comes back through the front door. The relationship is
- * checked too: the stale rule is three heartbeats, so a dispatched run shorter than that could be reclaimed
- * while it is alive.
+ * dead, every reclaim succeeds, and the two-owner bug comes back through the front door.
+ *
+ * Both relationships are checked, not just the first: `dispatchTimeoutMs >= heartbeat` only says a dispatch
+ * outlives one beat. The staleness rule is **three** silent beats, so a heartbeat longer than a third of the
+ * dispatch budget means a legitimate run looks reclaimable before it finishes, and the `acquiredAt` backstop
+ * (`2 × dispatchTimeoutMs`) fires after the lock has already been judged silent.
  */
 export function assertTimings(timings: LockTimings): void {
   for (const [name, value] of Object.entries(timings)) {
     if (!Number.isFinite(value) || value <= 0) throw new Error(`LOCK_TIMINGS: ${name} must be a positive number of milliseconds`);
   }
   if (timings.dispatchTimeoutMs < timings.heartbeatIntervalMs) throw new Error('LOCK_TIMINGS: dispatchTimeoutMs must be at least one heartbeat');
+  if (timings.heartbeatIntervalMs * 3 > timings.dispatchTimeoutMs) {
+    throw new Error(`LOCK_TIMINGS: heartbeatIntervalMs (${String(timings.heartbeatIntervalMs)}ms) is more than a third of dispatchTimeoutMs (${String(timings.dispatchTimeoutMs)}ms); three silent beats must be shorter than a legal dispatch`);
+  }
 }
 
 export interface ProcessProbe {
@@ -300,10 +306,21 @@ async function withReclaimMutex(
       // (before `link`, so this path should be impossible) or the bytes were damaged. Without this branch the
       // path is a permanent wedge — no owner to name, and `removeIfOurs` needs one. The break is still
       // rename-then-verify: if the moved file is readable, it belongs to someone and goes straight back.
+      //
+      // The mtime is re-checked after the rename, not trusted from before it: the file we judged old could have
+      // been replaced by a fresh publish in the window between `stat` and `rename`, and breaking *that* one
+      // would take a mutex out from under a live reclaimer. Judged-then-moved is only the same file if it was
+      // never touched.
+      const judgedMtime = info === null ? null : info.mtimeMs;
       const scratch = `${mutex}.broken.${cryptoRandom()}`;
       try { await rename(mutex, scratch); } catch { continue; }
+      const movedInfo = await stat(scratch).catch(() => null);
       const moved = await readMutexOrNull(scratch);
-      if (moved !== null) { await restoreNoClobber(scratch, mutex); throw new LockBusy(file, null, 'another reclaimer is active'); }
+      const replaced = moved !== null || movedInfo === null || (judgedMtime !== null && movedInfo.mtimeMs !== judgedMtime);
+      if (replaced) {
+        await restoreNoClobber(scratch, mutex);
+        throw new LockBusy(file, null, 'another reclaimer is active');
+      }
       await unlink(scratch).catch(() => undefined);
       console.error(`linear-watcher: LOCK_MUTEX_BROKEN ${mutex} — unreadable and older than three heartbeats; broken once so reclaim can proceed`);
       continue;

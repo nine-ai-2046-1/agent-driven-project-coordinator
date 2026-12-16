@@ -10,6 +10,7 @@ import { filterMonitorIssues, loadMonitorBoundary } from './monitor.js';
 import { reconcileMonitor, type ReconcileResult } from './reconcile.js';
 import { checkVersionOnce } from './version-policy.js';
 import { postProgressNote } from './watcher-notes.js';
+import { readRuntimeConfig, resolveDispatchTimeoutMs, type RuntimeConfig } from './timeout-policy.js';
 
 /** `version` is present only for the Doubao harness, so a caller can tell "refused" from "waiting on a floor". */
 export interface PollResult { dispatches: number; queued: number; deferred: boolean; monitor?: ReconcileResult; version?: string }
@@ -86,7 +87,11 @@ export async function poll(options: Options): Promise<PollResult> {
   let dispatches = 0;
   const nowMs = Date.now();
   const busyTtlMs = options.busyTtlMs ?? DEFAULT_BUSY_TTL_MS;
-  const dispatchTimeoutMs = options.dispatchTimeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS;
+  // Re-read every tick, not once at start: raising the dispatch budget must not require a restart. A bad or
+  // unreadable file is reported and ignored — a watcher that dies because its config was mid-edit is worse
+  // than one that keeps yesterday's timeout for one more tick.
+  const runtime: RuntimeConfig = await readRuntimeConfig(workspaceDir);
+  if (runtime.problem) console.error(`linear-watcher: TIMEOUT_CONFIG_IGNORED ${runtime.problem}`);
 
   for (const stale of staleActiveAgents(registry, scope.kind === 'project' ? scope.projectId : (visible[0]?.projectId ?? scopeKey), nowMs, busyTtlMs)) {
     console.error(`linear-watcher: REGISTRY_STALE agent=${stale.sessionId} issues=${stale.issueIds.join(',')} updatedAt=${stale.updatedAt} ttlMs=${busyTtlMs} — treated as not busy so the queue keeps moving`);
@@ -107,6 +112,18 @@ export async function poll(options: Options): Promise<PollResult> {
   }
 
   const runCard = async (issue: typeof visible[number], event: Dispatch, comment?: Awaited<ReturnType<typeof getLatestComment>>): Promise<boolean> => {
+    // Per card, because the card that needs three hours is the one that says so (label `timeout:3h`), and the
+    // cards behind it should not inherit that budget.
+    const timeout = resolveDispatchTimeoutMs({
+      ...(issue.labels === undefined ? {} : { labels: issue.labels }),
+      runtime,
+      ...(options.dispatchTimeoutMs === undefined ? {} : { optionMs: options.dispatchTimeoutMs }),
+      defaultMs: DEFAULT_DISPATCH_TIMEOUT_MS
+    });
+    if (timeout.source === 'label' || timeout.source === 'runtime') {
+      console.error(`linear-watcher: dispatch timeout ${String(timeout.ms)}ms for ${issue.identifier} (${timeout.source})`);
+    }
+    if (timeout.ignored) console.error(`linear-watcher: TIMEOUT_CONFIG_IGNORED ${issue.identifier} — ${timeout.ignored}`);
     const context: CardContext = {
       workspaceDir,
       projectWorkspace: projectDir,
@@ -121,7 +138,7 @@ export async function poll(options: Options): Promise<PollResult> {
       nowMs,
       busyTtlMs,
       dryRun: options.dryRun,
-      timeoutMs: dispatchTimeoutMs,
+      timeoutMs: timeout.ms,
       ...(version?.version == null ? {} : { cliVersion: version.version })
     };
     const outcome = await dispatcher.run(context);

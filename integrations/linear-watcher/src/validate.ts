@@ -55,6 +55,10 @@ export function parseIssues(value: unknown): LinearIssue[] {
     return {
       id, uuid: text(item['uuid'] ?? id, `issues[${index}].uuid`), identifier,
       title: text(item['title'], `issues[${index}].title`),
+      // `description` is the card body. Absent on some CLI versions, so it is optional rather than required:
+      // the brief states in-band when it could not be read instead of pretending the card was empty.
+      ...(typeof item['description'] === 'string' ? { body: item['description'] } : {}),
+      ...(Array.isArray(item['labels']) ? { labels: item['labels'].map((label) => text(label, `issues[${index}].labels[]`)) } : {}),
       createdAt: timestamp(item['createdAt'], `issues[${index}].createdAt`),
       status: text(item['status'], `issues[${index}].status`),
       statusType: text(item['statusType'], `issues[${index}].statusType`),

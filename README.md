@@ -65,6 +65,18 @@ To exit an escalation after you have looked at the card:
 node <payload>/integrations/linear-watcher/dist/cli.js clear-streak NIN-123
 ```
 
+A `DUPLICATE_BRIEF` refusal has its own exit — `clear-duplicate <ISSUE>` forgets the last delivered brief, `--all` forgets the whole history. It touches nothing else: the session, the state and the attempt trail stay.
+
+### Dispatch timeout
+
+One dispatch may take **60 minutes** by default. Real work (provisioning, long builds) regularly needs 30–60, and a card killed at 15 needed a settle plus a re-dispatch, which costs more than waiting. Three layers decide, highest first:
+
+1. a label on the card, `timeout:90m` — the card that needs three hours says so, the cards behind it keep the normal budget;
+2. `<workspace>/.project-coordinator/watcher-runtime.json` — `{"dispatchTimeoutMs": "2h"}` (ms or a duration string), **re-read every tick**, so raising the budget does not need a restart;
+3. `--dispatch-timeout` / `ADPC_DISPATCH_TIMEOUT`, then the 60-minute default.
+
+Bounds are 30 s … 8 h. A value outside them, an unreadable file or a malformed label is logged as `TIMEOUT_CONFIG_IGNORED` and skipped rather than applied. The watcher is serial, so a longer timeout is latency for the cards behind — the per-card label is the way to give one card the long budget without giving it to all of them.
+
 All persisted times are ISO UTC. Displayed times default to fixed UTC+8; `--timezone UTC` is available for watchers inventory diagnostics.
 
 ## Agent quick start
