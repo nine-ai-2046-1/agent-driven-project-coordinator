@@ -3,7 +3,7 @@ import { cp, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { listWatchers, restartWatcher, startWatcher, stopWatcher, watcherStatus } from './watcher-lifecycle.js';
+import { dryRunWatcher, listWatchers, restartWatcher, startWatcher, stopWatcher, watcherStatus } from './watcher-lifecycle.js';
 import { testPaths } from './test-helpers.js';
 import { watcherPaths } from './watcher-paths.js';
 
@@ -228,5 +228,77 @@ test('a running watcher cannot be re-labelled as another harness or scope (revie
     assert.equal(again.manifest.harness, 'opencode');
     assert.equal(again.manifest.projectId, 'P-NIN-22');
     await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('watcher start refuses --dry-run instead of quietly polling', { timeout: 10_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-dryrefuse-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('p');
+    await assert.rejects(
+      startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.3.2', dryRun: true }),
+      /use `adpc watcher dry-run`/,
+    );
+    // Refusing must leave nothing behind: no manifest, and nothing to stop later.
+    assert.equal((await listWatchers(f.paths)).length, 0);
+    assert.equal((await watcherStatus(f.paths, project) as { status: string }).status, 'missing');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('watcher dry-run runs one engine tick with --dry-run and writes no manifest', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-dryrun-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('p');
+    const argvOut = join(root, 'argv.json');
+    const config = join(root, 'config.json'); await writeFile(config, JSON.stringify({ schemaVersion: 1 }));
+    // The engine is the only thing that decides a real dispatch, so the rehearsal must reach it with its own
+    // flag rather than re-implementing the decision in the CLI layer.
+    await writeFile(join(f.payload, 'integrations', 'linear-watcher', 'dist', 'cli.js'),
+      `require('node:fs').writeFileSync(${JSON.stringify(argvOut)}, JSON.stringify(process.argv.slice(2))); process.exit(0);\n`, { mode: 0o700 });
+    const code = await dryRunWatcher({ paths: f.paths, cwd: project, projectId: 'P-NIN-22', payload: f.payload, harness: 'doubao', monitorConfig: config });
+    assert.equal(code, 0);
+    const args = JSON.parse(await readFile(argvOut, 'utf8')) as string[];
+    assert.ok(args.includes('--dry-run'), 'engine must receive --dry-run');
+    assert.ok(!args.includes('--every'), 'no --every means the engine takes exactly one shot');
+    assert.equal(args[args.indexOf('--harness') + 1], 'doubao');
+    assert.equal(args[args.indexOf('--scope') + 1], 'P-NIN-22');
+    assert.equal((await listWatchers(f.paths)).length, 0);
+    assert.equal((await watcherStatus(f.paths, project) as { status: string }).status, 'missing');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('start --dry-run refuses before touching a running watcher', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-dryrun-live-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('p');
+    const running = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.3.4' });
+    try {
+      // The guard is the first statement in startWatcher, so this must not stop, restart or rewrite anything.
+      await assert.rejects(
+        startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.3.4', dryRun: true }),
+        /use `adpc watcher dry-run`/,
+      );
+      const after = await watcherStatus(f.paths, project) as { status: string; pid: number };
+      assert.equal(after.status, 'running');
+      assert.equal(after.pid, running.manifest.pid);
+    } finally { await stopWatcher({ paths: f.paths, cwd: project, force: true }); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('restart --dry-run refuses before stopping anything', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-dryrun-restart-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('p');
+    const running = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.3.4' });
+    try {
+      await assert.rejects(
+        restartWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.3.4', dryRun: true }),
+        /nothing is stopped/,
+      );
+      // Still the same live process: a refused rehearsal must not leave the project with nothing running.
+      const after = await watcherStatus(f.paths, project) as { status: string; pid: number };
+      assert.equal(after.status, 'running');
+      assert.equal(after.pid, running.manifest.pid);
+    } finally { await stopWatcher({ paths: f.paths, cwd: project, force: true }); }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

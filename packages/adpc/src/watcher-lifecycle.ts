@@ -16,6 +16,11 @@ export interface WatcherStartOptions { paths: AdpcPaths; cwd?: string; intervalM
 export interface WatcherStopOptions { paths: AdpcPaths; cwd?: string; force?: boolean; graceMs?: number }
 
 export async function startWatcher(options: WatcherStartOptions): Promise<{ changed: boolean; manifest: WatcherManifest }> {
+  // First statement on purpose. This used to sit after the lifecycle lock, the duplicate-start return, the
+  // stale-manifest write and the terminate step, so `start --dry-run` on a project that already had a record
+  // could stop a live watcher and rewrite its manifest before saying the flag was unsupported — the same class
+  // of "a rehearsal did something" bug this release is about.
+  if (options.dryRun) throw new Error('--dry-run is not implemented for watcher start; use `adpc watcher dry-run` (one engine tick, prints the decision, dispatches nothing)');
   const paths = watcherPaths(options.paths, options.cwd);  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
   const scope = resolveScope(options);
   if (monitor !== null && options.projectId !== undefined && monitor.projectId === options.projectId) { await logMonitorRejection(options.paths, paths.canonicalCwd, 'watcher-start monitor project'); throw new Error('MONITOR_CONTROL_TICKET: monitor project cannot be started as a task watcher'); }
@@ -50,7 +55,6 @@ export async function startWatcher(options: WatcherStartOptions): Promise<{ chan
       }
       await markDead(existing, paths);
     }
-    if (options.dryRun) throw new Error('--dry-run is not implemented for watcher start');
     const payload = options.payload ?? await activePayload(options.paths);
     const enginePath = join(payload, 'integrations', 'linear-watcher', 'dist', 'cli.js');
     const childPath = join(payload, 'dist', 'watcher-child.js');
@@ -124,7 +128,42 @@ export async function stopWatcher(options: WatcherStopOptions): Promise<WatcherM
   });
 }
 
+export interface WatcherDryRunOptions { paths: AdpcPaths; cwd?: string; projectId?: string; allProjects?: boolean; payload?: string; monitorConfig?: string; harness?: 'opencode' | 'doubao' }
+
+/**
+ * `adpc watcher dry-run`: one engine tick with `--dry-run`, in the foreground, with nothing to take back —
+ * no manifest, no owner file, no lifecycle lock, no dispatch, no comment. The engine prints the decision
+ * lines (scope, record, guard, mode, lock, transport) and exits; the CLI exits with the engine's code.
+ *
+ * This exists as its own command rather than a flag on `start` because a flag that a caller can forget to
+ * have implemented turns a rehearsal into production: the previous `start --dry-run` started a real poller
+ * on the all-projects default. `start` now refuses the flag by name and points here.
+ */
+export async function dryRunWatcher(options: WatcherDryRunOptions): Promise<number> {
+  const paths = watcherPaths(options.paths, options.cwd);
+  const monitor = await loadMonitorBoundary(options.monitorConfig ?? monitorConfigPath());
+  const scope = resolveScope(options);
+  if (monitor !== null && options.projectId !== undefined && monitor.projectId === options.projectId) { await logMonitorRejection(options.paths, paths.canonicalCwd, 'watcher-dry-run monitor project'); throw new Error('MONITOR_CONTROL_TICKET: monitor project cannot be run as a task watcher'); }
+  await assertProjectPaths(paths);
+  await validateProjectAuth(paths.canonicalCwd);
+  await preflightLinear(paths.canonicalCwd);
+  const payload = options.payload ?? await activePayload(options.paths);
+  const enginePath = join(payload, 'integrations', 'linear-watcher', 'dist', 'cli.js');
+  await requireRegular(enginePath);
+  // No `--every`: the engine's "omit for one shot" path is exactly one tick. `--dry-run` is the engine's own
+  // flag, so the rehearsal is decided by the same code that would decide the real run.
+  const args = [enginePath, '--project-dir', paths.canonicalCwd, '--workspace-dir', paths.canonicalCwd, '--state-path', paths.statePath, '--lock-path', paths.pollLockPath, '--monitor-config', options.monitorConfig ?? monitorConfigPath(), '--scope', scope.kind === 'all' ? 'all' : scope.projectId, '--dry-run', ...(options.harness ? ['--harness', options.harness] : [])];
+  return await new Promise<number>((resolvePromise, reject) => {
+    const child = spawn(process.execPath, args, { cwd: paths.canonicalCwd, shell: false, stdio: 'inherit' });
+    child.once('error', reject);
+    child.once('exit', (code, signal) => resolvePromise(code ?? (signal === 'SIGTERM' ? 143 : 1)));
+  });
+}
+
 export async function restartWatcher(options: WatcherStartOptions & { force?: boolean; graceMs?: number }): Promise<{ manifest: WatcherManifest }> {
+  // Before the stop, not after: `restart --dry-run` used to stop the live watcher first and only then refuse,
+  // leaving the project with nothing running and the operator holding a refusal.
+  if (options.dryRun) throw new Error('--dry-run is not implemented for watcher restart; use `adpc watcher dry-run` (nothing is stopped)');
   try { await stopWatcher({ paths: options.paths, ...(options.cwd ? { cwd: options.cwd } : {}), force: options.force ?? false, ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }) }); } catch (error) { if (!String((error as Error).message).includes('no watcher is recorded')) throw error; }
   return { manifest: (await startWatcher(options)).manifest };
 }

@@ -121,7 +121,7 @@ export const opencodeDispatcher: Dispatcher = {
       const runStartedAtMs = Date.now();
       try {
         const exitCode = await dispatchOpenCode(sessionId, context.dispatch, context.workspaceDir, context.dryRun, context.timeoutMs);
-        await releaseClaim(context.workspaceDir, context.projectId, sessionId, runStartedAtMs, { kind: 'completed', exitCode }, context.identifier);
+        if (!context.dryRun) await releaseClaim(context.workspaceDir, context.projectId, sessionId, runStartedAtMs, { kind: 'completed', exitCode }, context.identifier);
         return { kind: 'dispatched', via: sessionId };
       } catch (error) {
         if (error instanceof SessionMissingError) {
@@ -130,7 +130,7 @@ export const opencodeDispatcher: Dispatcher = {
         }
         const message = error instanceof Error ? error.message : String(error);
         const timedOut = message.startsWith('DISPATCH_TIMEOUT:');
-        await releaseClaim(context.workspaceDir, context.projectId, sessionId, runStartedAtMs, timedOut ? { kind: 'timeout', exitCode: 124 } : { kind: 'error' }, context.identifier);
+        if (!context.dryRun) await releaseClaim(context.workspaceDir, context.projectId, sessionId, runStartedAtMs, timedOut ? { kind: 'timeout', exitCode: 124 } : { kind: 'error' }, context.identifier);
         // A dispatch child that timed out has already been started, so it may well have delivered the work
         // before the deadline killed it. Retrying next tick would run the issue twice, which is the failure
         // mode that matters to an operator; every other failure still propagates.

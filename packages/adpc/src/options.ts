@@ -5,7 +5,7 @@ const harnessList = 'opencode, copilot, cursor, or doubao';
 function isHarness(value: string | undefined): value is HarnessName { return value !== undefined && (harnessNames as string[]).includes(value); }
 
 export interface CliOptions {
-  command: 'help' | 'version' | 'doctor' | 'upgrade' | 'rollback' | 'uninstall' | 'setup' | 'init' | 'watcher-start' | 'watcher-stop' | 'watcher-status' | 'watcher-restart' | 'watcher-sweep' | 'watchers-list' | 'pc-start' | 'pc-stop' | 'progress';
+  command: 'help' | 'version' | 'doctor' | 'upgrade' | 'rollback' | 'uninstall' | 'setup' | 'init' | 'watcher-start' | 'watcher-stop' | 'watcher-status' | 'watcher-restart' | 'watcher-sweep' | 'watcher-dry-run' | 'watchers-list' | 'pc-start' | 'pc-stop' | 'progress';
   json: boolean;
   check: boolean;
   force: boolean;
@@ -45,12 +45,14 @@ export function parseArgs(args: string[]): CliOptions {
     if (!isHarness(candidate)) throw new Error(`${command} requires ${harnessList}`);
     harness = candidate; command = command.startsWith('pc-start') ? 'pc-start' : 'pc-stop'; offset = 2;
   }
-  if (command === 'watcher') { const action = args[1]; if (!action || !['start', 'stop', 'status', 'restart', 'sweep'].includes(action)) throw new Error('watcher requires start, stop, status, restart, or sweep'); command = `watcher-${action}`; offset = 2; }
+  if (command === 'watcher') { const action = args[1]; if (!action || !['start', 'stop', 'status', 'restart', 'sweep', 'dry-run'].includes(action)) throw new Error('watcher requires start, stop, status, restart, sweep, or dry-run'); command = `watcher-${action}`; offset = 2; }
   else if (command === 'watchers' && args[1] === 'list') { command = 'watchers-list'; offset = 2; }
-  if (!['version', 'doctor', 'upgrade', 'rollback', 'uninstall', 'setup', 'init', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watcher-sweep', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(command)) throw new Error(`unknown command: ${command}`);
+  if (!['version', 'doctor', 'upgrade', 'rollback', 'uninstall', 'setup', 'init', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watcher-sweep', 'watcher-dry-run', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(command)) throw new Error(`unknown command: ${command}`);
   const result: CliOptions = { command: command as CliOptions['command'], json: false, check: false, force: false, all: false, kill: false, sourceType: 'release', interval: '5m', graceMs: 5_000, timezone: 'UTC+8', allProjects: false, ...(harness ? { harness } : {}) };
+  const seen = new Set<string>();
   for (let index = offset; index < args.length; index++) {
     const item = args[index];
+    if (item !== undefined) seen.add(item);
     if (item === '--json') result.json = true;
     else if (item === '--check') result.check = true;
     else if (item === '--force') result.force = true;
@@ -82,11 +84,26 @@ export function parseArgs(args: string[]): CliOptions {
   if (result.command === 'upgrade' && !result.payload) throw new Error('upgrade requires --payload <dir>');
   if (result.command !== 'upgrade' && (result.payload || result.sourceType !== 'release')) throw new Error('upgrade-only option supplied');
   if (result.command !== 'setup' && (result.target || result.check || result.agentMonitor)) throw new Error('--target/--check/--agent-monitor are setup-only');
-  const watcherCommands = ['watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart'];
-  if (result.projectDir && !watcherCommands.includes(result.command)) throw new Error('--project-dir is supported by watcher start/stop/status/restart only');
+  const watcherCommands = ['watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watcher-dry-run'];
+  if (result.projectDir && !watcherCommands.includes(result.command)) throw new Error('--project-dir is supported by watcher start/stop/status/restart/dry-run only');
   if (result.all && !['watcher-stop', 'watcher-status'].includes(result.command)) throw new Error('--all is supported by watcher stop/status only');
   if (result.kill && result.command !== 'watcher-sweep') throw new Error('--kill is supported by watcher sweep only');
   if (result.force && !['upgrade', 'setup', 'watcher-stop', 'watcher-restart', 'pc-stop', 'watcher-sweep'].includes(result.command)) throw new Error('--force is supported only by setup, upgrade, watcher stop/restart/sweep, or pc-stop');
+  // `--dry-run` is not a magic "rehearse this" prefix. `watcher stop --dry-run` used to stop for real and
+  // `uninstall --dry-run` used to uninstall for real, which is the same swallowed-flag bug that made
+  // `watcher start --dry-run` dangerous. Only the two watcher commands that refuse by name, plus `progress`
+  // (which implements it), may carry it; everything else is told rather than obeyed.
+  if (result.dryRun && !['watcher-start', 'watcher-restart', 'progress', 'watcher-dry-run'].includes(result.command)) {
+    throw new Error(`--dry-run is not supported for ${result.command.replace('-', ' ')}; it is not a rehearsal for every action (use \`adpc watcher dry-run\` for a watcher rehearsal)`);
+  }
+  if (result.command === 'watcher-dry-run') {
+    // The rehearsal is exactly one foreground tick: an interval, a stop grace or a display timezone would be
+    // silently ignored, and silently ignored options are how the original bug read.
+    for (const [flag, why] of [['--every', 'a dry run is one tick, not an interval'], ['--grace', 'a dry run stops nothing'], ['--timezone', 'the engine prints plain decision lines, not a status table']] as const) {
+      if (seen.has(flag)) throw new Error(`${flag} is not supported by watcher dry-run: ${why}`);
+    }
+    if (result.dryRun) throw new Error('watcher dry-run is already a dry run; the --dry-run flag is redundant');
+  }
   if (result.json && !['version', 'doctor', 'setup', 'watcher-start', 'watcher-stop', 'watcher-status', 'watcher-restart', 'watcher-sweep', 'watchers-list', 'pc-start', 'pc-stop', 'progress'].includes(result.command)) throw new Error('--json is unsupported for this command');
   return result;
 }
