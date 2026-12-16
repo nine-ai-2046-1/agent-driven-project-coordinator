@@ -39,6 +39,9 @@ test('validates registry records and rejects ambiguous data', () => {
   const uuidKey = parseRegistry({ ...valid, agents: [{ ...valid.agents[0], projectId: '60acdb6f-1711-4339-bfbc-7b2592a6d63c' }] });
   assert.equal(uuidKey.agents[0]?.projectId, '60acdb6f-1711-4339-bfbc-7b2592a6d63c');
   assert.throws(() => parseRegistry({ ...valid, agents: [{ ...valid.agents[0], projectId: 'not-a-project' }] }), /projectId is invalid/);
+  // The Doubao harness reports numeric chat ids in the same field OpenCode fills with `ses_…`.
+  const doubaoSession = parseRegistry({ ...valid, agents: [{ ...valid.agents[0], sessionId: '38461022613229314' }] });
+  assert.equal(doubaoSession.agents[0]?.sessionId, '38461022613229314');
   assert.throws(() => parseRegistry({ ...valid, agents: [{ ...valid.agents[0], sessionId: '$(bad)' }] }));
 });
 

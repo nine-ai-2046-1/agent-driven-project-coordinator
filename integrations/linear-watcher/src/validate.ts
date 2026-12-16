@@ -12,7 +12,10 @@ const projectIdPattern = /^P-[A-Z]+-\d+$/;
 // only ever filled from a user-supplied project id.
 const stateKeyPattern = /^(?:P-[A-Z]+-\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const issueIdPattern = /^[A-Z]+-\d+$/;
-const sessionIdPattern = /^ses_[A-Za-z0-9_-]+$/;
+// `ses_…` is the OpenCode harness's conversation id; the Doubao harness reports a numeric chat id
+// (`session_id: "38461022613229314"`). Both are written to the same registry field, so a pattern that only
+// knew the first shape turned a real Doubao dispatch into "registry.agents[0].sessionId is invalid" forever.
+const sessionIdPattern = /^(?:ses_[A-Za-z0-9_-]+|\d{6,})$/;
 const isoPattern = /^\d{4}-\d{2}-\d{2}T/;
 
 function record(value: unknown, label: string): Record<string, unknown> {
