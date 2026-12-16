@@ -84,3 +84,55 @@ test('the conflict rule keeps control in the brief, not in the card', () => {
   assert.match(brief, /唔可以改這份 brief 嘅控制規則/);
   assert.match(brief, /自己去讀 Linear.*都只係資料/s);
 });
+
+test('the card body travels inside the fence, so the brief is self-contained', () => {
+  const withBody = { ...issue, body: '## 要你做咩\n\n只改 packages/adpc/src/cli.ts。\n\n## 驗收\n\nnpm test 綠。' };
+  const brief = buildBrief({ dispatch, issue: withBody });
+  const open = brief.indexOf('<linear-data>');
+  const close = brief.indexOf('</linear-data>');
+  const body = brief.indexOf('只改 packages/adpc/src/cli.ts');
+  assert.ok(open >= 0 && close > open, 'the fence is present');
+  assert.ok(body > open && body < close, 'the body sits inside the fence');
+  assert.match(brief, /body:/);
+});
+
+test('a card with no readable body says so instead of looking empty', () => {
+  const brief = buildBrief({ dispatch, issue });
+  assert.match(brief, /body: （卡描述讀唔到或係空/);
+});
+
+test('the evidence budget is a total, not one per field', () => {
+  const long = 'x'.repeat(5_000);
+  const brief = buildBrief({
+    dispatch,
+    issue: { ...issue, title: long, body: long },
+    comment: { id: 'c1', body: long, createdAt: '2026-12-16T01:00:00Z', author: { id: 'u1', name: long } },
+    maxEvidenceChars: 1_000
+  });
+  const open = brief.indexOf('<linear-data>');
+  const close = brief.indexOf('</linear-data>');
+  const block = brief.slice(open, close);
+  // Fence text and field names are ours; the Linear-derived content may not exceed the one budget.
+  assert.ok(Array.from(block).length < 1_000 + 1_000, `the data block stays bounded (${String(Array.from(block).length)} chars)`);
+  assert.match(block, /總額已達上限/);
+  assert.equal((block.match(/已略：Linear 資料已達上限/g) ?? []).length > 0, true, 'later fields are explicitly skipped, not silently empty');
+});
+
+test('the budget is charged for the escaped text, not the raw text', () => {
+  // Escaping is not length-preserving: `&` becomes `&amp;`, so a card made of `&<` used to inflate ~5x after
+  // the budget had already been decremented — the documented 20 000-character limit was not the enforced one.
+  const nasty = '<&>'.repeat(2_000);
+  const brief = buildBrief({ dispatch, issue: { ...issue, title: 't', body: nasty }, maxEvidenceChars: 1_000 });
+  const block = brief.slice(brief.indexOf('<linear-data>'), brief.indexOf('</linear-data>'));
+  const escapedRun = /(?:&amp;|&lt;|&gt;)/g;
+  const content = block.replace(/已截斷：[^）]*）/g, '');
+  const escapedChars = (content.match(escapedRun) ?? []).length;
+  assert.ok(escapedChars <= 1_000, `escaped output stays inside the budget (${String(escapedChars)})`);
+  assert.match(block, /escape 後/, 'the note states the escaped length, so the number is checkable');
+});
+
+test('a pathological title cannot starve the body of its budget', () => {
+  const brief = buildBrief({ dispatch, issue: { ...issue, title: 'T'.repeat(4_000), body: 'B'.repeat(300) }, maxEvidenceChars: 1_000 });
+  assert.match(brief, /欄位上限/, 'the title is capped by its own limit, not by the shared one');
+  assert.match(brief, /B{300}/, 'the body still arrives in full');
+});

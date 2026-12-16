@@ -347,3 +347,34 @@ No unresolved high or critical finding was identified for the monitor scope.
 - npm audits: zero findings
 - OpenSpec strict for the monitor change and prior ADPC changes
 - shell syntax, package manifest, conflict-marker, diff, and changed-file checks
+
+## Doubao CLI harness — threat surface and acceptance (0.3.0)
+
+Scope: the fourth harness (`adpc watcher --harness doubao`, `integrations/linear-watcher`). Reviewed in NIN-538 (design), NIN-540 (P1), NIN-542 (P2).
+
+### Assumed posture
+
+- **`--permission-mode always_allow` is accepted and is the model.** The worker runs with its own permissions and no interactive approval. The boundary is therefore the workspace (`-C`), not a sandbox: a card that asks for a destructive command can get one. Compensating controls are the brief's scope, the workspace lock and the per-card record — not an OS sandbox. Running the worker under a dedicated OS user or a container remains an operator-level mitigation.
+- **One conversation per project workspace.** Any other writer using the same conversation is a supported reality, not a bug: the run is recorded as `contextTrust: external-activity` (listing moved past the baseline within 120 s of the run) and the card is told so once.
+- **The brief is the only trusted channel.** All Linear text — title, body, comment, author, status, timestamps — is inside `<linear-data>…</linear-data>`, with `& < >` escaped so a card cannot forge the closing tag, and with one **total** budget (`DEFAULT_MAX_EVIDENCE_CHARS = 20 000` code points, charged for the **escaped** text, so `&` → `&amp;` cannot inflate past the limit; truncated in-band with the original and escaped lengths stated), and a separate 500-character cap on the title so a pathological title cannot starve the body. The brief also states that anything the worker reads from Linear itself is data.
+- **Secrets stay in the environment.** The watcher never reads or copies the Linear token into the brief, the registry or a lock file.
+
+### Controls in this release
+
+| Area | Control |
+| --- | --- |
+| Duplicate work | Per-card brief history (`recentRuns`, bounded to 12) checked for the same sha256 brief hash **and** the same card status; `clear-duplicate` is the recorded human exit. A pre-0.3 hash (`hash31:`) is treated as *not comparable*, so an upgrade can re-dispatch once rather than refusing forever. |
+| Double writer | A `pending` is trusted for 60 s before the listing is consulted, including a pending that already names its session, which closes the resume window. |
+| Lock integrity | The holder records its resolved timeout and heartbeat on the token, and staleness is judged by the larger of the two policies, so a 60-minute run is never reclaimed by a 30-minute backstop; timings validated (`3 × heartbeat ≤ dispatch timeout`, heartbeat shortened for short cards); mutex heartbeat re-reads identity before beating; an unreadable mutex is broken only if its mtime is unchanged across the rename; `LockIoError` is classified separately from `LockBusy` so an IO failure can never be treated as "someone else owns it". |
+| Timeout | 60 min default; per-card `timeout:` label, per-workspace runtime file (re-read every tick), CLI/env. Bounds 30 s … 8 h; out-of-range values are logged and skipped. |
+| Refusal visibility | Refusals are posted once per card (6-hour window) as a comment, so a silently stuck card is visible on the board rather than only in the log. |
+
+### Accepted residual risks
+
+- `always_allow` means a hostile card body is a prompt-injection attempt, and the fence is a mitigation, not a guarantee. The worker still holds the workspace's own authority.
+- One conversation per workspace is shared state: a human using the same conversation concurrently is detected (`external-activity`) but not prevented.
+- The 60-minute dispatch budget is wall-clock, not progress-aware: a wedged-but-alive run holds the workspace lock until it ends.
+
+### Not claimed
+
+No real-card end-to-end verification has been run against a live Linear project at the time of this writing (OpenSpec task 2.20). Until that is done, `adpc watcher start --harness doubao` should be treated as "merged", not "enabled".

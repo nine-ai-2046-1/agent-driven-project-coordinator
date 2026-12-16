@@ -33,6 +33,23 @@ export interface RegistryRun {
   errorCode: string | null;
 }
 
+/**
+ * One delivered brief, kept as history rather than only as `lastRun`.
+ *
+ * `lastRun` alone made the duplicate guard blind to A→B→A: the card runs brief A, then B, then A again, and
+ * only B is visible, so A is dispatched a second time. Six entries is enough to cover that shape and small
+ * enough that the registry stays hand-readable.
+ */
+export interface RegistryBriefRun {
+  briefHash: string;
+  verdict: string;
+  at: string;
+  cardStatus: string | null;
+}
+
+/** How many briefs a record remembers. Bounded so a long-lived card cannot grow the registry without limit. */
+export const MAX_RECENT_RUNS = 12;
+
 export interface RegistryPending {
   phase: PendingPhase;
   kind: 'spawn' | 'resume';
@@ -75,6 +92,8 @@ export interface RegistryRecordV2 {
   consecutivePreempted?: number;
   /** The card status at the last settled run: a duplicate brief is only a duplicate on an unchanged card. */
   lastCardStatus?: string | null;
+  /** Briefs this card already delivered, oldest first. The duplicate guard reads this, not just `lastRun`. */
+  recentRuns?: RegistryBriefRun[];
   /** Required fields this record failed to carry; a non-empty list makes the record `unverified`. */
   defects?: string[];
 }
@@ -130,8 +149,39 @@ function normaliseRecord(raw: Record<string, unknown>): RegistryRecordV2 {
     ...(Number.isSafeInteger(raw['consecutivePreempted'])
       ? { consecutivePreempted: Math.max(0, raw['consecutivePreempted'] as number) }
       : {}),
-    ...(defects.length > 0 ? { defects } : {})
+    ...(defects.length > 0 ? { defects } : {}),
+    // The history is the duplicate guard's only source. A record written before the history existed seeds it
+    // from `lastRun` **once** — and the key is written from then on, so an explicitly emptied history (a human
+    // running `clear-duplicate --all`) is not re-seeded on the next read.
+    ...(Array.isArray(raw['recentRuns'])
+      ? { recentRuns: parseRecentRuns(raw['recentRuns']) }
+      : typeof (raw['lastRun'] as Record<string, unknown> | null)?.['briefHash'] === 'string'
+        ? {
+          recentRuns: [{
+            briefHash: String((raw['lastRun'] as Record<string, unknown>)['briefHash']),
+            verdict: typeof (raw['lastRun'] as Record<string, unknown>)['verdict'] === 'string' ? String((raw['lastRun'] as Record<string, unknown>)['verdict']) : 'unknown',
+            at: typeof (raw['lastRun'] as Record<string, unknown>)['endedAt'] === 'string' ? String((raw['lastRun'] as Record<string, unknown>)['endedAt']) : '',
+            cardStatus: typeof raw['lastCardStatus'] === 'string' ? raw['lastCardStatus'] : null
+          }]
+        }
+        : {})
   };
+}
+
+/** Lenient on read: a malformed entry is dropped, not turned into a defective record — history is not identity. */
+function parseRecentRuns(value: unknown[]): RegistryBriefRun[] {
+  const out: RegistryBriefRun[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    if (typeof entry['briefHash'] !== 'string' || entry['briefHash'] === '') continue;
+    out.push({
+      briefHash: entry['briefHash'],
+      verdict: typeof entry['verdict'] === 'string' ? entry['verdict'] : 'unknown',
+      at: typeof entry['at'] === 'string' ? entry['at'] : '',
+      cardStatus: typeof entry['cardStatus'] === 'string' ? entry['cardStatus'] : null
+    });
+  }
+  return out.slice(-MAX_RECENT_RUNS);
 }
 
 /**
@@ -218,17 +268,35 @@ export function clearPending(record: RegistryRecordV2, updatedAt: string): Regis
  * the decision of what to do with it belongs to the caller, and for a spawn whose id is unknown the answer
  * is "do not retry blindly".
  */
+/**
+ * How long the attempt has been running, or `Infinity` when that cannot be established.
+ *
+ * A `startedAt` in the future is not "a run that just began": the clock moved, the record was written by
+ * another machine, or someone edited it. Reading the negative age literally made a card defer forever, because
+ * every tick saw a run younger than the 60 s grace. Unknown age resolves to the conservative end — treat it as
+ * old, so the card goes through the overdue/unverified exits instead of wedging.
+ */
+export function pendingAgeMs(pending: RegistryPending, nowMs: number): number {
+  const started = Date.parse(pending.startedAt);
+  if (Number.isNaN(started)) return Number.POSITIVE_INFINITY;
+  const age = nowMs - started;
+  return age < 0 ? Number.POSITIVE_INFINITY : age;
+}
+
 export function pendingOverdue(record: RegistryRecordV2, nowMs: number, dispatchTimeoutMs: number): boolean {
   if (!record.pending) return false;
-  const started = Date.parse(record.pending.startedAt);
-  if (Number.isNaN(started)) return true;
-  return nowMs - started > dispatchTimeoutMs;
+  return pendingAgeMs(record.pending, nowMs) > dispatchTimeoutMs;
+}
+
+/** Pure: append one delivered brief to the bounded history the duplicate guard reads. */
+export function rememberRun(record: RegistryRecordV2, run: RegistryBriefRun): RegistryRecordV2 {
+  const history = [...(record.recentRuns ?? []), run].slice(-MAX_RECENT_RUNS);
+  return { ...record, recentRuns: history };
 }
 
 /** §2.1 rule 4: exact identifier match first, and only a **NEW-ISSUE** dispatch may fall back to any record of
  * the same project. A `control` event for an unknown card must not be handed the project's current session:
- * that would resume one issue's conversation for another's command. */
-export function recordForIdentifier(registry: RegistryV2, projectId: string, identifier: string, kind: 'new-issue' | 'control' = 'new-issue'): RegistryRecordV2 | null {
+ * that would resume one issue's conversation for another's command. */export function recordForIdentifier(registry: RegistryV2, projectId: string, identifier: string, kind: 'new-issue' | 'control' = 'new-issue'): RegistryRecordV2 | null {
   const exact = registry.agents.find((agent) => agent.issueIds.includes(identifier));
   if (exact) return exact;
   if (kind === 'control') return null;

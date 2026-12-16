@@ -2,6 +2,7 @@ import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, 
 import { readRegularFile } from './process.js';
 import { releaseClaim } from './release.js';
 import { runDoubaoCard, type DoubaoRunRequest } from './doubao-run.js';
+import { timingsForDispatch } from './locks.js';
 import { buildBrief } from './brief.js';
 import type { LinearComment, LinearIssue, Registry } from './types.js';
 import { join } from 'node:path';
@@ -164,6 +165,10 @@ export const doubaoDispatcher: Dispatcher = {
       ...(context.cardStatus === undefined ? {} : { cardStatus: context.cardStatus }),
       dryRun: context.dryRun,
       timeoutMs: context.timeoutMs,
+      // The lock has to be judged by the budget this card is actually allowed to use. Left at the default,
+      // a legitimate 60-minute run was reclaimed by the `acquiredAt` backstop at minute 30 and two writers
+      // shared the workspace. `timingsForDispatch` also shortens the heartbeat for short cards.
+      lockOptions: { timings: timingsForDispatch(context.timeoutMs) },
       now: () => context.nowMs,
       ...(context.runDoubao === undefined ? {} : { run: context.runDoubao }),
       ...(context.listing === undefined ? {} : { listing: context.listing })

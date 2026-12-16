@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { SessionMissingError, type Dispatch } from './dispatch.js';
 import { DoubaoListingDeferred, type DoubaoDispatchOutcome } from './doubao-dispatch.js';
-import { clearPreemptionStreak, runDoubaoCard, type DoubaoRunRequest } from './doubao-run.js';
+import { clearDuplicateBrief, clearPreemptionStreak, runDoubaoCard, type DoubaoRunRequest } from './doubao-run.js';
 import { acquireLock, releaseAll } from './locks.js';
 import { readRegistry, writeRegistry, type RegistryV2 } from './registry-store.js';
 
@@ -268,13 +268,18 @@ test('two preemptions in a row stop the card instead of looping', async () => {
   try {
     const listing = async () => ({ complete: true as const, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: '2026-12-16T00:00:00Z', cwd: null }] });
     const preempted = async (): Promise<DoubaoDispatchOutcome> => ({ ...ok('38459709161696514'), mode: 'resume', requestedSessionId: '38459709161696514', verdict: 'preempted', result: { verdict: 'preempted', sessionId: '38459709161696514', content: null, codes: [], denials: [], stdoutTail: '', reason: 'interrupted' } });
-    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
-    const first = await runDoubaoCard(request({ workspaceDir: dir, listing, run: preempted }));
+    // Each attempt is one tick later. The settling grace now covers *every* pending, not just the ones with no
+    // session id, so a retry inside 60 s is deferred on purpose (the double-writer fix); the streak is what
+    // this test is about, so the clock steps past the grace instead.
+    let clock = Date.now();
+    const tick = () => { clock += 61_000; return clock; };
+    await runDoubaoCard(request({ workspaceDir: dir, now: () => clock, run: async () => ok('38459709161696514') }));
+    const first = await runDoubaoCard(request({ workspaceDir: dir, now: tick, listing, run: preempted }));
     assert.equal(first.outcome === 'dispatched' ? first.verdict : '', 'preempted');
-    const second = await runDoubaoCard(request({ workspaceDir: dir, listing, run: preempted }));
+    const second = await runDoubaoCard(request({ workspaceDir: dir, now: tick, listing, run: preempted }));
     assert.equal(second.outcome === 'dispatched' ? second.verdict : '', 'preempted');
     let called = false;
-    const third = await runDoubaoCard(request({ workspaceDir: dir, listing, run: async () => { called = true; return preempted(); } }));
+    const third = await runDoubaoCard(request({ workspaceDir: dir, now: tick, listing, run: async () => { called = true; return preempted(); } }));
     assert.equal(third.outcome, 'refused');
     assert.match(third.outcome === 'refused' ? third.reason : '', /PREEMPTED_ESCALATE/);
     assert.equal(called, false);
@@ -421,5 +426,131 @@ test('clear-streak zeroes the counter and nothing else, so the card can be dispa
     const again = await clearPreemptionStreak(dir, 'NIN-123', { host });
     assert.equal(again.changed, false);
     assert.match(again.reason, /NO_STREAK/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('A → B → A is refused: the duplicate guard reads history, not just the last run', async () => {
+  const dir = await workspace();
+  try {
+    const run = async (): Promise<DoubaoDispatchOutcome> => ok('38459709161696514');
+    const card = (message: string) => request({
+      workspaceDir: dir,
+      dispatch: { ...dispatch, message },
+      cardStatus: 'Backlog',
+      run
+    });
+    assert.equal((await runDoubaoCard(card('NEW-ISSUE P-NIN-22 A'))).outcome, 'dispatched');
+    assert.equal((await runDoubaoCard(card('NEW-ISSUE P-NIN-22 B'))).outcome, 'dispatched');
+    const again = await runDoubaoCard(card('NEW-ISSUE P-NIN-22 A'));
+    assert.equal(again.outcome, 'refused');
+    assert.match(again.outcome === 'refused' ? again.reason : '', /DUPLICATE_BRIEF/);
+    assert.match(again.outcome === 'refused' ? again.reason : '', /clear-duplicate NIN-123/, 'the refusal names the human exit');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('clear-duplicate is the human exit from DUPLICATE_BRIEF', async () => {
+  const dir = await workspace();
+  try {
+    const run = async (): Promise<DoubaoDispatchOutcome> => ok('38459709161696514');
+    const card = (message = 'NEW-ISSUE P-NIN-22') => request({ workspaceDir: dir, dispatch: { ...dispatch, message }, cardStatus: 'Backlog', run });
+    assert.equal((await runDoubaoCard(card())).outcome, 'dispatched');
+    assert.equal((await runDoubaoCard(card())).outcome, 'refused', 'the same brief on an unchanged card is not work');
+    // Default: forget only the last delivered brief.
+    const cleared = await clearDuplicateBrief(dir, 'NIN-123', { host });
+    assert.equal(cleared.changed, true);
+    assert.match(cleared.reason, /CLEARED/);
+    assert.equal((await runDoubaoCard(card())).outcome, 'dispatched', 'the same brief may be sent again once a human said so');
+    assert.equal((await runDoubaoCard(card('NEW-ISSUE P-NIN-22 other'))).outcome, 'dispatched', 'a changed brief is always work');
+    // --all forgets the whole history, and the emptied history survives the next read (no re-seeding).
+    const empty = await clearDuplicateBrief(dir, 'NIN-123', { host, all: true });
+    assert.equal(empty.changed, true);
+    assert.match(empty.reason, /forgot 2 brief/);
+    assert.equal((await runDoubaoCard(card())).outcome, 'dispatched');
+    const nothing = await clearDuplicateBrief(dir, 'NIN-999', { host });
+    assert.equal(nothing.changed, false);
+    assert.match(nothing.reason, /NOT_FOUND/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a legacy hash is not a duplicate proof, so the upgrade re-dispatches at most once instead of refusing forever', async () => {
+  const dir = await workspace();
+  try {
+    const run = async (): Promise<DoubaoDispatchOutcome> => ok('38459709161696514');
+    assert.equal((await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Backlog', run }))).outcome, 'dispatched');
+    const path = join(dir, 'agent-registry.json');
+    const read = await readRegistry(path);
+    assert.equal(read.ok, true);
+    if (!read.ok) return;
+    const legacy: RegistryV2 = {
+      ...read.registry,
+      agents: read.registry.agents.map((agent) => {
+        const { recentRuns: _dropped, ...rest } = agent;
+        return { ...rest, lastRun: agent.lastRun === null ? null : { ...agent.lastRun, briefHash: 'hash31:deadbeef' } };
+      })
+    };
+    await writeRegistry(path, legacy);
+    const result = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Backlog', run }));
+    assert.equal(result.outcome, 'dispatched', 'cannot compare ≠ duplicate');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a fresh pending defers even when it already names its session, closing the resume double-writer window', async () => {
+  const dir = await workspace();
+  try {
+    const listing = async () => ({ complete: true as const, sessions: [{ sessionId: '38459709161696514', title: null, updatedAt: '2026-12-16T00:00:00Z', cwd: null }] });
+    await runDoubaoCard(request({ workspaceDir: dir, run: async () => ok('38459709161696514') }));
+    // A preempted resume leaves `pending` behind on purpose; the next tick must not judge it before it settles.
+    await runDoubaoCard(request({ workspaceDir: dir, listing, run: async () => ({ ...ok('38459709161696514'), mode: 'resume', requestedSessionId: '38459709161696514', verdict: 'preempted', result: { verdict: 'preempted', sessionId: '38459709161696514', content: null, codes: [], denials: [], stdoutTail: '', reason: 'interrupted' } }) }));
+    const immediate = await runDoubaoCard(request({ workspaceDir: dir, listing, run: async () => ok('38459709161696514') }));
+    assert.equal(immediate.outcome, 'deferred');
+    assert.match(immediate.outcome === 'deferred' ? immediate.reason : '', /PENDING_SETTLING/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('clear-duplicate --hash releases the brief the refusal is about, not just the newest one', async () => {
+  const dir = await workspace();
+  try {
+    const run = async (): Promise<DoubaoDispatchOutcome> => ok('38459709161696514');
+    const card = (message: string) => request({ workspaceDir: dir, dispatch: { ...dispatch, message }, cardStatus: 'Backlog', run });
+    await runDoubaoCard(card('NEW-ISSUE P-NIN-22 A'));
+    await runDoubaoCard(card('NEW-ISSUE P-NIN-22 B'));
+    const refused = await runDoubaoCard(card('NEW-ISSUE P-NIN-22 A'));
+    const reason = refused.outcome === 'refused' ? refused.reason : '';
+    // The refusal prints the exact hash it is about — on A → B → A the newest entry is B, so dropping "the last
+    // one" would release B and leave A still refused. This is the exit the message points at.
+    const hash = /--hash (sha256:[0-9a-f]{64})/.exec(reason)?.[1];
+    assert.ok(hash, 'the refusal names the hash, not just the subcommand');
+    const cleared = await clearDuplicateBrief(dir, 'NIN-123', { host, hash });
+    assert.equal(cleared.changed, true);
+    assert.match(cleared.reason, /forgot 1 brief/);
+    assert.equal((await runDoubaoCard(card('NEW-ISSUE P-NIN-22 A'))).outcome, 'dispatched', 'A is released');
+    assert.equal((await runDoubaoCard(card('NEW-ISSUE P-NIN-22 B'))).outcome, 'refused', 'B was not collateral damage');
+    const missing = await clearDuplicateBrief(dir, 'NIN-123', { host, hash: 'sha256:' + '0'.repeat(64) });
+    assert.equal(missing.changed, false);
+    assert.match(missing.reason, /NOT_FOUND/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a pending whose startedAt is in the future is not treated as "just started" forever', async () => {
+  const dir = await workspace();
+  try {
+    const spawned = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Backlog', run: async () => ok('38459709161696514') }));
+    assert.equal(spawned.outcome, 'dispatched');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.ok(read.ok);
+    const record = read.registry.agents[0]!;
+    const future = new Date(Date.now() + 60 * 60_000).toISOString();
+    await writeRegistry(join(dir, 'agent-registry.json'), {
+      ...read.registry,
+      agents: [{
+        ...record,
+        pending: { phase: 'spawned', kind: 'spawn', dispatchId: 'd-future', attempt: 1, briefHash: 'sha256:' + 'a'.repeat(64), startedAt: future, host, pid: null, sessionId: null }
+      }]
+    });
+    // Read literally, `now - startedAt` is negative and stays "younger than the 60 s grace" on every tick, so
+    // the card deferred forever. An unknown (future) age is treated as old instead.
+    const outcome = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Backlog', run: async () => ok('38459709161696514') }));
+    assert.notEqual(outcome.outcome, 'deferred');
+    assert.match(outcome.outcome === 'refused' ? outcome.reason : '', /PENDING_OVERDUE/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

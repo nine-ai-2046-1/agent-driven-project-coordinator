@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { LockBusy, acquireAll, acquireLock, lockPath, releaseAll, staleReason, type ProcessProbe, type LockToken } from './locks.js';
+import { LockBusy, acquireAll, acquireLock, assertTimings, DEFAULT_LOCK_TIMINGS, lockPath, releaseAll, staleReason, timingsForDispatch, type ProcessProbe, type LockToken } from './locks.js';
 
 const host = 'test-host';
 const timings = { dispatchTimeoutMs: 60_000, heartbeatIntervalMs: 1_000 };
@@ -222,5 +222,53 @@ test('the fixed order is workspace first, then issue ids sorted, and a failure r
     assert.deepEqual(all.map((handle) => handle.token.issueId), [null, 'NIN-1', 'NIN-3']);
     await releaseAll(all);
     assert.equal(existsSync(lockPath(locks, 'workspace')), false);
+  } finally { await rm(locks, { recursive: true, force: true }); }
+});
+
+test('timings are refused when three silent beats outlast a legal dispatch', () => {
+  // The old check only compared heartbeat ≤ dispatch, which passes here — and that is the bug: a 5-minute
+  // heartbeat means a live 10-minute run is silent long enough to be judged stale on the third beat.
+  assert.throws(() => assertTimings({ dispatchTimeoutMs: 60 * 60_000, heartbeatIntervalMs: 25 * 60_000 }), /LOCK_TIMINGS: heartbeatIntervalMs/);
+  assert.doesNotThrow(() => assertTimings({ dispatchTimeoutMs: 60 * 60_000, heartbeatIntervalMs: 30_000 }));
+  assert.doesNotThrow(() => assertTimings({ dispatchTimeoutMs: 90_000, heartbeatIntervalMs: 30_000 }));
+});
+
+test('a 60-minute dispatch is not reclaimed by a 30-minute-old backstop (regression, NIN-543)', () => {
+  // The reported bug: the backstop was 2 x the *reader's* 15-minute default, so a legitimate 40-minute card was
+  // judged stale at minute 30 while its heartbeat was perfectly fresh — and a second writer took the workspace.
+  const now = 10 * 60 * 60_000;
+  const fresh = now - 100;
+  const held30 = { acquiredAt: new Date(now - 31 * 60_000).toISOString(), heartbeatAt: new Date(fresh).toISOString() };
+  // The holder recorded the budget it is really working under.
+  assert.equal(staleReason(token({ ...held30, dispatchTimeoutMs: 60 * 60_000 }), fresh, now, timingsForDispatch(60 * 60_000), probe(true), host), null);
+  // Even a reader still carrying the old 15-minute default must not shorten someone else's 60-minute run.
+  assert.equal(staleReason(token({ ...held30, dispatchTimeoutMs: 60 * 60_000 }), fresh, now, { dispatchTimeoutMs: 15 * 60_000, heartbeatIntervalMs: 30_000 }, probe(true), host), null);
+  // A three-hour card is judged by its own three hours, not by the reader's hour.
+  const held2h = { acquiredAt: new Date(now - 2 * 60 * 60_000).toISOString() };
+  assert.equal(staleReason(token({ ...held2h, dispatchTimeoutMs: 3 * 60 * 60_000 }), fresh, now, timingsForDispatch(60 * 60_000), probe(true), host), null);
+  // The backstop still exists: a hung-but-beating holder past twice its own budget is reclaimed.
+  const held3h = { acquiredAt: new Date(now - 3 * 60 * 60_000).toISOString() };
+  assert.equal(staleReason(token({ ...held3h, dispatchTimeoutMs: 60 * 60_000 }), fresh, now, timingsForDispatch(60 * 60_000), probe(true), host), 'acquired-at-backstop');
+});
+
+test('the holder records its timings, and a short dispatch gets a heartbeat that fits', async () => {
+  // `assertTimings` demands 3 x heartbeat ≤ dispatch. A `timeout:30s` card would fail it with a 30-second
+  // heartbeat, so the beat has to shrink with the budget instead of the card being refused.
+  const short = timingsForDispatch(30_000);
+  assert.equal(short.heartbeatIntervalMs, 10_000);
+  assert.doesNotThrow(() => assertTimings(short));
+  assert.doesNotThrow(() => assertTimings(timingsForDispatch(30_000)));
+  assert.equal(timingsForDispatch(8 * 60 * 60_000).heartbeatIntervalMs, DEFAULT_LOCK_TIMINGS.heartbeatIntervalMs, 'a long budget keeps the normal beat');
+
+  const locks = await dir();
+  try {
+    const handle = await acquireLock(locks, 'workspace', null, { host, probe: probe(true), timings: short });
+    const onDisk = JSON.parse(await readFile(lockPath(locks, 'workspace'), 'utf8')) as LockToken;
+    assert.equal(onDisk.dispatchTimeoutMs, 30_000);
+    assert.equal(onDisk.heartbeatIntervalMs, 10_000);
+    assert.equal(handle.token.dispatchTimeoutMs, 30_000, 'the in-memory token carries the same budget');
+    await handle.release();
+    // A 0.2.x token has neither field and must still be judged (by the reader's policy).
+    assert.equal(staleReason(token({ acquiredAt: new Date(0).toISOString() }), 0, 10 * 60 * 60_000, timings, probe(true), host), 'acquired-at-backstop');
   } finally { await rm(locks, { recursive: true, force: true }); }
 });

@@ -11,7 +11,14 @@ export interface Dispatch { issueId?: string; projectId: string; message: string
 
 /** One job took 9m27s on a real machine; 30m leaves head-room without blocking the queue forever. */
 export const DEFAULT_BUSY_TTL_MS = 30 * 60_000;
-export const DEFAULT_DISPATCH_TIMEOUT_MS = 15 * 60_000;
+/**
+ * 60 minutes, not 15. Real Doubao work includes provisioning and long builds: a card that legitimately needs
+ * 40 minutes used to be killed mid-flight (and then needed a settle plus a re-dispatch), which costs far more
+ * than waiting. The watcher is serial, so the cost of this default is latency for the cards behind — that is
+ * why three layers exist on top of it: `--dispatch-timeout`, `watcher-runtime.json` (re-read every tick, no
+ * restart), and a per-card `timeout:<duration>` label.
+ */
+export const DEFAULT_DISPATCH_TIMEOUT_MS = 60 * 60_000;
 
 export function compareIssues(a: LinearIssue, b: LinearIssue): number {
   return Date.parse(a.createdAt) - Date.parse(b.createdAt) || numericIdentifier(a.identifier) - numericIdentifier(b.identifier) || a.identifier.localeCompare(b.identifier);

@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 import { DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, type Dispatch } from './dispatch.js';
 import { dispatchDoubao, DoubaoListingDeferred, listDoubaoSessions, type DoubaoDispatchOutcome, type DoubaoVerdict, type SessionListing } from './doubao-dispatch.js';
-import { LockBusy, acquireAll, assertAllHeld, releaseAll, type AcquireOptions } from './locks.js';
+import { LockBusy, LockIoError, acquireAll, assertAllHeld, releaseAll, type AcquireOptions } from './locks.js';
 import { guardDispatch, isClosedStatus, reopenRecord, resolveUnverified, stateForVerdict, sweepRecord } from './session-lifecycle.js';
-import { adoptIdentifier, clearPending, pendingOverdue, readRegistry, recordForIdentifier, withPending, writeRegistry, type RegistryPending, type RegistryRecordV2, type RegistryRun, type RegistryV2 } from './registry-store.js';
+import { adoptIdentifier, clearPending, pendingAgeMs, pendingOverdue, readRegistry, recordForIdentifier, rememberRun, withPending, writeRegistry, type RegistryPending, type RegistryRecordV2, type RegistryRun, type RegistryV2 } from './registry-store.js';
 
 /**
  * One card, one dispatch — the piece that puts the record, the lock and the CLI call in the order §4.1
@@ -120,6 +120,43 @@ function briefHashOf(message: string): string {
   return `sha256:${createHash('sha256').update(message).digest('hex')}`;
 }
 
+/**
+ * Only a hash written by this version can be compared. 0.2.x stored a 32-bit fold, and a legacy digest never
+ * equals a sha256 one, so before the migration every delivered brief looked new: the upgrade could re-dispatch
+ * one card once. That is why the guard ignores foreign-format history *explicitly* instead of pretending the
+ * card never ran — the honest reading of "cannot compare" is "not a duplicate proof", not "same".
+ */
+export function isCurrentBriefHash(hash: string | null | undefined): hash is string {
+  return typeof hash === 'string' && /^sha256:[0-9a-f]{64}$/.test(hash);
+}
+
+interface DeliveredBrief { briefHash: string; verdict: string; cardStatus: string | null; at: string }
+
+/**
+ * Everything this card is known to have delivered, from the bounded history plus the last run. `lastRun` is
+ * folded in because a record written by an older version has no history at all, and `recentRuns` is the fix for
+ * A→B→A: with only `lastRun`, running A, then B, then A again re-dispatched A.
+ */
+function deliveredBriefs(record: RegistryRecordV2): DeliveredBrief[] {
+  // `lastRun` is folded into the history once, on read (see `normaliseRecord`), not here: folding it on every
+  // call made `clear-duplicate` impossible, because the entry it had just removed came straight back.
+  // A legacy hash is not comparable to a sha256 one; comparing them would only ever say "different".
+  return (record.recentRuns ?? [])
+    .filter((run) => isCurrentBriefHash(run.briefHash))
+    .map((run) => ({ briefHash: run.briefHash, verdict: run.verdict, cardStatus: run.cardStatus, at: run.at }));
+}
+
+/** Lock failures are three different operator conversations, so the caller has to be able to tell them apart. */
+export function classifyLockFailure(error: unknown): { kind: 'busy' | 'io' | 'other'; reason: string } {
+  if (error instanceof LockBusy) return { kind: 'busy', reason: error.message };
+  if (error instanceof LockIoError) {
+    // A permission/IO failure is *not* another owner: releasing the lock and letting the next process in is
+    // the one reaction that is unsafe, so it becomes a refusal that names the file and the errno.
+    return { kind: 'io', reason: `LOCK_IO: ${error.file} (${error.code}) — the lock cannot be read on this host; fix permissions/disk before the next tick` };
+  }
+  return { kind: 'other', reason: error instanceof Error ? error.message : String(error) };
+}
+
 type EvidenceStep =
   | { step: 'ready'; record: RegistryRecordV2; note?: string }
   /** A refusal may still be a *fact about the record*: `updated_at` moved, so the record must be rewritten. */
@@ -232,12 +269,15 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
 
   // The lock host must be the same identity the record uses: a mismatched host makes a live lock look stale.
   const locks = await acquireAll(request.workspaceDir, [request.identifier], { host, ...request.lockOptions }).catch((error: unknown) => {
-    if (error instanceof LockBusy) return error;
-    throw error;
+    const failure = classifyLockFailure(error);
+    if (failure.kind === 'other') throw error;
+    return failure;
   });
-  if (locks instanceof LockBusy) {
+  if (!Array.isArray(locks)) {
     // Deferred, never dropped: the workspace lock is the one that makes a serial second issue wait its turn.
-    return { outcome: 'deferred', reason: `workspace busy: ${locks.message}` };
+    // An IO failure is a refusal instead, because "cannot read the lock" is not "someone else is running".
+    if (locks.kind === 'busy') return { outcome: 'deferred', reason: `workspace busy: ${locks.reason}` };
+    return { outcome: 'refused', reason: locks.reason };
   }
 
   try {
@@ -264,9 +304,12 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     // A `pending` this fresh is still settling: the child may be inside its first `--list`, and resolving it
     // now would read "not in the listing yet" as "never started". Deferring one tick costs nothing and is the
     // only reading that is honest at t+2s.
-    // Only for a pending that has no id yet: a spawned pending names its session, so the listing can answer for
-    // it immediately, while an intent-only pending is the one whose absence from the listing means nothing.
-    if (record !== null && record.pending !== null && record.pending.sessionId == null && now() - Date.parse(record.pending.startedAt) < SETTLING_GRACE_MS) {
+    //
+    // This used to apply only to a pending with **no** session id. That left the resume window open: a run
+    // that had just ended could be judged `unverified` on a listing whose `updated_at` had not advanced yet,
+    // and the reconcile retry then started a second writer on a conversation the first one may still have been
+    // flushing. The grace applies to every pending; a settled run is unaffected because it has none.
+    if (record !== null && record.pending !== null && pendingAgeMs(record.pending, now()) < SETTLING_GRACE_MS) {
       return { outcome: 'deferred', reason: `PENDING_SETTLING: attempt ${String(record.pending.attempt)} started ${String(record.pending.startedAt)}; waiting for it to report before reading the listing` };
     }
 
@@ -310,10 +353,13 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     // the tick came round again" case is refused.
     const briefHash = briefHashOf(request.dispatch.message);
     // Both statuses must be *known* to be equal: an unknown status cannot prove the card is unchanged, and a
-    // guard that fires on "unknown" would refuse legitimate work.
-    const sameCard = typeof request.cardStatus === 'string' && record?.lastCardStatus === request.cardStatus;
-    if (record?.lastRun?.briefHash === briefHash && sameCard && (record.lastRun.verdict === 'success' || record.lastRun.verdict === 'degraded')) {
-      return { outcome: 'refused', reason: `DUPLICATE_BRIEF: ${request.identifier} already ran this exact brief (${briefHash}) with the card still at ${request.cardStatus ?? '(unknown)'}; the card has to change before it is dispatched again` };
+    // guard that fires on "unknown" would refuse legitimate work. The history is checked, not just `lastRun`,
+    // so A → B → A is refused instead of re-running A.
+    if (typeof request.cardStatus === 'string') {
+      const duplicate = record === null ? undefined : deliveredBriefs(record).find((entry) => entry.briefHash === briefHash && entry.cardStatus === request.cardStatus && (entry.verdict === 'success' || entry.verdict === 'degraded'));
+      if (duplicate !== undefined) {
+        return { outcome: 'refused', reason: `DUPLICATE_BRIEF: ${request.identifier} already ran this exact brief (${briefHash}) at ${duplicate.at ?? 'an earlier tick'} with the card still at ${request.cardStatus}; move the card or run \`watcher.sh clear-duplicate ${request.identifier} --hash ${briefHash}\` if the retry is intentional` };
+      }
     }
     const mode: 'spawn' | 'resume' = guard.mode;
     const resumeId = mode === 'resume' ? record?.sessionId ?? undefined : undefined;
@@ -396,7 +442,7 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     const echoMismatch = outcome.requestedSessionId !== null && outcome.result !== null && outcome.result.sessionId !== outcome.requestedSessionId;
     settledRun.contextTrust = drift !== null ? 'external-activity' : echoMismatch ? 'suspect' : clean ? 'clean' : 'unknown';
     if (drift !== null) note = `CONTEXT_EXTERNAL_ACTIVITY: ${drift}; the brief was delivered, but the context is shared with someone else`;
-    const settled: RegistryRecordV2 = {
+    const settled: RegistryRecordV2 = rememberRun({
       ...withIntent,
       sessionId,
       state: stateForVerdict(verdict),
@@ -409,7 +455,10 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       consecutivePreempted: verdict === 'preempted' ? preemptedSoFar + 1 : verdict === 'unverified' ? preemptedSoFar : 0,
       lastCardStatus: request.cardStatus ?? null,
       ...(clean ? { contextBaselineAt: await baselineAfter(listing, sessionId) } : {})
-    };
+    },
+    // The history the duplicate guard reads. It has to be written on every settled run, including the
+    // failures: a `preempted` brief that later succeeds must still be visible as "already sent".
+    { briefHash, verdict, at: finishedAt, cardStatus: request.cardStatus ?? null });
     // An `unverified` verdict is the evidence chain, not the end of it: the pending marker stays so the next
     // tick resolves §2.3.1 against the listing instead of spawning a second conversation for this card.
     const next = verdict === 'unverified' || verdict === 'preempted' ? { ...settled } : clearPending(settled, finishedAt);
@@ -430,6 +479,63 @@ function upsert(agents: RegistryRecordV2[], record: RegistryRecordV2): RegistryR
 }
 
 /**
+ * The human exit from `DUPLICATE_BRIEF`. The refusal is derived from history, so the only way out used to be
+ * hand-editing `agent-registry.json` — the same dead end `PREEMPTED_ESCALATE` had before `clear-streak`.
+ *
+ * It forgets delivered briefs and nothing else: the session, the state, the baseline and the attempt trail stay,
+ * because "somebody decided to send it again" is not "this card is new". `all` clears the whole history; without
+ * it only the **last** entry is dropped, which is the narrow case an operator usually means.
+ */
+export async function clearDuplicateBrief(workspaceDir: string, identifier: string, options: { host?: string; now?: () => number; all?: boolean; hash?: string } = {}): Promise<{ changed: boolean; reason: string }> {
+  const host = options.host ?? hostname();
+  const now = options.now ?? Date.now;
+  const locks = await acquireAll(workspaceDir, [identifier], { host }).catch((error: unknown) => {
+    const failure = classifyLockFailure(error);
+    if (failure.kind === 'other') throw error;
+    return failure;
+  });
+  if (!Array.isArray(locks)) return { changed: false, reason: failureReason(locks) };
+  try {
+    const path = `${workspaceDir}/${REGISTRY_FILE}`;
+    const read = await readRegistry(path);
+    if (!read.ok) return { changed: false, reason: `REGISTRY_${read.reason.toUpperCase()}: ${read.detail}` };
+    const record = read.registry.agents.find((agent) => agent.issueIds.includes(identifier));
+    if (!record) return { changed: false, reason: `NOT_FOUND: no record for ${identifier}` };
+    const history = record.recentRuns ?? [];
+    if (history.length === 0) return { changed: false, reason: `NO_HISTORY: ${identifier} has no recorded briefs` };
+    const at = new Date(now()).toISOString();
+    // `--hash` exists because "drop the last one" was the wrong default for the case the refusal is about: on
+    // A → B → A the newest entry is B, so clearing it did not release A and the operator had to reach for
+    // `--all`. The refusal message prints the exact hash, so the exit it names now actually works.
+    let kept: typeof history;
+    if (options.hash !== undefined) {
+      const prefix = options.hash.trim();
+      kept = history.filter((entry) => !entry.briefHash.startsWith(prefix));
+      if (kept.length === history.length) return { changed: false, reason: `NOT_FOUND: ${identifier} has no recorded brief matching ${prefix}` };
+    } else if (options.all === true) {
+      kept = [];
+    } else {
+      kept = history.slice(0, -1);
+    }
+    const dropped = history.length - kept.length;
+    // `lastRun` is left alone on purpose: it is the audit trail (`REQUIRE`d by `normaliseRecord`), and nulling
+    // it turned a cleared card into `RECORD_DEFECTIVE`. The guard reads `recentRuns` only.
+    const next: RegistryRecordV2 = { ...record, recentRuns: kept, updatedAt: at };
+    await assertAllHeld(locks);
+    await writeRegistry(path, { ...read.registry, workspace: workspaceDir, agents: read.registry.agents.map((agent) => (agent === record ? next : agent)) });
+    return { changed: true, reason: `CLEARED: ${identifier} forgot ${String(dropped)} brief(s); the next tick may dispatch the same brief again` };
+  } finally {
+    await releaseAll(locks);
+  }
+}
+
+function failureReason(failure: { kind: 'busy' | 'io' | 'other'; reason: string }): string {
+  if (failure.kind === 'busy') return `LOCK_BUSY: ${failure.reason}`;
+  if (failure.kind === 'io') return failure.reason;
+  return `LOCK_ERROR: ${failure.reason}`;
+}
+
+/**
  * The human exit from `PREEMPTED_ESCALATE` (§4.3.1 step 3 ends with "a human decided"). It only clears the
  * counter — the conversation, the state and the attempt trail stay, because the point of the escalation was
  * that somebody looked, not that the card was reset to "new".
@@ -438,10 +544,11 @@ export async function clearPreemptionStreak(workspaceDir: string, identifier: st
   const host = options.host ?? hostname();
   const now = options.now ?? Date.now;
   const locks = await acquireAll(workspaceDir, [identifier], { host }).catch((error: unknown) => {
-    if (error instanceof LockBusy) return error;
-    throw error;
+    const failure = classifyLockFailure(error);
+    if (failure.kind === 'other') throw error;
+    return failure;
   });
-  if (locks instanceof LockBusy) return { changed: false, reason: `LOCK_BUSY: ${locks.message}` };
+  if (!Array.isArray(locks)) return { changed: false, reason: failureReason(locks) };
   try {
     const path = `${workspaceDir}/${REGISTRY_FILE}`;
     const read = await readRegistry(path);
