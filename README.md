@@ -110,6 +110,7 @@ The full protocol is [COORDINATOR.md](./COORDINATOR.md).
 | `shared/` | protocol, agents, skills, commands, and kit docs |
 | `integrations/linear-watcher/` | bundled folder-local polling engine |
 | `docs/SETUP.md` | complete installation, operation, and troubleshooting |
+| `docs/STATUS-CONTRACT.md` | what each of the 15 Linear statuses means to the watcher, and the three ways a handoff goes silent |
 | `docs/SECURITY.md` | consolidated threat model, findings, and acceptance evidence |
 
 Checkout-local `integrations/setup.sh` remains a compatibility/development path; `adpc setup` is the supported global entrypoint.
