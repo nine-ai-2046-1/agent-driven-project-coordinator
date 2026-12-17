@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cp, chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -353,6 +353,10 @@ test('a dead process socket is refused with the exact remedy, and start works on
     const refused = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }).then(() => null, (error: Error) => error);
     assert.ok(refused !== null, 'a dead socket must refuse the command');
     assert.match(refused.message, /a dead adpc process left the lifecycle socket/);
+    // The remedy is quoted for a shell and does not claim to know that nothing is running — only that nobody answered.
+    assert.ok(refused.message.includes(`rm '${await lifecycleSocketPath(lockPath)}'`), 'the remedy is a copy-pasteable rm');
+    assert.match(refused.message, /Check first that no adpc command is running/);
+    assert.doesNotMatch(refused.message, /nothing is running/);
     assert.ok(refused.message.includes(`rm '${socketPath}'`), 'the error must carry the exact command');
     assert.ok(await socketExists(socketPath), 'the dead socket is left in place for a human, not deleted on a guess');
     await rm(socketPath, { force: true }); // the human's step, exactly as printed
@@ -429,16 +433,47 @@ function assertExclusive(log: string): void {
   }
 }
 
-test('eight processes racing one stale lock enter the critical section one at a time', { timeout: 90_000 }, async () => {
+// The starting point here is a *free* name, not a leftover: eight live commands contending for an unheld lock. Stale
+// takeover is not covered, and cannot be — acquire never reclaims. See the refused-and-removed test above for that.
+test('eight commands racing one free lock enter the critical section one at a time', { timeout: 90_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'adpc-lock-race-'));
   try {
     const lockPath = join(root, 'watcher-lifecycle.lock');
     const { failures } = await runLockChildren(8, lockPath, 120, root);
-    assert.deepEqual(failures, [], 'every reclaimer should eventually get the lock');
+    assert.deepEqual(failures, [], 'every contender should eventually get the lock');
     const log = await readFile(join(root, 'lock-log.txt'), 'utf8');
     assert.equal(log.split('\n').filter((line) => line !== '').length, 16, `every child must have written its own pair:\n${log}`);
     assertExclusive(log);
     assert.equal(await socketExists(await lifecycleSocketPath(lockPath)), false, 'the last holder releases and leaves nothing behind');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('the socket name does not move when the diagnostics file appears', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-lock-long-'));
+  const deep = join(root, ...Array.from({ length: 4 }, (_unused, index) => `segment-${String(index)}-${'x'.repeat(24)}`));
+  const link = join(root, 'link');
+  try {
+    await mkdir(deep, { recursive: true });
+    await symlink(deep, link);
+    const viaLink = join(link, 'watcher-lifecycle.lock');
+    assert.ok(Buffer.byteLength(`${viaLink}.sock`) > 100, 'the fixture has to take the long-path branch');
+    const before = await lifecycleSocketPath(viaLink);
+    assert.equal(await lifecycleSocketPath(join(deep, 'watcher-lifecycle.lock')), before, 'a symlinked parent and its target are one lock');
+    // The lock file is diagnostics and does not exist yet; writing it used to change the digest and split the lock in two.
+    await writeFile(viaLink, `${String(process.pid)} token\n`);
+    assert.equal(await lifecycleSocketPath(viaLink), before, 'creating the diagnostics file must not move the socket');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('release keeps a diagnostics file that no longer names us', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-lock-diag-'));
+  const lockPath = join(root, 'watcher-lifecycle.lock');
+  try {
+    const lock = await acquireLifecycleLock(lockPath);
+    // A successor got in (a human cleared our name, or the test fakes it) and wrote its own diagnostics.
+    await writeFile(lockPath, '999999 token\n');
+    await lock.release();
+    assert.equal(await readFile(lockPath, 'utf8'), '999999 token\n', 'the successor\'s diagnostics survive our release');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
