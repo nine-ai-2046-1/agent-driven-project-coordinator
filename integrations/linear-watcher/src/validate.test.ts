@@ -91,3 +91,15 @@ test('a projectless card parses as "no project" instead of aborting the listing 
   assert.equal(without?.projectId, '', 'absent project is an empty key, not a parse failure');
   assert.equal(without?.project, '');
 });
+
+test('"no project" stays narrow: blank and null are empty, a non-string is still a parse failure', () => {
+  const base = { id: 'u1', identifier: 'NIN-901', title: 't', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog' };
+  // A whitespace-only id would otherwise pass the `projectId === ''` filter downstream and become a fake project key.
+  const [blank, padded] = parseIssues({ issues: [{ ...base, projectId: '   ' }, { ...base, identifier: 'NIN-902', projectId: ' P-NIN-22 ' }] });
+  assert.equal(blank?.projectId, '');
+  assert.equal(padded?.projectId, 'P-NIN-22', 'a padded id is the same project, not a new one');
+  // The tolerance is for "the CLI said none", not for "the schema changed": a number or an object must still throw,
+  // or a real API change would quietly skip every card in scope and print a remedy that cannot help.
+  assert.throws(() => parseIssues({ issues: [{ ...base, projectId: 42 }] }), /projectId must be a string when present/);
+  assert.throws(() => parseIssues({ issues: [{ ...base, projectId: { id: 'x' } }] }), /projectId must be a string when present/);
+});

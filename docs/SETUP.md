@@ -103,7 +103,8 @@ The consequence is real: in all-projects mode **any** card assigned to the watch
 ### Every card in scope must belong to a project
 
 The watcher queues **per project**, so a card without one cannot be placed anywhere. A projectless card is
-skipped for that tick and named in the log:
+skipped and named in the log — once per change of the set, not once per tick, because a card nobody fixes would
+otherwise write a line every poll:
 
 ```
 linear-watcher: ISSUE_NO_PROJECT NIN-567 — not dispatched: the watcher queues per project,
@@ -123,6 +124,9 @@ the three watched lists (`queue: ['Backlog']`, `feedback: ['InProgress', 'InRevi
 `revision: ['ReviewRejected']` — `types.ts DEFAULT_STATUS_POLICY`), so a card left there is assigned to nobody's
 attention and waits for ever. `Todo` is the same dead end. `docs/STATUS-CONTRACT.md` §2 and §7 spell out the full
 table; the short version is *born in `Backlog`, picked in `Backlog`, handed back through a feedback status*.
+Both rules assume that policy and a card assigned to someone inside the watched scope — with a custom
+`--queue-status`, or with no assignee, the same card still goes nowhere, which is why the two flags are stated as
+the standard deployment's requirement rather than a guarantee.
 
 This is a hard rule for agents as well as humans: a card an agent files outside a project is invisible to every
 watcher and will sit there until someone notices. Creating the project first is normal — pick the project you are

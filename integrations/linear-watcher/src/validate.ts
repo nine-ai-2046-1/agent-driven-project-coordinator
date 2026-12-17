@@ -67,9 +67,15 @@ export function parseIssues(value: unknown): LinearIssue[] {
     // A card with no project is legal in Linear — `linear issue create` makes one unless you pass `--project` — and
     // it must never stop the tick. Throwing here turned one such card into `POLL_ERROR issues[0].projectId must be
     // a non-empty string` on every poll, so no card in scope was dispatched at all (2026-12-17, NIN-549/NIN-567).
-    // Empty means "no project": the watcher skips the card and names it once per tick.
+    // "Empty means no project" is deliberately narrow: absent, `null`, `''` and a blank string are the shapes the
+    // CLI uses for "none". Anything else non-string — a number, an object, a nested record — is a schema change we
+    // have not seen, and silently treating it as "no project" would skip every card in the listing while printing a
+    // remedy that does not apply. Those still throw, so a parser failure looks like a parser failure.
     const rawProjectId = item['projectId'];
-    const projectId = typeof rawProjectId === 'string' ? rawProjectId : '';
+    if (rawProjectId !== undefined && rawProjectId !== null && typeof rawProjectId !== 'string') {
+      throw new Error(`issues[${index}].projectId must be a string when present`);
+    }
+    const projectId = typeof rawProjectId === 'string' ? rawProjectId.trim() : '';
     if (projectId.includes('/')) throw new Error(`issues[${index}].projectId must be canonical`);
     return {
       id, uuid: text(item['uuid'] ?? id, `issues[${index}].uuid`), identifier,
@@ -224,6 +230,8 @@ export function parseState(value: unknown): WatcherState {
   // by the poll and read again on the next one; dropping them here made the dedupe per-process in practice, so a
   // runtime file that stayed broken still logged a line on every poll (PR #36 review, should-fix 2).
   const runtimeConfigProblem = typeof root['runtimeConfigProblem'] === 'string' && root['runtimeConfigProblem'].length > 0 ? root['runtimeConfigProblem'] : undefined;
+  const rawProjectless = root['projectlessReported'];
+  const projectlessReported = Array.isArray(rawProjectless) ? rawProjectless.filter((id): id is string => typeof id === 'string' && issueIdPattern.test(id)) : [];
   const timeoutConfigIgnored: Record<string, string> = {};
   const rawIgnoredConfig = root['timeoutConfigIgnored'];
   if (rawIgnoredConfig && typeof rawIgnoredConfig === 'object' && !Array.isArray(rawIgnoredConfig)) {
@@ -241,7 +249,7 @@ export function parseState(value: unknown): WatcherState {
       if (issueIdPattern.test(key) && Number.isSafeInteger(value) && (value as number) >= 0) consecutiveDeferred[key] = value as number;
     }
   }
-  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts, backlogDispatched, lastSeenStatus, backlogSeeded: root['backlogSeeded'] === true, cliVersion, versionWarnings, notes, ...(scopeCursor === undefined ? {} : { scopeCursor }), ...(Object.keys(consecutiveDeferred).length === 0 ? {} : { consecutiveDeferred }), ...(runtimeConfigProblem === undefined ? {} : { runtimeConfigProblem }), ...(Object.keys(timeoutConfigIgnored).length === 0 ? {} : { timeoutConfigIgnored }) };
+  return { version: 1, processedComments, pendingNewIssues, dispatchedNewIssues, observedBusyCounts, backlogDispatched, lastSeenStatus, backlogSeeded: root['backlogSeeded'] === true, cliVersion, versionWarnings, notes, ...(scopeCursor === undefined ? {} : { scopeCursor }), ...(Object.keys(consecutiveDeferred).length === 0 ? {} : { consecutiveDeferred }), ...(runtimeConfigProblem === undefined ? {} : { runtimeConfigProblem }), ...(Object.keys(timeoutConfigIgnored).length === 0 ? {} : { timeoutConfigIgnored }), ...(projectlessReported.length === 0 ? {} : { projectlessReported }) };
 }
 
 export function emptyState(): WatcherState {

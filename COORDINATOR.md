@@ -30,6 +30,8 @@ When the dispatcher or a worker creates a Linear issue, two rules are mechanical
 - **It must belong to a project.** `linear issue create` makes a projectless card unless `--project` is passed, and a projectless card is invisible to every watcher: the queue is keyed by project, so the tick skips it and logs `ISSUE_NO_PROJECT`. Create the project first (`linear project create`) if the work needs a new one, then file the card into it.
 - **It must start in `Backlog`.** `Triage` (the CLI default) and `Todo` are watched by nobody, so a card left in either is never picked up. Pass `--status Backlog`.
 
+Both rules hold under the default status policy (`queue: ['Backlog']`, `feedback: ['InProgress', 'InReview', 'ReviewRejected']`) and for a card assigned to someone inside the watcher's scope. A custom `--queue-status`, or a card nobody is assigned to, is a different thing — the two flags are what the standard deployment needs, not a universal guarantee.
+
 ```bash
 linear issue create --team NIN --project "Test" --status Backlog --title "..." --description-file body.md
 linear issue project set NIN-567 "Test"   # attach an existing projectless card

@@ -259,3 +259,80 @@ test('one projectless card does not stop the tick: the others still dispatch, an
     assert.match(line, /linear issue project set/, 'the report says how to fix it');
   });
 });
+
+test('a projectless card never sits in a queue, not even a fake empty-project one', async () => {
+  const f = await fixture({
+    issues: [
+      { identifier: 'NIN-900', status: 'Backlog', createdAt: '2026-01-01T00:00:00Z', projectId: '' },
+      { identifier: 'NIN-901', status: 'Backlog', createdAt: '2026-01-02T00:00:00Z' }
+    ]
+  });
+  await withPath(f, async () => {
+    const logged: string[] = [];
+    const realError = console.error;
+    console.error = (message?: unknown) => { logged.push(String(message)); };
+    try { await poll(f.options); } finally { console.error = realError; }
+    const saved = await f.readState();
+    const pending = saved['pendingNewIssues'] as Record<string, string[]>;
+    // The empty key is what a projectless card *would* look like if it were queued at all: pin its absence, not just
+    // the good card's queue, or a regression could queue it under `''` and the dispatch path would find it.
+    assert.equal(Object.hasOwn(pending, ''), false, 'no empty project key is created');
+    assert.deepEqual(pending['P-NIN-22'], [], 'the good card was dispatched, so its queue is empty again');
+    for (const queue of Object.values(pending)) assert.equal(queue.includes('NIN-900'), false, 'the stray card is in no queue');
+    assert.equal(logged.filter((line) => line.includes('ISSUE_NO_PROJECT')).length, 1);
+  });
+});
+
+test('a card that loses its project after being queued is dropped from the queue, not dispatched from it', async () => {
+  const f = await fixture({
+    issues: [
+      { identifier: 'NIN-901', status: 'Backlog', createdAt: '2026-01-01T00:00:00Z' },
+      { identifier: 'NIN-902', status: 'Backlog', createdAt: '2026-01-02T00:00:00Z' }
+    ]
+  });
+  await withPath(f, async () => {
+    const first = await poll(f.options);
+    assert.equal(first.dispatches, 1, 'one card per tick, so NIN-902 stays queued');
+    assert.equal(count(await f.dispatchLog(), /NEW-ISSUE/g), 1);
+    let saved = await f.readState();
+    assert.deepEqual((saved['pendingNewIssues'] as Record<string, string[]>)['P-NIN-22'], ['NIN-902'], 'the second card is waiting its turn');
+
+    // The card loses its project between ticks. Its queue entry was built from a listing that said otherwise, and the
+    // stale path re-dispatches from a fallback record, so the entry has to go with the project.
+    await f.setIssues([
+      { identifier: 'NIN-901', status: 'InProgress', createdAt: '2026-01-01T00:00:00Z' },
+      { identifier: 'NIN-902', status: 'Backlog', createdAt: '2026-01-02T00:00:00Z', projectId: '' }
+    ]);
+    const second = await poll(f.options);
+    assert.equal(second.dispatches, 0, 'a card with no project is not work the queue can hand out');
+    assert.equal(count(await f.dispatchLog(), /NEW-ISSUE/g), 1, 'no second NEW-ISSUE is run');
+    saved = await f.readState();
+    assert.deepEqual((saved['pendingNewIssues'] as Record<string, string[]>)['P-NIN-22'], [], 'the stale entry is dropped');
+  });
+});
+
+test('ISSUE_NO_PROJECT is announced once per change, and again only if the set really changes', async () => {
+  const f = await fixture({ issues: [{ identifier: 'NIN-900', status: 'Backlog', createdAt: '2026-01-01T00:00:00Z', projectId: '' }] });
+  await withPath(f, async () => {
+    const tick = async () => {
+      const logged: string[] = [];
+      const realError = console.error;
+      console.error = (message?: unknown) => { logged.push(String(message)); };
+      try { await poll(f.options); } finally { console.error = realError; }
+      return logged.filter((line) => line.includes('ISSUE_NO_PROJECT'));
+    };
+    assert.equal((await tick()).length, 1, 'the first sighting is announced');
+    assert.equal((await tick()).length, 0, 'the same card on the next tick is not a new fact');
+    assert.deepEqual((await f.readState())['projectlessReported'], ['NIN-900']);
+
+    // Fixed: the note is cleared, so a later breakage is announced again rather than staying silent for ever.
+    await f.setIssues([{ identifier: 'NIN-900', status: 'Backlog', createdAt: '2026-01-01T00:00:00Z' }]);
+    assert.equal((await tick()).length, 0);
+    assert.equal(Object.hasOwn(await f.readState(), 'projectlessReported'), false);
+
+    await f.setIssues([{ identifier: 'NIN-900', status: 'Backlog', createdAt: '2026-01-01T00:00:00Z', projectId: '' }]);
+    const again = await tick();
+    assert.equal(again.length, 1, 'a card that breaks again is announced again');
+    assert.match(again[0] ?? '', /ISSUE_NO_PROJECT NIN-900/);
+  });
+});
