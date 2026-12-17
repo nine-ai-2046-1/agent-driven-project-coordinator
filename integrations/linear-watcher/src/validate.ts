@@ -64,7 +64,12 @@ export function parseIssues(value: unknown): LinearIssue[] {
     const id = text(item['id'], `issues[${index}].id`);
     const identifier = text(item['identifier'] ?? id, `issues[${index}].identifier`);
     if (!issueIdPattern.test(identifier)) throw new Error(`issues[${index}].identifier is invalid`);
-    const projectId = text(item['projectId'], `issues[${index}].projectId`);
+    // A card with no project is legal in Linear — `linear issue create` makes one unless you pass `--project` — and
+    // it must never stop the tick. Throwing here turned one such card into `POLL_ERROR issues[0].projectId must be
+    // a non-empty string` on every poll, so no card in scope was dispatched at all (2026-12-17, NIN-549/NIN-567).
+    // Empty means "no project": the watcher skips the card and names it once per tick.
+    const rawProjectId = item['projectId'];
+    const projectId = typeof rawProjectId === 'string' ? rawProjectId : '';
     if (projectId.includes('/')) throw new Error(`issues[${index}].projectId must be canonical`);
     return {
       id, uuid: text(item['uuid'] ?? id, `issues[${index}].uuid`), identifier,
@@ -76,7 +81,8 @@ export function parseIssues(value: unknown): LinearIssue[] {
       createdAt: timestamp(item['createdAt'], `issues[${index}].createdAt`),
       status: text(item['status'], `issues[${index}].status`),
       statusType: text(item['statusType'], `issues[${index}].statusType`),
-      projectId, project: text(item['project'] ?? projectId, `issues[${index}].project`)
+      projectId,
+      project: typeof item['project'] === 'string' && item['project'] !== '' ? item['project'] : projectId
     };
   });
 }

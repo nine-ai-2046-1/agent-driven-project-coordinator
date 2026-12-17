@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyState, parseArgs, parseDuration, parseRegistry, parseState } from './validate.js';
+import { parseIssues, emptyState, parseArgs, parseDuration, parseRegistry, parseState } from './validate.js';
 import { DEFAULT_STATUS_POLICY } from './types.js';
 
 const defaults = { projectDir: '/project', workspaceDir: '/workspace', statePath: '/state.json', lockPath: '/lock', monitorConfigPath: '/missing-adpc-config.json', projectId: 'P-NIN-22' };
@@ -80,4 +80,14 @@ test('the once-per-change bookkeeping survives the tick that wrote it (PR #36 re
   assert.deepEqual(parseState(emptyState()), emptyState());
   assert.equal(parseState({ ...emptyState(), runtimeConfigProblem: '' }).runtimeConfigProblem, undefined);
   assert.deepEqual(parseState({ ...emptyState(), timeoutConfigIgnored: { 'NIN-1': 7, bad: 'x' } }).timeoutConfigIgnored, undefined);
+});
+
+test('a projectless card parses as "no project" instead of aborting the listing (2026-12-17)', () => {
+  const base = { id: 'u1', identifier: 'NIN-901', title: 't', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog' };
+  const [withProject, without] = parseIssues({ issues: [{ ...base, projectId: 'P-NIN-22', project: 'P' }, { ...base, identifier: 'NIN-900', projectId: null, project: null }] });
+  assert.equal(withProject?.projectId, 'P-NIN-22');
+  // One card without a project must not throw: it used to fail the whole tick with
+  // `issues[1].projectId must be a non-empty string`, and nothing in scope was dispatched.
+  assert.equal(without?.projectId, '', 'absent project is an empty key, not a parse failure');
+  assert.equal(without?.project, '');
 });
