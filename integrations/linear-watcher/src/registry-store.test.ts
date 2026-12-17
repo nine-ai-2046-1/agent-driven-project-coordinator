@@ -146,12 +146,15 @@ test('an overdue pending is the crash window and is never described as retryable
   assert.equal(pendingOverdue(broken, 0, 60_000), true, 'an unparseable start is treated as overdue');
 });
 
-test('lookup prefers an exact identifier and falls back to the same project', () => {
+test('lookup is exact: another card in the same project is a different conversation', () => {
   const other = record({ issueIds: ['NIN-999'], projectId: 'P-NIN-22', sessionId: '38459709161696599' });
   const mine = record();
   const only = registry([other, mine]);
   assert.equal(recordForIdentifier(only, 'P-NIN-22', 'NIN-123')?.sessionId, mine.sessionId);
-  assert.equal(recordForIdentifier(only, 'P-NIN-22', 'NIN-555')?.sessionId, other.sessionId, 'project fallback appends the identifier');
+  // The owner's first live run: the second card was worked inside the first card's chat, because a NEW-ISSUE
+  // used to fall back to "any record of this project". One conversation per card now.
+  assert.equal(recordForIdentifier(only, 'P-NIN-22', 'NIN-555'), null, 'a new card never borrows the project chat');
+  assert.equal(recordForIdentifier(only, 'P-NIN-22', 'NIN-555', 'control'), null, 'nor does an unknown control event');
   assert.equal(recordForIdentifier(only, 'P-NIN-99', 'NIN-555'), null);
 });
 

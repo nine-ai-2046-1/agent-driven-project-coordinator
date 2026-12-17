@@ -110,9 +110,24 @@ Rules:
    touches `updated_at` *after* a run ends (title generation), so `endedAt` produces a false
    "external activity" on every single dispatch *(probe 20 shows second-granularity timestamps and
    ordering that is pinned-first, not strictly by `updated_at`)*.
-4. **Lookup order for `NEW-ISSUE`**: exact `issueIds` match → that record; else an existing record for
-   the same `projectId` (append the identifier, the current behaviour); else spawn. `CHECK-PROGRESS`,
-   `FEEDBACK` and `REVISION` stay exact-match on `issueIds`.
+4. **Lookup order: one conversation per card** *(revised 2026-12-17 after the owner's first live run —
+   the original rule fell back to "any record of the same `projectId`", which is one worker chat per
+   project)*: exact `issueIds` match → that record; else **spawn a new conversation**. `CHECK-PROGRESS`,
+   `FEEDBACK` and `REVISION` are exact-match too, so a comment lands in the conversation that did the
+   work. Why the project fallback was wrong in practice: the second card was worked *inside the first
+   card's transcript* (the worker can act on the card it just read about rather than the one it was
+   sent), nothing can be read per card, the context only grows until it is compacted, and a closed card
+   cannot be house-kept without dragging its neighbours with it.
+   The conversation is then **named with the card identifier and nothing else** (`NIN-564`): a chat list
+   where every row is a card number can be matched to the board at a glance, and the same key is what a
+   human uses to rename or house-keep it. The card's title is already on the card and in the brief. The
+   ceiling is the CLI's **20 characters** (measured on 2.39.1: `doubao rename` answers `invalid_arguments:
+   会话名称不能超过 20 个字符`, exit 2, counting characters; a 20-character Chinese name is accepted, 21 is
+   not), which an identifier fits in with room to spare. It is set with `doubao rename <id> <identifier>`
+   right after a spawn. The CLI has no `--name` at create time, and the
+   running agent does not know its own session id, so the watcher does it rather than the brief.
+   A rename that fails is reported as `CHAT_UNNAMED` and never turns a delivered brief into a failed
+   dispatch.
 5. **Identity is verified twice** (§3.1): the `--list` preflight must find the id (and its `updated_at`
    is compared with `contextBaselineAt` to detect human activity), and the envelope's `session_id`
    must equal the requested id. The record's `harness`, `projectId` and `host` must match the dispatch.

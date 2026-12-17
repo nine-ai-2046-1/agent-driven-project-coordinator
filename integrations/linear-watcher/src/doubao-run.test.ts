@@ -31,6 +31,8 @@ function request(over: Partial<DoubaoRunRequest> & { run: DoubaoRunRequest['run'
     dispatch,
     identifier: 'NIN-123',
     host,
+    // Hermetic default: the real one shells out to `doubao rename`, which no test host has.
+    rename: async () => ({ ok: true }),
     ...over
   } as DoubaoRunRequest;
 }
@@ -619,5 +621,60 @@ test('a run that takes time records a duration even when the tick clock is froze
     const ended = Date.parse(String(run?.endedAt));
     assert.ok(ended > started, `endedAt ${String(run?.endedAt)} must be after startedAt ${String(run?.startedAt)}`);
     assert.ok(ended - started >= 50, 'the recorded duration covers the run, not a single tick instant');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a second card in the same project gets its own conversation, named with its identifier', async () => {
+  const dir = await workspace();
+  try {
+    const named: string[] = [];
+    const rename = async (options: { sessionId: string; title: string }): Promise<{ ok: boolean }> => { named.push(`${options.sessionId}:${options.title}`); return { ok: true }; };
+    const first = await runDoubaoCard(request({ workspaceDir: dir, rename, run: async () => ok('38459709161696514') }));
+    assert.equal(first.outcome === 'dispatched' && first.mode, 'spawn');
+    const second = await runDoubaoCard(request({
+      workspaceDir: dir,
+      identifier: 'NIN-555',
+      dispatch: { projectId: 'P-NIN-22', message: 'NEW-ISSUE NIN-555', kind: 'new-issue', issueId: 'NIN-555' },
+      rename,
+      run: async (options) => {
+        assert.equal(options.sessionId, undefined, 'a new card must never be handed the project\'s existing conversation');
+        return ok('38461022613229315');
+      }
+    }));
+    assert.equal(second.outcome === 'dispatched' && second.mode, 'spawn');
+    assert.equal(second.outcome === 'dispatched' && second.sessionId, '38461022613229315');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    const agents = read.ok ? read.registry.agents : [];
+    assert.equal(agents.length, 2, 'one record per card');
+    assert.deepEqual(agents.flatMap((agent) => agent.issueIds).sort(), ['NIN-123', 'NIN-555']);
+    // The name is the card number and nothing else — the owner's rule for a scannable chat list.
+    assert.deepEqual(named, ['38459709161696514:NIN-123', '38461022613229315:NIN-555']);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a comment on the same card still resumes that card\'s own conversation', async () => {
+  const dir = await workspace();
+  try {
+    await runDoubaoCard(request({ workspaceDir: dir, rename: async () => ({ ok: true }), run: async () => ok('38459709161696514') }));
+    let seen: string | undefined;
+    const control = await runDoubaoCard(request({
+      workspaceDir: dir,
+      dispatch: { projectId: 'P-NIN-22', message: 'FEEDBACK NIN-123', kind: 'control', issueId: 'NIN-123' },
+      run: async (options) => { seen = options.sessionId; return { ...ok('38459709161696514'), mode: 'resume', requestedSessionId: '38459709161696514' }; }
+    }));
+    assert.equal(seen, '38459709161696514');
+    assert.equal(control.outcome === 'dispatched' && control.mode, 'resume');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a rename that fails is reported, and the dispatch still counts as delivered', async () => {
+  const dir = await workspace();
+  try {
+    const result = await runDoubaoCard(request({ workspaceDir: dir, rename: async () => ({ ok: false, reason: 'rename exited 1' }), run: async () => ok('38459709161696514') }));
+    assert.equal(result.outcome, 'dispatched');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    const record = read.ok ? read.registry.agents[0] : undefined;
+    assert.equal(record?.sessionId, '38459709161696514', 'the conversation is a fact whatever the name says');
+    assert.equal(record?.state, 'active');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
