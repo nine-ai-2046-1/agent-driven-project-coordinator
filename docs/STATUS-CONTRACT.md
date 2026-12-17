@@ -301,6 +301,14 @@ Where that comes from, in code rather than in style (all of it on `main` after P
   authored set as empty for the tick, and a self-filed card's `creator` side is read from that set, so a
   `AssigneeHaveFeedback` card the viewer both filed and holds waits one more tick. Nothing is lost (the comment is
   unprocessed, so the next tick retries) and the assignee side is untouched.
+- **Two logins during the migration (transitional, delete this bullet once they are one).** The gate compares
+  against the Linear account the watcher runs as, so a card filed by *a different* account and then assigned to
+  that account reads as a delegate card: it is in the `--assignee me` listing only, and the answer has to come
+  back through `ReviewHaveFeedback` (assignee gate), never `AssigneeHaveFeedback` — that direction would look for
+  the creator and find someone else. Once ADPC logs in as the same account that files the cards, creator and
+  assignee are the same identity again and both directions work as documented; until then, check which account
+  opened a card before choosing the hand-back status.
+
 - **Unobserved excursion** (§3.2): a card that leaves and re-enters `queue` between two ticks is not
   re-queued. Fixing it means persisting observed status history rather than one marker.
 - **Lost `REVISION`** (§3.3): a rejected transition that is refused, deferred, or invisible for a tick is never

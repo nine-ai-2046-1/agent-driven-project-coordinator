@@ -30,12 +30,35 @@ When the dispatcher or a worker creates a Linear issue, two rules are mechanical
 - **It must belong to a project.** `linear issue create` makes a projectless card unless `--project` is passed, and a projectless card is invisible to every watcher: the queue is keyed by project, so the tick skips it and logs `ISSUE_NO_PROJECT`. Create the project first (`linear project create`) if the work needs a new one, then file the card into it.
 - **It must start in `Backlog`.** `Triage` (the CLI default) and `Todo` are watched by nobody, so a card left in either is never picked up. Pass `--status Backlog`.
 
-Both rules hold under the default status policy (`queue: ['Backlog']`, `feedback: ['InProgress', 'InReview', 'ReviewRejected']`) and for a card assigned to someone inside the watcher's scope. A custom `--queue-status`, or a card nobody is assigned to, is a different thing — the two flags are what the standard deployment needs, not a universal guarantee.
+Both rules hold under the default status policy (`queue: ['Backlog']`, `feedback: ['InProgress', 'InReview', 'ReviewRejected', 'ReviewHaveFeedback', 'AssigneeHaveFeedback', 'ReviewAccepted']`, role gates on the middle two — see `docs/STATUS-CONTRACT.md` §1.1) and for a card assigned to someone inside the watcher's scope. A custom `--queue-status`, or a card nobody is assigned to, is a different thing — the two flags are what the standard deployment needs, not a universal guarantee.
 
 ```bash
 linear issue create --team NIN --project "Test" --status Backlog --title "..." --description-file body.md
 linear issue project set NIN-567 "Test"   # attach an existing projectless card
 ```
+
+- **The description is the whole brief.** The worker runs in a fresh session and cannot see the chat this card
+  came out of. Everything it needs has to be in the description *before* the card is picked up; a follow-up
+  comment only helps if the worker is already awake. Write five parts, and do not skip one because "it is
+  obvious from the title":
+
+  1. **Why** — one paragraph: what happened, which card / PR / incident produced this, and what breaks today.
+  2. **Where** — repo, base branch, and the files or functions involved, with line anchors where you have them.
+  3. **Done means** — acceptance criteria as checkable statements, one per line. No "improve", "clean up", "make
+     it better": those are not criteria.
+  4. **How to prove it** — the exact commands (build, test glob, validator) and the expected result, e.g.
+     `node --test "dist/**/*.test.js"` → `248 pass / 0 fail`.
+  5. **Out of scope / constraints** — what must not change (version bumps, other packages, reviewer permissions),
+     and which status the card must be handed back with.
+
+  If the brief turns out to be insufficient, the worker posts **one** consolidated question on the card and
+  proceeds with the safest recorded default (see *No human in the loop*) — so a thin description costs a round
+  trip, not a wrong delivery.
+
+- **Hand-back direction is per card, not per person.** The same Linear account can be the creator of one card and
+  the assignee of the next; the gate in `docs/STATUS-CONTRACT.md` §1.1 reads the card, not the person. Reviewer
+  (the card's assignee) hands back with `ReviewHaveFeedback`; the filer (creator) answers with
+  `AssigneeHaveFeedback`. `ReviewAccepted` closes the loop and carries no gate.
 
 ## 2. Input grammar
 

@@ -128,6 +128,13 @@ the three watched lists (`queue: ['Backlog']`, `feedback: ['InProgress', 'InRevi
 the card's assignee hands back through `AssigneeHaveFeedback`, not through `ReviewHaveFeedback` on a card the
 other side filed. `docs/STATUS-CONTRACT.md` §2 and §7 spell out the full
 table; the short version is *born in `Backlog`, picked in `Backlog`, handed back through a feedback status*.
+
+**The description is the brief.** The worker that picks the card up runs in a fresh session and sees only the
+description plus the card's comments, so the description has to carry everything: *why* (what broke, which card or
+PR produced it), *where* (repo, base branch, files with anchors), *done means* (checkable criteria, one per line),
+*how to prove it* (exact build / test / validator commands and the expected result), and *out of scope*
+(constraints, and which status the card is handed back with). A thin description does not fail loudly — it costs a
+question-comment and a round trip. `COORDINATOR.md` §1 has the same five parts as a checklist for whoever files.
 Both rules assume that policy and a card assigned to someone inside the watched scope — with a custom
 `--queue-status`, or with no assignee, the same card still goes nowhere, which is why the two flags are stated as
 the standard deployment's requirement rather than a guarantee.
