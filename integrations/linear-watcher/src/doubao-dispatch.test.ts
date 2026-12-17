@@ -185,18 +185,15 @@ test('the plan carries -C and the permission profile, and only resumes when an i
   assert.deepEqual(resume.command.slice(0, 4), ['/opt/homebrew/bin/doubao', '--resume', '38460857792752130', '-C']);
 });
 
-test('the chat is named after the card, inside the CLI\'s 20-character ceiling', () => {
-  assert.deepEqual(planChatRename({ sessionId: '38461022613229314', title: 'NIN-564 lock' }), ['doubao', 'rename', '38461022613229314', 'NIN-564 lock']);
+test('the chat is named with the card identifier only, inside the CLI\'s 20-character ceiling', () => {
+  assert.deepEqual(planChatRename({ sessionId: '38461022613229314', title: 'NIN-564' }), ['doubao', 'rename', '38461022613229314', 'NIN-564']);
   // Measured on 2.39.1: `doubao rename` rejects more than 20 characters (`invalid_arguments`, exit 2), counting
   // characters — a 20-character Chinese name is accepted, a 21-character one is not.
   assert.equal(CHAT_NAME_LIMIT, 20);
-  assert.equal(chatNameFor('NIN-564', 'lock'), 'NIN-564 lock');
-  assert.equal(chatNameFor('NIN-564', null), 'NIN-564', 'no card title, the identifier alone');
-  assert.equal(chatNameFor('NIN-564', '   '), 'NIN-564');
-  assert.equal([...chatNameFor('NIN-564', 'x'.repeat(200))].length, CHAT_NAME_LIMIT, 'never longer than the ceiling');
-  assert.equal(chatNameFor('NIN-564', 'two\nlines\tand  spaces').includes('\n'), false, 'one line');
-  // A code point is the unit, so an emoji is either kept whole or dropped whole.
-  const emoji = chatNameFor('NIN-564', '😀'.repeat(30));
-  assert.equal([...emoji].length, CHAT_NAME_LIMIT);
-  assert.doesNotMatch(emoji, /\uFFFD/);
+  assert.equal(chatNameFor('NIN-564'), 'NIN-564');
+  assert.equal(chatNameFor('NIN-564'.repeat(10)), 'NIN-564NIN-564NIN-56', 'never longer than the ceiling');
+  // A code point is the unit, so a multi-byte identifier is either kept whole or dropped whole.
+  const wide = chatNameFor('卡'.repeat(30));
+  assert.equal([...wide].length, CHAT_NAME_LIMIT);
+  assert.doesNotMatch(wide, /\uFFFD/);
 });

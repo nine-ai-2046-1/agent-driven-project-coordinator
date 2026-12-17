@@ -624,18 +624,17 @@ test('a run that takes time records a duration even when the tick clock is froze
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('a second card in the same project gets its own conversation, named after the card', async () => {
+test('a second card in the same project gets its own conversation, named with its identifier', async () => {
   const dir = await workspace();
   try {
     const named: string[] = [];
     const rename = async (options: { sessionId: string; title: string }): Promise<{ ok: boolean }> => { named.push(`${options.sessionId}:${options.title}`); return { ok: true }; };
-    const first = await runDoubaoCard(request({ workspaceDir: dir, cardTitle: 'fix the lifecycle lock', rename, run: async () => ok('38459709161696514') }));
+    const first = await runDoubaoCard(request({ workspaceDir: dir, rename, run: async () => ok('38459709161696514') }));
     assert.equal(first.outcome === 'dispatched' && first.mode, 'spawn');
     const second = await runDoubaoCard(request({
       workspaceDir: dir,
       identifier: 'NIN-555',
       dispatch: { projectId: 'P-NIN-22', message: 'NEW-ISSUE NIN-555', kind: 'new-issue', issueId: 'NIN-555' },
-      cardTitle: 'second card',
       rename,
       run: async (options) => {
         assert.equal(options.sessionId, undefined, 'a new card must never be handed the project\'s existing conversation');
@@ -648,8 +647,8 @@ test('a second card in the same project gets its own conversation, named after t
     const agents = read.ok ? read.registry.agents : [];
     assert.equal(agents.length, 2, 'one record per card');
     assert.deepEqual(agents.flatMap((agent) => agent.issueIds).sort(), ['NIN-123', 'NIN-555']);
-    // 20 characters is the CLI's ceiling, identifier first: `NIN-123 ` leaves room for 12.
-    assert.deepEqual(named, ['38459709161696514:NIN-123 fix the life', '38461022613229315:NIN-555 second card']);
+    // The name is the card number and nothing else — the owner's rule for a scannable chat list.
+    assert.deepEqual(named, ['38459709161696514:NIN-123', '38461022613229315:NIN-555']);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

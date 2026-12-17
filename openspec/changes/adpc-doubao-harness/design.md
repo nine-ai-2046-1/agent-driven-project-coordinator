@@ -118,10 +118,13 @@ Rules:
    card's transcript* (the worker can act on the card it just read about rather than the one it was
    sent), nothing can be read per card, the context only grows until it is compacted, and a closed card
    cannot be house-kept without dragging its neighbours with it.
-   The conversation is then **named after the card** — `<identifier> <card title>`, cut to the CLI's
-   **20-character** ceiling (measured on 2.39.1: `doubao rename` answers `invalid_arguments: 会话名称不能
-   超过 20 个字符`, exit 2, counting characters; a 20-character Chinese name is accepted, 21 is not) —
-   with `doubao rename <id> <name>` right after a spawn. The CLI has no `--name` at create time, and the
+   The conversation is then **named with the card identifier and nothing else** (`NIN-564`): a chat list
+   where every row is a card number can be matched to the board at a glance, and the same key is what a
+   human uses to rename or house-keep it. The card's title is already on the card and in the brief. The
+   ceiling is the CLI's **20 characters** (measured on 2.39.1: `doubao rename` answers `invalid_arguments:
+   会话名称不能超过 20 个字符`, exit 2, counting characters; a 20-character Chinese name is accepted, 21 is
+   not), which an identifier fits in with room to spare. It is set with `doubao rename <id> <identifier>`
+   right after a spawn. The CLI has no `--name` at create time, and the
    running agent does not know its own session id, so the watcher does it rather than the brief.
    A rename that fails is reported as `CHAT_UNNAMED` and never turns a delivered brief into a failed
    dispatch.

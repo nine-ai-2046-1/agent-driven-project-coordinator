@@ -39,8 +39,6 @@ export interface DoubaoRunRequest {
   host?: string;
   /** The card's status at tick time: closed cards past the grace window are swept before the guard runs. */
   cardStatus?: string;
-  /** The card's own title, used to name the conversation (`NIN-123 — …`); the identifier alone when absent. */
-  cardTitle?: string | null;
   lockOptions?: AcquireOptions;
   /** Injected in tests; defaults to the real adapter. */
   run?: (options: { message: string; workspaceDir: string; sessionId?: string; dryRun?: boolean; timeoutMs?: number; binary?: string }) => Promise<DoubaoDispatchOutcome>;
@@ -279,7 +277,7 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
         `session: ${mode === 'resume' ? `resume ${found?.sessionId ?? ''} after a --list --all preflight` : 'spawn (no resumable record)'}`,
         `lock: would take locks/workspace.lock then locks/${request.identifier}.lock`,
         `transport: brief on stdin (-p -), always_allow, -C ${request.projectWorkspace}`,
-        `chat name: ${mode === 'resume' ? `kept (resume ${found?.sessionId ?? ''})` : `"${chatNameFor(request.identifier, request.cardTitle)}" after the run (doubao rename)`}`,
+        `chat name: ${mode === 'resume' ? `kept (resume ${found?.sessionId ?? ''})` : `"${chatNameFor(request.identifier)}" after the run (doubao rename)`}`,
         `record: ${read.existed ? 'rewrite' : 'create'} ${REGISTRY_FILE}`
       ]
     };
@@ -505,7 +503,7 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     // already in the conversation the spawn named.
     if (mode === 'spawn' && sessionId !== null) {
       const rename = request.rename ?? (async (options: { sessionId: string; title: string; cwd: string; binary?: string }) => await renameDoubaoSession(options));
-      const renamed = await rename({ sessionId, title: chatNameFor(request.identifier, request.cardTitle), cwd: request.projectWorkspace, ...(request.binary === undefined ? {} : { binary: request.binary }) });
+      const renamed = await rename({ sessionId, title: chatNameFor(request.identifier), cwd: request.projectWorkspace, ...(request.binary === undefined ? {} : { binary: request.binary }) });
       if (!renamed.ok) {
         console.error(`linear-watcher: CHAT_UNNAMED ${request.identifier} — session ${sessionId} keeps its generated name (${renamed.reason ?? 'rename failed'}); rename it by hand with \`doubao rename ${sessionId} "${request.identifier}"\``);
       }

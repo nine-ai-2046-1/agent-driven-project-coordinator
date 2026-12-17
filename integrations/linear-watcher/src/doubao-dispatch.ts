@@ -195,22 +195,22 @@ export function planChatRename(options: { sessionId: string; title: string; bina
 
 /**
  * Measured on 2.39.1, not guessed: `doubao rename` answers `invalid_arguments: 会话名称不能超过 20 个字符`
- * (exit 2) for anything longer, counting characters rather than bytes. So the name has to fit in 20 and the
- * separator has to be one character — `NIN-564 — …` would spend three of them saying nothing.
+ * (exit 2) for anything longer, counting characters rather than bytes — a 20-character Chinese name is
+ * accepted, 21 is not.
  */
 export const CHAT_NAME_LIMIT = 20;
 
 /**
- * Batched by code point (`[...text]`), never `slice(0, 20)`: a card title with an emoji would otherwise be
- * cut through a surrogate pair and the CLI would be handed a broken string.
+ * The name is the card identifier and nothing else. The owner asked for exactly that: a chat list where every
+ * row is a card number, so a conversation can be matched to a Linear card at a glance and renamed/house-kept by
+ * the same key. The card's own title is already in the brief and on the card; repeating it in the chat name
+ * only spends the 20-character budget that the identifier has to fit in.
+ *
+ * Cut by code point (`[...text]`), never `slice(0, 20)`: an identifier is short today, but a truncated
+ * surrogate pair is not a name.
  */
-export function chatNameFor(identifier: string, cardTitle: string | null | undefined): string {
-  const title = [...(cardTitle ?? '').replace(/\s+/g, ' ').trim()];
-  if (title.length === 0) return [...identifier].slice(0, CHAT_NAME_LIMIT).join('');
-  const head = [...`${identifier} `];
-  const room = CHAT_NAME_LIMIT - head.length;
-  if (room <= 0) return [...identifier].slice(0, CHAT_NAME_LIMIT).join('');
-  return head.concat(title.slice(0, room)).join('');
+export function chatNameFor(identifier: string): string {
+  return [...identifier].slice(0, CHAT_NAME_LIMIT).join('');
 }
 
 /**
