@@ -56,6 +56,7 @@ const a = process.argv.slice(2);
 const read = (p, fallback) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
 if (a[0] === 'auth' && a[1] === 'whoami') console.log(JSON.stringify({ ok: true, data: { account: { id: 'viewer', name: 'V' }, workspace: { id: 'ws', name: 'W', urlKey: 'nineai' } } }));
 else if (a[0] === 'issue') {
+  if (process.env.FAKE_LINEAR_FAIL_CREATOR && a.includes('--creator')) { console.error('boom: creator listing down'); process.exit(1); }
   let list = read(${JSON.stringify(issuesPath)}, []);
   // The two real listings the watcher makes: --assignee me and --creator me. Honouring both lets a test
   // put the viewer on either side of a hand-off card.
@@ -376,14 +377,14 @@ test('ReviewHaveFeedback on a card someone else filed wakes the assignee, once',
   });
 });
 
-test('ReviewHaveFeedback on a card the viewer filed stays silent: nobody above the viewer to answer', async () => {
+test('ReviewHaveFeedback on a card the viewer filed and someone else holds stays silent: the assignee owes that answer', async () => {
   const f = await fixture({
-    issues: [{ identifier: 'NIN-570', status: 'ReviewHaveFeedback', creatorId: 'viewer' }],
+    issues: [{ identifier: 'NIN-570', status: 'ReviewHaveFeedback', assigneeId: 'human', creatorId: 'viewer' }],
     comments: { 'NIN-570': [human('c1', 'accepted with a note')] }
   });
   await withPath(f, async () => {
     const result = await poll(f.options);
-    assert.equal(result.dispatches, 0, 'the viewer wrote this card; the feedback is not addressed to it');
+    assert.equal(result.dispatches, 0, 'someone else is holding the card; the feedback is addressed to them, not the filer');
     assert.equal(await f.dispatchLog(), '');
   });
 });
@@ -428,5 +429,68 @@ test('ReviewAccepted is read like any feedback status: a comment there is still 
   await withPath(f, async () => {
     assert.equal((await poll(f.options)).dispatches, 1);
     assert.match(await f.dispatchLog(), /FEEDBACK NIN-574/);
+  });
+});
+
+/**
+ * The gate is one-sided (see `feedbackRoleAllows`): "the viewer is the assignee" / "the viewer filed it", not
+ * "the viewer is on this side and not the other". The exclusive version went silent whenever the viewer had
+ * filed the card *and* taken it, which is the same hole as the original NIN-563/575 bug — an outside reviewer
+ * telling the card's owner to change something is exactly the instruction the gate exists to deliver.
+ */
+test('a card the viewer filed and took still hears an outside comment', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-577', status: 'ReviewHaveFeedback', creatorId: 'viewer' }],
+    comments: { 'NIN-577': [human('c1', 'the second half is wrong, redo it')] }
+  });
+  await withPath(f, async () => {
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 1, 'the viewer holds the card; someone else wrote the instruction');
+    assert.match(await f.dispatchLog(), /FEEDBACK NIN-577/);
+    assert.equal((await poll(f.options)).dispatches, 0, 'and once per comment');
+  });
+});
+
+test('a card the viewer filed and took is woken by AssigneeHaveFeedback too, exactly once', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-578', status: 'AssigneeHaveFeedback', creatorId: 'viewer' }],
+    comments: { 'NIN-578': [human('c1', 'handing it back with questions')] }
+  });
+  await withPath(f, async () => {
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 1, 'both loops name this card; the assigned loop owns it');
+    assert.equal(count(await f.dispatchLog(), /FEEDBACK NIN-578/g), 1);
+  });
+});
+
+/**
+ * The creator listing is a side channel. Before, it sat on the tick's critical path with no try/catch: a CLI
+ * failure or the 20-page cap aborted everything, including the assigned loop that is the reason the watcher
+ * runs. Degrading to "no creator side this tick" is the only failure mode it is allowed to have.
+ */
+test('a creator listing that fails does not take the assigned loop down with it', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-563', status: 'ReviewHaveFeedback' }],
+    comments: { 'NIN-563': [human('c1', 'recheck the datetime')] }
+  });
+  await withPath(f, async () => {
+    process.env.FAKE_LINEAR_FAIL_CREATOR = '1';
+    try {
+      assert.equal((await poll(f.options)).dispatches, 1, 'the assigned loop still runs');
+      assert.match(await f.dispatchLog(), /FEEDBACK NIN-563/);
+    } finally {
+      delete process.env.FAKE_LINEAR_FAIL_CREATOR;
+    }
+  });
+});
+
+test('an authored card without a project is not dispatched on the creator side', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-579', status: 'AssigneeHaveFeedback', assigneeId: 'human', creatorId: 'viewer', projectId: '' }],
+    comments: { 'NIN-579': [human('c1', 'no project, so nowhere to run')] }
+  });
+  await withPath(f, async () => {
+    assert.equal((await poll(f.options)).dispatches, 0, 'nothing is queued per project, so there is nowhere to run it');
+    assert.equal(await f.dispatchLog(), '');
   });
 });

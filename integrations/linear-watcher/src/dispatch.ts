@@ -81,14 +81,20 @@ export interface CardSides {
 }
 
 /**
- * The role gate for a gated feedback status. Both gates are exclusive: the side that *owes* the answer is the
- * side that did not write the comment, so a viewer who is on both sides of a self-filed, self-assigned card
- * is treated as the writer and stays quiet. That is the difference between "the reviewer told me to change
- * something" and "my own note came back to me".
+ * The role gate for a gated feedback status. Each gate names the one side that has to *hear* the answer:
+ * `assignee` → the viewer holds the card; `creator` → the viewer filed it. The test is one-sided on purpose.
+ *
+ * It used to be exclusive (`assignee && !creator`), on the theory that a viewer on both sides of a
+ * self-filed-and-self-assigned card is "the writer talking to itself". The writer half is already handled one
+ * layer down: `commentDispatch` drops a comment whose author is the viewer, so a note to self never reaches
+ * here, and everything that does is someone else's instruction. Excluding the both-sides case therefore
+ * silenced real instructions — an outside reviewer commenting on a card the viewer filed and took was exactly
+ * the shape of the NIN-563/575 bug this gate was added for, only narrower. Inclusive also keeps the two
+ * directions from double-dispatching: the authored loop skips anything in the assigned listing.
  */
 export function feedbackRoleAllows(role: 'assignee' | 'creator' | undefined, sides: CardSides): boolean {
-  if (role === 'assignee') return sides.assignee && !sides.creator;
-  if (role === 'creator') return sides.creator && !sides.assignee;
+  if (role === 'assignee') return sides.assignee;
+  if (role === 'creator') return sides.creator;
   return true;
 }
 

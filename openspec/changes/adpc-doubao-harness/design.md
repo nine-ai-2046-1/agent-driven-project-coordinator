@@ -199,7 +199,9 @@ reading an empty card costs one `comment list`.
 
 Cost and limit, measured rather than assumed: the CLI returns `assigneeId` per issue but exposes the creator only
 as a *filter*, so the creator side is a second listing (`issue list --creator me`) — one extra call per tick per
-scope, capped by the existing 20-page guard. A creator-side card still dispatches into the project's main worker
+scope, and its pages grow with the cards the viewer filed (20-page / 5000-card guard). That listing failing or
+hitting the cap degrades to "no creator side this tick", never to a dead tick: it sits before every dispatch loop,
+so a throw there would stop the assigned cards too. A creator-side card still dispatches into the project's main worker
 session, so a request filed against another agent's watcher is refused here, which is the honest answer: that card
 belongs to that agent's watcher.
 

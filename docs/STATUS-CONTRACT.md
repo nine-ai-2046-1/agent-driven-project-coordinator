@@ -42,12 +42,21 @@ gate (`types.ts:151`):
 
 | Status | Who must act | Gate | Why the other side stays quiet |
 | --- | --- | --- | --- |
-| `ReviewHaveFeedback` | the **assignee** (`assignee` gate) | viewer must be the assignee **and not** the creator | if the viewer filed the card, the feedback was addressed elsewhere; reacting would spin the worker up on its own card |
-| `AssigneeHaveFeedback` | the **creator** (`creator` gate) | viewer must be the creator **and not** the assignee | if the viewer is the assignee, this direction is already handled by the assignee path |
+| `ReviewHaveFeedback` | the **assignee** (`assignee` gate) | viewer must be the assignee | the filer reads the answer through `AssigneeHaveFeedback` instead; a filer who is not holding the card has nothing to act on |
+| `AssigneeHaveFeedback` | the **creator** (`creator` gate) | viewer must be the creator | a card the viewer did not file is not the viewer's request being answered; the assignee path already owns it |
 | `ReviewAccepted` | whoever holds the card, ungated | — | acceptance usually carries no comment; when it does ("accepted, but also…"), reading it costs one `comment list` |
 
-Both gates are exclusive on purpose: a self-filed, self-assigned card has nobody above the viewer to answer, so
-it is treated as the writer and stays quiet.
+Each gate is **one-sided**: it names the side that owes the answer and stops there. It is deliberately *not*
+"this side and not the other". The both-sides card — the viewer filed it and took it — is still a conversation
+with somebody outside (`commentDispatch` drops any comment the viewer wrote), so an outside reviewer's
+instruction there is exactly what must be delivered. The exclusive form this replaces (`assignee && !creator`)
+went silent on that card, which is the original NIN-563/575 bug at a narrower width. Inclusive also cannot
+double-dispatch: the creator loop skips every card in the assigned listing.
+
+**`revision` is not behind the gate.** `ReviewRejected` is checked before the feedback list and before the role
+gate (`watcher.ts:277-283`), and a self-filed, self-assigned card entering it *does* get `REVISION`. That is not
+an inconsistency: a rejection is an explicit instruction that needs no comment, and suppressing it would strand
+the card the same way. §2 keeps that ordering; do not "unify" it away without a test.
 
 **The role is per card, not per topic.** `Review` in a status name says *who has to check the deliverable* —
 nothing about what the deliverable is. When A asks B to review a PR, B is the assignee, and when B hands the
@@ -76,20 +85,20 @@ Two things the code **does not** distinguish, although humans do:
 | Seen in **any** status outside `queue` | Marker deleted, so a later return to `queue` is eligible again | `dispatch.ts:127` |
 | Queued, then dispatched | `NEW-ISSUE`, then the id is removed from the queue; **at most one new card per tick** | `watcher.ts:294-305`, `dispatch.ts:179-188` |
 | Queued, but the project is busy | Deferred while the project's session is `active` inside the busy TTL (default 30 min, `dispatch.ts:13`) — and this is **completely silent**: `nextNewIssueDispatch` returns before `runCard`, so no note is posted. The `DEFERRED_CAP` note comes from a different path: the doubao harness's deferred *outcome*, after three consecutive deferrals (`watcher.ts:183-185`) | `dispatch.ts:63-65`, `dispatch.ts:156-159` |
-| In `feedback`, latest comment is new and non-viewer, and the role gate allows it | `FEEDBACK`; the comment id is recorded only **after** a successful dispatch | `dispatch.ts:95-100`, `watcher.ts:260-275` |
-| In `feedback`, the role gate refuses (`ReviewHaveFeedback` filed by the viewer, `AssigneeHaveFeedback` assigned to the viewer) | Nothing. The comment is left unprocessed, so moving the card to the other side later still delivers it | `dispatch.ts:89-93`, `watcher.ts:258` |
+| In `feedback`, latest comment is new and non-viewer, and the role gate allows it | `FEEDBACK`; the comment id is recorded only **after** a successful dispatch | `dispatch.ts:95-100`, `watcher.ts:264-283` |
+| In `feedback`, the role gate refuses (`ReviewHaveFeedback` where the viewer is only the filer, `AssigneeHaveFeedback` where the viewer is only the assignee) | Nothing. The comment is left unprocessed, so moving the card to the other side later still delivers it | `dispatch.ts:89-98`, `watcher.ts:283` |
 | In `feedback`, latest comment is the viewer's, or already processed | Nothing. A viewer comment can therefore **mask** an older non-viewer comment indefinitely | `dispatch.ts:73` |
 | Latest comment body is `[CHECK-PROGRESS]` / `[CHECK-AGENTS]` | Delivered as a control command, not as prose | `dispatch.ts:97-98` |
-| Enters `revision` (transition observed) | `REVISION`, even with no comment; the comment is consumed so it cannot also arrive as `FEEDBACK` | `dispatch.ts:108-112`, `watcher.ts:251-259` |
-| `ReviewHaveFeedback`, creator is someone else | Assignee answers: `FEEDBACK` on a new non-viewer comment | `types.ts:151`, `watcher.ts:258` |
-| `ReviewHaveFeedback`, creator is the viewer | Silent — nobody above the viewer to answer | `dispatch.ts:89-93` |
-| `AssigneeHaveFeedback`, creator is the viewer, card assigned to a person | The creator answers: `FEEDBACK`, read from the `--creator me` listing rather than the `--assignee me` one | `linear.ts:151-163`, `watcher.ts:287-292` |
-| `AssigneeHaveFeedback`, card assigned to the viewer | Silent — that direction is the assignee path | `dispatch.ts:89-93` |
+| Enters `revision` (transition observed) | `REVISION`, even with no comment; the comment is consumed so it cannot also arrive as `FEEDBACK` | `dispatch.ts:108-112`, `watcher.ts:277-283` |
+| `ReviewHaveFeedback`, the viewer holds the card | Assignee answers: `FEEDBACK` on a new non-viewer comment | `types.ts:151`, `watcher.ts:283` |
+| `ReviewHaveFeedback`, the viewer filed it but does not hold it | Silent — the feedback is addressed to whoever holds the card | `dispatch.ts:89-98` |
+| `AssigneeHaveFeedback`, the viewer filed the card | The creator answers: `FEEDBACK`, read from the `--creator me` listing rather than the `--assignee me` one | `linear.ts:151-163`, `watcher.ts:316-324` |
+| `AssigneeHaveFeedback`, the viewer is only the assignee | Silent — that direction is the assignee path | `dispatch.ts:89-98` |
 | `ReviewAccepted` | `FEEDBACK` on a new non-viewer comment; no comment, no dispatch | `types.ts:140-152` |
 | `ReadyForReview` | **Inert under the default config.** It is the reviewer's reading zone | `types.ts:130-139` |
 | `Done` / `Canceled` / `Duplicate` | Outside `queue`: marker cleared, nothing dispatched | `dispatch.ts:127` |
 
-Ordering inside one tick (`watcher.ts:231-305`): two listings are read (issues assigned to the viewer, and issues
+Ordering inside one tick (`watcher.ts:240-330`): two listings are read (issues assigned to the viewer, and issues
 the viewer created), the feedback/revision loop runs **first** over every visible card, then the creator-side loop,
 then the single new-issue dispatch. So a card that gets a `FEEDBACK` this tick does not also consume the
 tick's one new-issue slot, and `ReviewRejected` — which sits in **both** `feedback` and `revision` — resolves as
@@ -182,7 +191,7 @@ wrong — is the handback.
 | --- | --- | --- |
 | Requester / reviewer handing work **to** the worker | worker | Move to `ReviewHaveFeedback` (default now) or `InProgress`, and comment what to change — the worker is the assignee, so the assignee gate delivers it |
 | Worker handing work **back** for review | reviewer / requester | Move to **`ReadyForReview`** — the status move is the whole signal, and a comment there is inert by default (§2). Comment for the human record and for the reviewer, not to wake the worker |
-| Worker has a question | requester | `AssigneeHaveFeedback` + comment. If the worker created the card, the creator gate delivers the answer back to it; if the card was filed by the requester, the answer reaches the worker only when the card moves to one of its `feedback` statuses (§5.2) |
+| Worker has a question | requester | `AssigneeHaveFeedback` + comment. If the worker filed the card and still holds it, the creator gate wakes it (one-sided gate, §1.1); if the requester filed the card, the answer reaches the worker only when the card moves to one of its `feedback` statuses (§5.2) |
 | Requester answers | worker | `AssigneeHaveFeedback` + comment is enough when the worker filed the card; otherwise back to the worker's `feedback` status + comment |
 | Nobody has started it yet | worker | New card: born in `Triage` via CLI/API, so move it to **`Backlog`** *and* assign it — the only moment `Backlog` is the right answer, and assigning without the move wakes nobody (§6) |
 
@@ -199,7 +208,7 @@ back (§3.2); park anything in `Todo`; rely on a comment alone.
 2. Decide what `AssigneeHaveFeedback` is for, because the two models behave differently:
    - **Role-gated two-way — the default.** It is in `feedback` with the `creator` gate, so the answer reaches the
      side that asked and nobody else. A card the worker filed is read from the `--creator me` listing, which costs
-     one extra listing per tick (see §7).
+     one extra listing per tick, and its pages grow with the number of cards the viewer filed, capped at 20 pages / 5000 cards — a listing that fails or hits the cap now degrades to "no creator side this tick" instead of aborting the tick (§7).
    - **Parking spot.** Remove it from `--feedback-status`: the card then sits until a human answers and moves it
      back. Nothing dispatches from that status, so an old unprocessed comment cannot be delivered late.
    The default is a deployment policy you can override, not a code law: pass `--feedback-status` / the two gate
@@ -262,7 +271,7 @@ Two rows in that table are traps in practice, and both are about creation rather
 - `Todo` is equally silent, and has no watcher-driven way out: it is in no list at all. Neither status is a "hold here and
   someone will pick it up later" status, and the watcher will never complain that a card is sitting in either.
 
-Where that comes from, in code rather than in style (all of it on `d114abe`):
+Where that comes from, in code rather than in style (all of it on `main` after PR #44, 0.3.7):
 
 - Visibility is not dispatch. `linear.ts:126-138` reads *every* issue assigned to the viewer with no status
   filter, so a `Triage` card is in `visible` on every tick — and still does nothing, because both dispatch

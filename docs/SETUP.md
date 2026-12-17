@@ -123,7 +123,7 @@ linear issue project set NIN-567 "Test"                                         
 the three watched lists (`queue: ['Backlog']`, `feedback: ['InProgress', 'InReview', 'ReviewRejected',
 'ReviewHaveFeedback', 'AssigneeHaveFeedback', 'ReviewAccepted']`, `revision: ['ReviewRejected']` —
 `types.ts DEFAULT_STATUS_POLICY`), so a card left there is assigned to nobody's attention and waits for ever.
-`Todo` is the same dead end. The hand-off statuses are in `feedback` since 0.3.6, but each carries a role gate:
+`Todo` is the same dead end. The two hand-off statuses are in `feedback` since 0.3.6 and each carries a one-sided role gate (`ReviewAccepted` has none):
 `ReviewHaveFeedback` wakes the **assignee**, `AssigneeHaveFeedback` wakes the **creator** — so a reviewer who is
 the card's assignee hands back through `AssigneeHaveFeedback`, not through `ReviewHaveFeedback` on a card the
 other side filed. `docs/STATUS-CONTRACT.md` §2 and §7 spell out the full
