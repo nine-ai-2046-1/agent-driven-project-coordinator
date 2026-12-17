@@ -186,8 +186,7 @@ export async function listDoubaoSessions(binary: string, workspaceDir: string, t
  * of asking the worker to do it: the running agent does not know its own session id, so a brief-level
  * instruction would have to guess it from the listing.
  *
- * The name starts with the card identifier, so the chat list reads as a list of cards. Anything after it is
- * the card's own title, trimmed: a browser tab and a CLI listing both truncate long names anyway.
+ * The name is the card identifier alone — see `chatNameFor` for why nothing is appended to it.
  */
 export function planChatRename(options: { sessionId: string; title: string; binary?: string }): string[] {
   return [options.binary ?? 'doubao', 'rename', options.sessionId, options.title];
