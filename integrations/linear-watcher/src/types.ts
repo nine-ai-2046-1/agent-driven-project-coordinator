@@ -116,13 +116,15 @@ export interface StatusPolicy {
    * comment" is not enough: whoever wrote it, the side that owes an answer is decided by who the viewer is
    * on *that* card.
    *
-   *  - `assignee`: the viewer must be the assignee and must **not** be the creator. A `ReviewHaveFeedback`
-   *    belongs to the reviewer (the creator, in this workspace's flow), so the assignee answers it; when the
-   *    card was filed by the viewer themselves there is nobody above them to answer, and reacting would spin
-   *    the worker up on its own note.
-   *  - `creator`: the viewer must be the creator and must **not** be the assignee. An `AssigneeHaveFeedback`
-   *    is the assignee reporting back to the asker, so the creator answers it; when the card is assigned to
-   *    the viewer, that comment is the instruction the assignee path already handles.
+   * Each entry is **one-sided**: it names the side that owes the answer and says nothing about the other.
+   *
+   *  - `assignee`: the viewer holds the card, so a `ReviewHaveFeedback` (the creator's change request) reaches
+   *    the person who has to act on it. A card the viewer both filed and holds is still a conversation with
+   *    somebody outside — `commentDispatch` drops the viewer's own comments — so it is not muted here.
+   *  - `creator`: the viewer filed the card, so an `AssigneeHaveFeedback` (the assignee's report or question)
+   *    reaches the asker. Do not add "and not the other side": that exclusion is what silenced the self-filed
+   *    card, and it buys nothing, because the creator loop skips every card in the assigned listing, so the
+   *    two gates can never fire on the same comment.
    *
    * A status with no entry is ungated (any new non-viewer comment dispatches), which is the old behaviour
    * for `InProgress` / `InReview` / `ReviewRejected`.
@@ -148,13 +150,8 @@ export const DEFAULT_STATUS_POLICY: StatusPolicy = {
    * though acceptance usually carries no comment: a requestor who says "accepted, but also…" is still an
    * instruction, and reading a card that turns out to be empty costs one `comment list`.
    *
-   * Each gate is **one-sided**: it names the side that owes the answer and stops there. `ReviewHaveFeedback` is
-   * the creator's change request, so it wakes the **assignee**; `AssigneeHaveFeedback` is the assignee's question,
-   * so it wakes the **creator**. Do not add "and not the other side": the viewer who both filed and holds the
-   * card is still in a conversation with somebody outside (`commentDispatch` drops the viewer's own comments), and
-   * the exclusive form (`assignee && !creator`) went silent on exactly that card — the NIN-563/575 bug at a
-   * narrower width. A one-sided gate also cannot double-dispatch, because the creator loop skips every card in
-   * the assigned listing.
+   * The gates are one-sided on purpose — the reasoning lives once, on `StatusPolicy.feedbackRoles`, so this
+   * default cannot drift from the type's contract.
    */
   feedbackRoles: { ReviewHaveFeedback: 'assignee', AssigneeHaveFeedback: 'creator' }
 };

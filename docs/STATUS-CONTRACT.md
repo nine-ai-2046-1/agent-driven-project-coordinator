@@ -17,7 +17,7 @@ A comment never wakes anyone **in this watcher** on its own. The watcher decides
 **status** first, and the comment only travels as the body of that decision. A different agent reading the same
 issue with its own tooling is outside this contract, and may well wake on the comment — see §2.
 
-Three lists decide everything (`StatusPolicy`, `types.ts:107-138`; defaults `types.ts:140-152`), and a **role gate**
+Three lists decide everything (`StatusPolicy`, `types.ts:107-133`; defaults `types.ts:142-157`), and a **role gate**
 applies on top of `feedback` for the statuses that are a two-way conversation:
 
 | List | Default | What it means |
@@ -38,7 +38,7 @@ exactly how two real cards (NIN-563, NIN-575) collected review instructions that
 board looked alive, the status was a `started` type rather than a `completed` one, and the watcher stayed silent
 because the string was not in `feedback`. Adding them to `feedback` alone would be wrong in the other direction —
 the same status means opposite things depending on which end of the hand-off you are on — so each one carries a
-gate (`types.ts:151`):
+gate (`types.ts:132`):
 
 | Status | Who must act | Gate | Why the other side stays quiet |
 | --- | --- | --- | --- |
@@ -90,12 +90,12 @@ Two things the code **does not** distinguish, although humans do:
 | In `feedback`, latest comment is the viewer's, or already processed | Nothing. A viewer comment can therefore **mask** an older non-viewer comment indefinitely | `dispatch.ts:73` |
 | Latest comment body is `[CHECK-PROGRESS]` / `[CHECK-AGENTS]` | Delivered as a control command, not as prose | `dispatch.ts:97-98` |
 | Enters `revision` (transition observed) | `REVISION`, even with no comment; the comment is consumed so it cannot also arrive as `FEEDBACK` | `dispatch.ts:108-112`, `watcher.ts:277-283` |
-| `ReviewHaveFeedback`, the viewer holds the card | Assignee answers: `FEEDBACK` on a new non-viewer comment | `types.ts:151`, `watcher.ts:283` |
+| `ReviewHaveFeedback`, the viewer holds the card | Assignee answers: `FEEDBACK` on a new non-viewer comment | `types.ts:132`, `watcher.ts:283` |
 | `ReviewHaveFeedback`, the viewer filed it but does not hold it | Silent — the feedback is addressed to whoever holds the card | `dispatch.ts:89-98` |
 | `AssigneeHaveFeedback`, the viewer filed the card | The creator answers: `FEEDBACK`, read from the `--creator me` listing rather than the `--assignee me` one | `linear.ts:151-163`, `watcher.ts:316-324` |
 | `AssigneeHaveFeedback`, the viewer is only the assignee | Silent — that direction is the assignee path | `dispatch.ts:89-98` |
-| `ReviewAccepted` | `FEEDBACK` on a new non-viewer comment; no comment, no dispatch | `types.ts:140-152` |
-| `ReadyForReview` | **Inert under the default config.** It is the reviewer's reading zone | `types.ts:130-139` |
+| `ReviewAccepted` | `FEEDBACK` on a new non-viewer comment; no comment, no dispatch | `types.ts:142-157` |
+| `ReadyForReview` | **Inert under the default config.** It is the reviewer's reading zone | `types.ts:135-140` |
 | `Done` / `Canceled` / `Duplicate` | Outside `queue`: marker cleared, nothing dispatched | `dispatch.ts:127` |
 
 Ordering inside one tick (`watcher.ts:240-330`): two listings are read (issues assigned to the viewer, and issues
@@ -230,7 +230,7 @@ linear-watcher ... \
   --creator-feedback-status "AssigneeHaveFeedback"
 ```
 
-   `ReviewRejected` is in **both** the feedback and revision defaults (`types.ts:142-143`). Dropping it from
+   `ReviewRejected` is in **both** the feedback and revision defaults (`types.ts:144-145`). Dropping it from
    `--feedback-status` makes follow-up comments on a rejected card inert; dropping it from `--revision-status`
    makes the rejection itself need a comment. A card that is **already** sitting on `ReviewRejected` when you
    deploy still fires once — first sight counts as entry (§3.3) — and goes quiet only if the watcher had already
@@ -281,7 +281,7 @@ Where that comes from, in code rather than in style (all of it on `main` after P
   `revision` (`watcher.ts:256-258`).
 - The creator side is a *second listing* (`linear.ts:151-163`): `issue list --creator me`. The CLI returns the
   creator only as a filter, never as a per-issue field, so membership in that listing is the signal.
-- `Triage` and `Todo` are in none of the three default lists (`types.ts:140-152`: `queue: ['Backlog']`,
+- `Triage` and `Todo` are in none of the three default lists (`types.ts:142-157`: `queue: ['Backlog']`,
   `feedback: ['InProgress', 'InReview', 'ReviewRejected', 'ReviewHaveFeedback', 'AssigneeHaveFeedback', 'ReviewAccepted']`,
   `revision: ['ReviewRejected']`), which is exactly
   why assignment alone cannot wake anyone in this watcher. Nothing special-cases `triage` as a *type*: `statusType`
@@ -292,10 +292,10 @@ Where that comes from, in code rather than in style (all of it on `main` after P
 ## 7. Known gaps
 
 - **Hand-back wording is part of the contract, so it moved with the code.** Before this release every hand-back
-  said `ReviewHaveFeedback`, whoever wrote it; that string is gated now, so the instruction files had to change
-  with it (PR #45): `COORDINATOR.md` names both directions actor-first, `shared/agents/project-coordinator.md`
-  order 10 addresses the worker whose hand-back is `AssigneeHaveFeedback`, and `docs/SETUP.md` says the same. Any
-  other text still telling an assignee to "hand back with `ReviewHaveFeedback`" is stale — for that actor it is
+  said `ReviewHaveFeedback`, whoever wrote it; that string is gated now, so the prose had to move with it:
+  `COORDINATOR.md`'s hand-back paragraph names both directions actor-first (creator → `ReviewHaveFeedback`,
+  assignee → `AssigneeHaveFeedback`) and `docs/SETUP.md` repeats it next to the policy table. Any other text
+  still telling an assignee to "hand back with `ReviewHaveFeedback`" is stale — for that actor the status is
   `AssigneeHaveFeedback`, or the card wakes its own author and nobody moves.
 - **A failed creator listing also mutes creator-gated cards in the assigned loop.** The degrade path treats the
   authored set as empty for the tick, and a self-filed card's `creator` side is read from that set, so a
