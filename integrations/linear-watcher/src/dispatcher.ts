@@ -163,6 +163,7 @@ export const doubaoDispatcher: Dispatcher = {
       identifier: context.identifier,
       ...(context.cliVersion === undefined ? {} : { cliVersion: context.cliVersion }),
       ...(context.cardStatus === undefined ? {} : { cardStatus: context.cardStatus }),
+      cardTitle: context.issue?.title ?? null,
       dryRun: context.dryRun,
       timeoutMs: context.timeoutMs,
       // The lock has to be judged by the budget this card is actually allowed to use. Left at the default,

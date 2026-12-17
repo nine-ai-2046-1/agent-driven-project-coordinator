@@ -326,21 +326,22 @@ export function rememberRun(record: RegistryRecordV2, run: RegistryBriefRun): Re
   return { ...record, recentRuns: history };
 }
 
-/** §2.1 rule 4: exact identifier match first, and only a **NEW-ISSUE** dispatch may fall back to any record of
- * the same project. A `control` event for an unknown card must not be handed the project's current session:
- * that would resume one issue's conversation for another's command. */export function recordForIdentifier(registry: RegistryV2, projectId: string, identifier: string, kind: 'new-issue' | 'control' = 'new-issue'): RegistryRecordV2 | null {
-  const exact = registry.agents.find((agent) => agent.issueIds.includes(identifier));
-  if (exact) return exact;
-  if (kind === 'control') return null;
-  return registry.agents.find((agent) => agent.projectId === projectId) ?? null;
-}
-
 /**
- * §2.1 rule 4: a record reused for a new identifier gains that identifier, and its title follows. Without
- * this, the next lookup for the new card matches nothing and falls back to "any record of the project",
- * which resumes whichever conversation happened to be there.
+ * §2.1 rule 4, revised on the owner's first live run: **one conversation per card**, not per project.
+ *
+ * The original rule fell back to "any record of the same project" — one long-lived worker chat that every new
+ * card resumed. On a real deployment that showed up as the second card being worked *inside the first card's
+ * conversation*: the two briefs share one transcript (so the worker can act on the card it just read about
+ * rather than the one it was sent), the chat cannot be read per card, the context only ever grows until it is
+ * compacted, and a closed card cannot be house-kept without dragging its neighbours along.
+ *
+ * Only an exact `issueIds` hit is a hit now. Comments, review verdicts and revisions on a card still land in
+ * the conversation that did the work, because that record carries the identifier; anything else spawns a fresh
+ * conversation, and the registry ends up with one record per card.
+ *
+ * `projectId`/`kind` stay in the signature: every caller already has them, and the fact that neither one is
+ * allowed to select a conversation is the whole point of the rule.
  */
-export function adoptIdentifier(record: RegistryRecordV2, identifier: string, title: string | null, updatedAt: string): RegistryRecordV2 {
-  if (record.issueIds.includes(identifier)) return record;
-  return { ...record, issueIds: [...record.issueIds, identifier], ...(title === null ? {} : { title }), updatedAt };
+export function recordForIdentifier(registry: RegistryV2, _projectId: string, identifier: string, _kind: 'new-issue' | 'control' = 'new-issue'): RegistryRecordV2 | null {
+  return registry.agents.find((agent) => agent.issueIds.includes(identifier)) ?? null;
 }

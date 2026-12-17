@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 import { DEFAULT_DISPATCH_TIMEOUT_MS, SessionMissingError, type Dispatch } from './dispatch.js';
-import { dispatchDoubao, DoubaoListingDeferred, listDoubaoSessions, type DoubaoDispatchOutcome, type DoubaoVerdict, type SessionListing } from './doubao-dispatch.js';
+import { chatNameFor, dispatchDoubao, DoubaoListingDeferred, listDoubaoSessions, renameDoubaoSession, type DoubaoDispatchOutcome, type DoubaoVerdict, type SessionListing } from './doubao-dispatch.js';
 import { LockBusy, LockIoError, acquireAll, assertAllHeld, releaseAll, type AcquireOptions } from './locks.js';
 import { guardDispatch, isClosedStatus, reopenRecord, resolveUnverified, stateForVerdict, sweepRecord } from './session-lifecycle.js';
-import { adoptIdentifier, clearPending, pendingAgeMs, pendingOverdue, readRegistry, recordForIdentifier, rememberRun, withPending, writeRegistry, type RegistryPending, type RegistryRecordV2, type RegistryRun, type RegistryV2 } from './registry-store.js';
+import { clearPending, pendingAgeMs, pendingOverdue, readRegistry, recordForIdentifier, rememberRun, withPending, writeRegistry, type RegistryPending, type RegistryRecordV2, type RegistryRun, type RegistryV2 } from './registry-store.js';
 
 /**
  * One card, one dispatch — the piece that puts the record, the lock and the CLI call in the order §4.1
@@ -39,11 +39,15 @@ export interface DoubaoRunRequest {
   host?: string;
   /** The card's status at tick time: closed cards past the grace window are swept before the guard runs. */
   cardStatus?: string;
+  /** The card's own title, used to name the conversation (`NIN-123 — …`); the identifier alone when absent. */
+  cardTitle?: string | null;
   lockOptions?: AcquireOptions;
   /** Injected in tests; defaults to the real adapter. */
   run?: (options: { message: string; workspaceDir: string; sessionId?: string; dryRun?: boolean; timeoutMs?: number; binary?: string }) => Promise<DoubaoDispatchOutcome>;
   /** Injected in tests; defaults to `doubao --list --all --json`. */
   listing?: () => Promise<SessionListing>;
+  /** Injected in tests; defaults to `doubao rename <id> "<card>"` (§2.1 rule 4). */
+  rename?: (options: { sessionId: string; title: string; cwd: string; binary?: string }) => Promise<{ ok: boolean; reason?: string }>;
 }
 
 export type DoubaoRunOutcome =
@@ -255,7 +259,6 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
   const timeoutMs = request.timeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS;
   const registryPath = `${request.workspaceDir}/${REGISTRY_FILE}`;
   const listing = request.listing ?? (async () => await listDoubaoSessions(request.binary ?? 'doubao', request.projectWorkspace, timeoutMs));
-  const title = `[${request.projectId}] ${request.identifier} — NEW-ISSUE`;
 
   // A cheap pre-lock read, only for `--dry-run`: it writes nothing, so it needs no lock.
   if (request.dryRun === true) {
@@ -276,6 +279,7 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
         `session: ${mode === 'resume' ? `resume ${found?.sessionId ?? ''} after a --list --all preflight` : 'spawn (no resumable record)'}`,
         `lock: would take locks/workspace.lock then locks/${request.identifier}.lock`,
         `transport: brief on stdin (-p -), always_allow, -C ${request.projectWorkspace}`,
+        `chat name: ${mode === 'resume' ? `kept (resume ${found?.sessionId ?? ''})` : `"${chatNameFor(request.identifier, request.cardTitle)}" after the run (doubao rename)`}`,
         `record: ${read.existed ? 'rewrite' : 'create'} ${REGISTRY_FILE}`
       ]
     };
@@ -309,7 +313,6 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       record = sweepRecord(record, request.cardStatus, { nowMs: now() }).record;
       if (!isClosedStatus(request.cardStatus)) record = reopenRecord(record, now());
     }
-    if (record !== null) record = adoptIdentifier(record, request.identifier, title, at);
 
     if (record?.defects?.length) {
       return { outcome: 'refused', reason: `RECORD_DEFECTIVE: ${request.identifier} is missing ${record.defects.join(', ')}; it is unverified, not a hit` };
@@ -495,6 +498,18 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
     // Fencing: every lock is re-read, not just remembered, before the verdict becomes a fact on disk.
     await assertAllHeld(locks);
     await writeRegistry(registryPath, { ...registry, workspace: request.workspaceDir, agents: upsert(registry.agents, next) });
+
+    // §2.1 rule 4, second half: a card owns its conversation, so the conversation carries the card's name. It
+    // runs after the registry write on purpose — the run and the session id are already facts, and a rename
+    // that fails must never turn a delivered brief into a failed dispatch. Only a spawn needs it: a resume is
+    // already in the conversation the spawn named.
+    if (mode === 'spawn' && sessionId !== null) {
+      const rename = request.rename ?? (async (options: { sessionId: string; title: string; cwd: string; binary?: string }) => await renameDoubaoSession(options));
+      const renamed = await rename({ sessionId, title: chatNameFor(request.identifier, request.cardTitle), cwd: request.projectWorkspace, ...(request.binary === undefined ? {} : { binary: request.binary }) });
+      if (!renamed.ok) {
+        console.error(`linear-watcher: CHAT_UNNAMED ${request.identifier} — session ${sessionId} keeps its generated name (${renamed.reason ?? 'rename failed'}); rename it by hand with \`doubao rename ${sessionId} "${request.identifier}"\``);
+      }
+    }
     return { outcome: 'dispatched', verdict, mode: outcome.mode, sessionId, attempt, ...(note === undefined ? {} : { note }) };
   } finally {
     await releaseAll(locks);

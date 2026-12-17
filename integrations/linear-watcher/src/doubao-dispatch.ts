@@ -181,6 +181,63 @@ export async function listDoubaoSessions(binary: string, workspaceDir: string, t
 }
 
 /**
+ * Naming a conversation: `doubao rename <id> "name"` is the only naming the CLI exposes — there is no
+ * `--name` at create time (probe: `doubao --help`, 2.39.1). The watcher renames right after a spawn instead
+ * of asking the worker to do it: the running agent does not know its own session id, so a brief-level
+ * instruction would have to guess it from the listing.
+ *
+ * The name starts with the card identifier, so the chat list reads as a list of cards. Anything after it is
+ * the card's own title, trimmed: a browser tab and a CLI listing both truncate long names anyway.
+ */
+export function planChatRename(options: { sessionId: string; title: string; binary?: string }): string[] {
+  return [options.binary ?? 'doubao', 'rename', options.sessionId, options.title];
+}
+
+/**
+ * Measured on 2.39.1, not guessed: `doubao rename` answers `invalid_arguments: 会话名称不能超过 20 个字符`
+ * (exit 2) for anything longer, counting characters rather than bytes. So the name has to fit in 20 and the
+ * separator has to be one character — `NIN-564 — …` would spend three of them saying nothing.
+ */
+export const CHAT_NAME_LIMIT = 20;
+
+/**
+ * Batched by code point (`[...text]`), never `slice(0, 20)`: a card title with an emoji would otherwise be
+ * cut through a surrogate pair and the CLI would be handed a broken string.
+ */
+export function chatNameFor(identifier: string, cardTitle: string | null | undefined): string {
+  const title = [...(cardTitle ?? '').replace(/\s+/g, ' ').trim()];
+  if (title.length === 0) return [...identifier].slice(0, CHAT_NAME_LIMIT).join('');
+  const head = [...`${identifier} `];
+  const room = CHAT_NAME_LIMIT - head.length;
+  if (room <= 0) return [...identifier].slice(0, CHAT_NAME_LIMIT).join('');
+  return head.concat(title.slice(0, room)).join('');
+}
+
+/**
+ * Best effort on purpose: the run already happened and the registry already records the conversation, so a
+ * rename that fails is a cosmetic problem, not a dispatch failure. It is reported once, by name, so it can be
+ * fixed by hand (`doubao rename <id> "<card>"`) instead of being silently absent.
+ */
+export async function renameDoubaoSession(options: { sessionId: string; title: string; cwd: string; binary?: string; timeoutMs?: number }): Promise<{ ok: boolean; reason?: string }> {
+  const [binary, ...args] = planChatRename(options);
+  if (binary === undefined) return { ok: false, reason: 'rename has no binary' };
+  // A missing binary or a rejected spawn lands here too: "cannot name the chat" is one problem, whether the
+  // CLI said no or was not there at all.
+  let result;
+  try {
+    result = await runWithTimeout(binary, args, options.cwd, options.timeoutMs ?? 30_000);
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+  if (result.timedOut) return { ok: false, reason: `rename exceeded ${String(options.timeoutMs ?? 30_000)}ms` };
+  if (result.code !== 0) {
+    const tail = (result.stderr || result.stdout || '').trim().split('\n').slice(-1)[0] ?? '';
+    return { ok: false, reason: `rename exited ${String(result.code)}${tail === '' ? '' : `: ${tail}`}` };
+  }
+  return { ok: true };
+}
+
+/**
  * Build the Doubao invocation. Kept separate from the call so `--dry-run` can report the exact command
  * and decision without opening a session or taking a lock (§9.1).
  */
