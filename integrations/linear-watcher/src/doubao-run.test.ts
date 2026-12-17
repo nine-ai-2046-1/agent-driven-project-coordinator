@@ -599,3 +599,25 @@ test('an unreadable lock is a refusal, not a busy deferral (PR #36 review, shoul
     assert.doesNotMatch(cleared.reason, /LOCK_BUSY/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+// §7: the dispatcher used to stamp both ends of a run from a clock frozen at tick start, so a two-minute
+// dispatch was recorded as `startedAt == endedAt` and every duration in the registry history was zero.
+test('a run that takes time records a duration even when the tick clock is frozen', async () => {
+  const dir = await workspace();
+  const frozen = Date.parse('2026-12-16T23:00:00.000Z');
+  try {
+    const result = await runDoubaoCard(request({
+      workspaceDir: dir,
+      now: () => frozen,
+      run: async () => { await new Promise((resolve) => setTimeout(resolve, 60)); return ok('38459709161696514'); }
+    }));
+    assert.equal(result.outcome, 'dispatched');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    const run = read.ok ? read.registry.agents[0]?.lastRun : null;
+    assert.ok(run !== null && run !== undefined);
+    const started = Date.parse(String(run?.startedAt));
+    const ended = Date.parse(String(run?.endedAt));
+    assert.ok(ended > started, `endedAt ${String(run?.endedAt)} must be after startedAt ${String(run?.startedAt)}`);
+    assert.ok(ended - started >= 50, 'the recorded duration covers the run, not a single tick instant');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

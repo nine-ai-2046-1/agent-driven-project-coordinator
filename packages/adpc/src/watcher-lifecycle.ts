@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { lstat, open, readdir, readFile, realpath, rm } from 'node:fs/promises';
+import { link, lstat, open, readdir, readFile, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { atomicJson, ensurePrivateDir, exists, readJson, writePrivate } from './fs.js';
 import type { AdpcPaths } from './paths.js';
@@ -235,32 +235,121 @@ async function preflightLinear(cwd: string): Promise<void> {
 }
 async function assertProjectPaths(paths: WatcherPaths): Promise<void> { for (const path of [paths.projectState, paths.ownerPath, paths.statePath, paths.pollLockPath, paths.lifecycleLockPath]) { assertSafeParent(path, [paths.canonicalCwd]); assertOwned(path); } await ensurePrivateDir(paths.projectState); assertSafeParent(paths.manifestPath, [dirname(paths.manifestPath)]); }
 /**
- * The lock file was created with O_EXCL and only removed on the way out, so a CLI that died inside the critical
- * section (kill, crash, terminal closed) left it behind and every later start/stop answered
- * `EEXIST: file already exists, open '.../watcher-lifecycle.lock'` — forever, with no command able to fix it.
- * Reclaim it when the recorded owner is gone; refuse with a readable error when it is still alive.
+ * The lock this file guards is a *presence* lock: start and stop must not run at the same time, and a CLI that
+ * died inside the critical section must not wedge the project forever. `writePrivate` created the file with
+ * O_EXCL and wrote the pid afterwards, so (a) a crash left a lock nothing could clear, and (b) a reader could
+ * see the empty window between create and write, judge it "no owner", and reclaim a lock that a live process
+ * had just taken. Both are fixed by publishing atomically and by reclaiming only the file we judged.
+ *
+ * Protocol:
+ * - publish: write `pid startToken nonce` to a unique temp file, fsync it, then `link()` it onto the lock path.
+ *   `link` fails when the name exists, and a lock that exists is always complete — there is no empty window.
+ * - takeover: only when the owner is provably gone (pid dead, or pid alive with a different start token, i.e.
+ *   the pid was reused). The file is `rename`d to a unique tombstone first and then verified by inode against
+ *   the snapshot we judged, so two reclaimers can never delete a successor's fresh lock: the loser sees a
+ *   different inode, puts the file back, and reports busy.
+ * - release: only the exact nonce this process published is removed. Anything else is left alone.
+ * - `unknown` liveness (ps failed, permissions) is fail-closed: refuse, never reclaim on a guess.
  */
+type LockHolder = { pid: number; startToken: string; nonce: string | null };
+type LockSnapshot = { raw: string; ino: number; dev: number };
+const PUBLISHED_LOCK = /^(\d+) ([0-9a-f]{64}|-) ([0-9a-f]{16,})\n?$/;
+const LEGACY_LOCK = /^(\d+)\n?$/;
+const UNVERIFIED = '-';
+
 async function withLifecycleLock<T>(paths: WatcherPaths, action: () => Promise<T>): Promise<T> {
   await ensurePrivateDir(paths.projectState);
-  await acquireLifecycleLock(paths.lifecycleLockPath);
-  try { return await action(); } finally { await rm(paths.lifecycleLockPath, { force: true }); }
+  const nonce = await acquireLifecycleLock(paths.lifecycleLockPath);
+  try { return await action(); } finally { await releaseLifecycleLock(paths.lifecycleLockPath, nonce); }
 }
 
-async function acquireLifecycleLock(lockPath: string): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try { await writePrivate(lockPath, `${process.pid}\n`); return; } catch (error) {
+/** @internal exported for the concurrency tests, which need several processes on the same lock. */
+export async function acquireLifecycleLock(lockPath: string): Promise<string> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const nonce = randomBytes(8).toString('hex');
+    try { await publishLock(lockPath, nonce); return nonce; } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
-    const owner = Number.parseInt((await readFile(lockPath, 'utf8').catch(() => '')).trim(), 10);
-    // An empty or garbled lock has no owner to prove alive, which is exactly the case a crashed writer leaves.
-    if (Number.isSafeInteger(owner) && owner > 0) {
-      const alive = await processIdentity(owner).then(() => true, () => false);
-      if (alive) throw new Error(`WATCHER_BUSY: another adpc process (pid ${owner}) is holding ${lockPath}; let it finish and retry`);
-    }
-    await rm(lockPath, { force: true });
+    const snapshot = await snapshotLock(lockPath);
+    if (snapshot === null) continue; // released between our publish and our read: try again
+    const holder = parseLock(snapshot.raw);
+    if (holder === null) throw new Error(`WATCHER_BUSY: ${lockPath} holds content this version cannot interpret; inspect and remove it by hand`);
+    const liveness = await holderLiveness(holder);
+    if (liveness === 'unknown') throw new Error(`WATCHER_BUSY: cannot prove whether pid ${holder.pid} is still holding ${lockPath}; refusing to reclaim it`);
+    if (liveness === 'alive') throw new Error(`WATCHER_BUSY: another adpc process (pid ${holder.pid}) is holding ${lockPath}; let it finish and retry`);
+    await reclaimLock(lockPath, snapshot);
   }
   throw new Error(`WATCHER_BUSY: could not take ${lockPath} after reclaiming a stale lock; inspect the file`);
 }
+
+/** @internal */
+export async function releaseLifecycleLock(lockPath: string, nonce: string): Promise<void> {
+  const snapshot = await snapshotLock(lockPath);
+  if (snapshot === null) return;
+  const holder = parseLock(snapshot.raw);
+  // A lock that is no longer ours belongs to someone else (we were reclaimed): deleting it would hand the
+  // critical section to a third process while its owner believes it is still inside.
+  if (holder === null || holder.nonce !== nonce) return;
+  await rm(lockPath, { force: true });
+}
+
+async function publishLock(lockPath: string, nonce: string): Promise<void> {
+  const token = await ownStartToken();
+  const temp = `${lockPath}.tmp-${process.pid}-${nonce}`;
+  const handle = await open(temp, 'wx', 0o600);
+  try { await handle.writeFile(`${process.pid} ${token} ${nonce}\n`, 'utf8'); await handle.sync(); } finally { await handle.close(); }
+  try { await link(temp, lockPath); } finally { await rm(temp, { force: true }); }
+}
+
+async function snapshotLock(lockPath: string): Promise<LockSnapshot | null> {
+  const handle = await open(lockPath, 'r').catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
+  if (handle === null) return null;
+  try {
+    const stat = await handle.stat();
+    return { raw: await handle.readFile('utf8'), ino: stat.ino, dev: stat.dev };
+  } finally { await handle.close(); }
+}
+
+function parseLock(raw: string): LockHolder | null {
+  const published = PUBLISHED_LOCK.exec(raw);
+  if (published !== null) return { pid: Number(published[1]), startToken: published[2] === UNVERIFIED ? '' : published[2] ?? '', nonce: published[3] ?? null };
+  const legacy = LEGACY_LOCK.exec(raw);
+  // Pre-0.3.6 locks carried the pid and nothing else: no token to compare, no nonce to release.
+  if (legacy !== null) return { pid: Number(legacy[1]), startToken: '', nonce: null };
+  return null;
+}
+
+async function holderLiveness(holder: LockHolder): Promise<'alive' | 'dead' | 'unknown'> {
+  try {
+    const identity = await processIdentity(holder.pid);
+    if (holder.startToken === '') return 'alive';
+    // Same pid, different start token: the number was reused by an unrelated process, so the holder is gone.
+    return startTokenMatches(identity, holder.startToken) ? 'alive' : 'dead';
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return /not running|no such process|No such process|kill: .*no such/i.test(message) ? 'dead' : 'unknown';
+  }
+}
+
+async function reclaimLock(lockPath: string, snapshot: LockSnapshot): Promise<void> {
+  const tombstone = `${lockPath}.reclaim-${process.pid}-${randomBytes(6).toString('hex')}`;
+  try { await rename(lockPath, tombstone); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; // someone else reclaimed first
+    throw error;
+  }
+  const moved = await snapshotLock(tombstone).catch(() => null);
+  // Same inode ⇒ this is the file we judged dead. Anything else was published after our read: put it back.
+  if (moved !== null && (moved.ino !== snapshot.ino || moved.dev !== snapshot.dev)) {
+    try { await link(tombstone, lockPath); } catch { /* a third process already took the name; leave its lock */ }
+  }
+  await rm(tombstone, { force: true });
+}
+
+async function ownStartToken(): Promise<string> {
+  const identity = await processIdentity(process.pid).catch(() => null);
+  return identity === null || identity.startToken === '' ? UNVERIFIED : identity.startToken;
+}
+
 function assertSameWatcher(existing: WatcherManifest, options: Pick<WatcherStartOptions, 'harness'>, scope: { kind: 'all' } | { kind: 'project'; projectId: string }): void {
   const recordedHarness = existing.harness ?? 'opencode';
   const requestedHarness = options.harness ?? 'opencode';

@@ -8,14 +8,17 @@ const projectIdPattern = /^P-[A-Z]+-\d+$/;
 // carries no `identifier` at all). Queue buckets are keyed by whatever the CLI said, so state written on the
 // default `--all-projects` path holds UUID keys. A validator stricter than the writer meant the first tick
 // wrote a state the second tick could not parse: "pending project key 60acdb6f-… is invalid", every tick,
-// forever. Both shapes are therefore legal here; the canonical pattern still guards the registry, which is
-// only ever filled from a user-supplied project id.
+// forever. Both shapes are therefore legal wherever the *writer* may supply a provider key — the queue keys,
+// the registry and the advisory rotation cursor. Only `--project-id` itself stays strict, because that one is
+// typed by a human.
 const stateKeyPattern = /^(?:P-[A-Z]+-\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const issueIdPattern = /^[A-Z]+-\d+$/;
 // `ses_…` is the OpenCode harness's conversation id; the Doubao harness reports a numeric chat id
-// (`session_id: "38461022613229314"`). Both are written to the same registry field, so a pattern that only
-// knew the first shape turned a real Doubao dispatch into "registry.agents[0].sessionId is invalid" forever.
-const sessionIdPattern = /^(?:ses_[A-Za-z0-9_-]+|\d{6,})$/;
+// (`session_id: "38461022613229314"`). Both land in the same registry field, so a pattern that only knew the
+// first shape turned a real Doubao dispatch into "registry.agents[0].sessionId is invalid" forever. The gate
+// is now the safe charset a session id may use — not a shape guess, which would poison the registry again for
+// the next harness (a shorter numeric id, or a `chat-abc` style one) exactly the way the P-key guess did.
+const sessionIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const isoPattern = /^\d{4}-\d{2}-\d{2}T/;
 
 function record(value: unknown, label: string): Record<string, unknown> {

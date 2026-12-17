@@ -416,7 +416,9 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       dispatchId,
       attempt,
       briefHash,
-      startedAt: at,
+      // The wall clock, not the tick's frozen `now()`: this is the instant the attempt starts, and the settle
+      // writes `finishedAt` from the same clock, so a recorded duration means something.
+      startedAt: new Date(Date.now()).toISOString(),
       host,
       pid: null,
       sessionId: resumeId ?? null
