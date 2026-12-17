@@ -69,6 +69,29 @@ export function mainSession(registry: Registry, projectId: string): string {
   return active[0]!.sessionId;
 }
 
+/**
+ * Which side of the hand-off the viewer sits on, for one card.
+ *
+ * `assignee` is read from the card's own `assigneeId` when the CLI reports it, and otherwise from "this card
+ * came out of the `--assignee me` listing" — the listing is the same fact, just measured one level up.
+ */
+export interface CardSides {
+  assignee: boolean;
+  creator: boolean;
+}
+
+/**
+ * The role gate for a gated feedback status. Both gates are exclusive: the side that *owes* the answer is the
+ * side that did not write the comment, so a viewer who is on both sides of a self-filed, self-assigned card
+ * is treated as the writer and stays quiet. That is the difference between "the reviewer told me to change
+ * something" and "my own note came back to me".
+ */
+export function feedbackRoleAllows(role: 'assignee' | 'creator' | undefined, sides: CardSides): boolean {
+  if (role === 'assignee') return sides.assignee && !sides.creator;
+  if (role === 'creator') return sides.creator && !sides.assignee;
+  return true;
+}
+
 export function commentDispatch(issueId: string, viewerId: string, comment: LinearComment | undefined, processedId: string | undefined): Dispatch | undefined {
   if (!comment || comment.author.id === viewerId || comment.id === processedId) return undefined;
   const body = comment.body.trim();

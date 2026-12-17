@@ -1,8 +1,8 @@
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, commentDispatch, nextNewIssueDispatch, nextScopedDispatch, queueNewIssues, queueScopedIssues, revisionDispatch, staleActiveAgents, type Dispatch } from './dispatch.js';
+import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, commentDispatch, feedbackRoleAllows, nextNewIssueDispatch, nextScopedDispatch, queueNewIssues, queueScopedIssues, revisionDispatch, staleActiveAgents, type CardSides, type Dispatch } from './dispatch.js';
 import { dispatcherFor, type CardContext, type Harness } from './dispatcher.js';
-import { getLatestComment, getScopedIssues, validateProjectAuth } from './linear.js';
+import { getIssuesCreatedByViewer, getLatestComment, getScopedIssues, validateProjectAuth } from './linear.js';
 import { acquireLock, atomicWriteJson, readJsonFile, withDeadline } from './process.js';
 import { DEFAULT_STATUS_POLICY, type Options, type Registry, type WatcherState } from './types.js';
 import { loadValidatedState, parseRegistry } from './validate.js';
@@ -226,12 +226,37 @@ export async function poll(options: Options): Promise<PollResult> {
     }
   };
 
+  // The viewer's own cards are a second, narrower read of the same scope, and only the hand-off statuses need
+  // it. It is never queued: an authored card sitting in `Backlog` belongs to whoever it was assigned to.
+  const authored = await getIssuesCreatedByViewer(projectDir, scope.kind === 'project' ? scope.projectId : undefined);
+  const authoredIds = new Set(authored.map((issue) => issue.identifier));
+  const assignedIds = new Set(visible.map((issue) => issue.identifier));
+  const sidesOf = (issue: typeof visible[number]): CardSides => ({
+    assignee: issue.assigneeId === undefined ? assignedIds.has(issue.identifier) : issue.assigneeId === viewer.id,
+    creator: authoredIds.has(issue.identifier)
+  });
+
+  /** The comment half of the loop, shared by "assigned to me" and "filed by me" cards. */
+  const runFeedback = async (issue: typeof visible[number]): Promise<boolean> => {
+    const comment = await getLatestComment(projectDir, issue.identifier);
+    const event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier]);
+    if (!event) return false;
+    if (!await runCard(issue, event, comment)) return false;
+    if (comment && comment.author.id !== viewer.id) state.processedComments[issue.identifier] = comment.id;
+    dispatches++;
+    await persist();
+    return true;
+  };
+
   for (const issue of visible) {
     const previousStatus = state.lastSeenStatus[issue.identifier];
     const revision = revisionDispatch(issue, previousStatus, policy);
     // A comment is only an instruction on a status we accept feedback for; on a `Todo`, `Done` or
     // `Canceled` card a comment must stay inert, or every closed card becomes a work ticket.
     if (!revision && !policy.feedback.includes(issue.status)) continue;
+    // The hand-off statuses are two-way conversations, so the status alone does not say whether this viewer
+    // owes an answer — who wrote the card does (`feedbackRoles`). Ungated statuses keep the old behaviour.
+    if (!revision && !feedbackRoleAllows(policy.feedbackRoles?.[issue.status], sidesOf(issue))) continue;
     const comment = await getLatestComment(projectDir, issue.identifier);
     let event = revision;
     if (event) {
@@ -254,6 +279,16 @@ export async function poll(options: Options): Promise<PollResult> {
       // or the next tick will deliver the same issue twice.
       await persist();
     }
+  }
+
+  // The creator side of the hand-off. These cards are assigned to a person, so they never appear in the
+  // `--assignee me` listing above; only the statuses whose gate names the creator are read here, and a card
+  // that is also assigned to the viewer is skipped because the loop above already owns that direction.
+  for (const issue of authored) {
+    if (assignedIds.has(issue.identifier)) continue;
+    if (!policy.feedback.includes(issue.status)) continue;
+    if (policy.feedbackRoles?.[issue.status] !== 'creator') continue;
+    await runFeedback(issue);
   }
 
   const event = scope.kind === 'project'

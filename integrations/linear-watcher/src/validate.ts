@@ -88,7 +88,11 @@ export function parseIssues(value: unknown): LinearIssue[] {
       status: text(item['status'], `issues[${index}].status`),
       statusType: text(item['statusType'], `issues[${index}].statusType`),
       projectId,
-      project: typeof item['project'] === 'string' && item['project'] !== '' ? item['project'] : projectId
+      project: typeof item['project'] === 'string' && item['project'] !== '' ? item['project'] : projectId,
+      // Lenient on purpose. `assigneeId` is `null` for an unassigned card, and a shape we have not seen must
+      // not be able to kill a tick the way a blank `projectId` did (2026-12-17): the role gate has a
+      // membership fallback, so an unreadable id costs precision on one card, not the whole poll.
+      ...(typeof item['assigneeId'] === 'string' && item['assigneeId'] !== '' ? { assigneeId: item['assigneeId'] } : {})
     };
   });
 }
@@ -287,6 +291,16 @@ export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'd
       if (names.length === 0) throw new Error(`${arg} requires at least one status name`);
       const key = arg === '--queue-status' ? 'queue' : arg === '--feedback-status' ? 'feedback' : 'revision';
       statusPolicy[key] = names;
+    } else if (arg === '--assignee-feedback-status' || arg === '--creator-feedback-status') {
+      // The role gates are names too, so a workspace that renamed its hand-off statuses must be able to move
+      // the gate with them; otherwise the shipped map quietly matches nothing and the status goes silent again.
+      const value = argv[++i];
+      if (value === undefined) throw new Error(`${arg} requires a comma-separated status name list`);
+      const names = value.split(',').map((name) => name.trim()).filter((name) => name.length > 0);
+      if (names.length === 0) throw new Error(`${arg} requires at least one status name`);
+      const role = arg === '--assignee-feedback-status' ? 'assignee' : 'creator';
+      statusPolicy.feedbackRoles = { ...(statusPolicy.feedbackRoles ?? {}) };
+      for (const name of names) statusPolicy.feedbackRoles[name] = role;
     } else if (arg === '--every') {
       const value = argv[++i];
       if (!value) throw new Error('--every requires an interval');

@@ -184,7 +184,26 @@ Three refinements came out of reviewing that fix (2026-12-17, follow-up):
   `TIMEOUT_CONFIG_IGNORED` was already changed to avoid. The announced set lives in the state file, so a restart
   does not replay it, and an empty set clears it so a second breakage is announced again.
 
-**What `0.1.7` actually does today (finding):** `--project-id` is not required at all — `options.ts`
+**The hand-off statuses are (2026-12-17, measured on two live cards).** `ReviewHaveFeedback` and
+`AssigneeHaveFeedback` sat in none of the three lists, so a reviewer could write a full review on NIN-563 / NIN-575
+and no worker was ever woken — the board looked answered, the status type was `started` rather than `completed`,
+and the silence was indistinguishable from "nobody has read it yet". Both are `feedback` defaults now, together
+with `ReviewAccepted`, because a comment on an accepted card is still an instruction.
+
+A comment is not enough to decide who, though: the same status means opposite things depending on which end of the
+hand-off the viewer is on. So each gated status carries a role (`StatusPolicy.feedbackRoles`): `ReviewHaveFeedback`
+wakes the **assignee and only if it is not also the creator** (a card the viewer filed has nobody above it to
+answer), `AssigneeHaveFeedback` wakes the **creator and only if it is not also the assignee** (the other direction
+is the assignee path already). `ReviewAccepted` is ungated on purpose — acceptance usually carries no comment, and
+reading an empty card costs one `comment list`.
+
+Cost and limit, measured rather than assumed: the CLI returns `assigneeId` per issue but exposes the creator only
+as a *filter*, so the creator side is a second listing (`issue list --creator me`) — one extra call per tick per
+scope, capped by the existing 20-page guard. A creator-side card still dispatches into the project's main worker
+session, so a request filed against another agent's watcher is refused here, which is the honest answer: that card
+belongs to that agent's watcher.
+
+
 seeds `projectId: 'P-NIN-22'`, and `linear.ts` always passes `--project <id>`. So omitting the flag
 today does not widen anything; it silently watches the coordinator project, and nothing on disk says
 so. This change deletes that default.

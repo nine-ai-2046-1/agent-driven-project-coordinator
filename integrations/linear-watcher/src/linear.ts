@@ -137,6 +137,22 @@ export async function getScopedIssues(cwd: string, projectId?: string): Promise<
   return await listPages(cwd, ['issue', 'list', '--assignee', 'me', '--sort', 'created'], parseIssues);
 }
 
+/**
+ * Every issue the viewer **created**, regardless of who is assigned.
+ *
+ * The hand-off statuses are two-way, and one direction lives outside `--assignee me` entirely: a card the
+ * agent filed as a request to a person is never assigned to the agent, so `AssigneeHaveFeedback` on it was
+ * unreachable. Creator is the one field the CLI does not return per issue — it only offers `--creator` as a
+ * *filter* — so the set has to be read as a set, not per card.
+ *
+ * Second read of the same scope, in other words: keep it out of the per-card loop, and never queue from it
+ * (a card the viewer authored but someone else owns is not the viewer's work to start).
+ */
+export async function getIssuesCreatedByViewer(cwd: string, projectId?: string): Promise<LinearIssue[]> {
+  const args = ['issue', 'list', '--creator', 'me', '--sort', 'created'];
+  return await listPages(cwd, projectId === undefined ? args : [...args, '--project', projectId], parseIssues);
+}
+
 export async function getLatestComment(cwd: string, issueId: string): Promise<LinearComment | undefined> {
   const raw = await runLinear(cwd, ['comment', 'list', '--issue', issueId, '--limit', '250', '--sort', 'created', '--json'], 'linear comment list');
   const comments = parseComments(parseJson(raw, `comments for ${issueId}`));

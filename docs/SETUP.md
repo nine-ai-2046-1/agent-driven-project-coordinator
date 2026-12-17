@@ -120,9 +120,13 @@ linear issue project set NIN-567 "Test"                                         
 ```
 
 `--status Backlog` matters as much as `--project`: `linear issue create` defaults to **`Triage`**, which is in none of
-the three watched lists (`queue: ['Backlog']`, `feedback: ['InProgress', 'InReview', 'ReviewRejected']`,
-`revision: ['ReviewRejected']` — `types.ts DEFAULT_STATUS_POLICY`), so a card left there is assigned to nobody's
-attention and waits for ever. `Todo` is the same dead end. `docs/STATUS-CONTRACT.md` §2 and §7 spell out the full
+the three watched lists (`queue: ['Backlog']`, `feedback: ['InProgress', 'InReview', 'ReviewRejected',
+'ReviewHaveFeedback', 'AssigneeHaveFeedback', 'ReviewAccepted']`, `revision: ['ReviewRejected']` —
+`types.ts DEFAULT_STATUS_POLICY`), so a card left there is assigned to nobody's attention and waits for ever.
+`Todo` is the same dead end. The hand-off statuses are in `feedback` since 0.3.6, but each carries a role gate:
+`ReviewHaveFeedback` wakes the **assignee**, `AssigneeHaveFeedback` wakes the **creator** — so a reviewer who is
+the card's assignee hands back through `AssigneeHaveFeedback`, not through `ReviewHaveFeedback` on a card the
+other side filed. `docs/STATUS-CONTRACT.md` §2 and §7 spell out the full
 table; the short version is *born in `Backlog`, picked in `Backlog`, handed back through a feedback status*.
 Both rules assume that policy and a card assigned to someone inside the watched scope — with a custom
 `--queue-status`, or with no assignee, the same card still goes nowhere, which is why the two flags are stated as
