@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { dispatchCandidates, poll, pollWithLock } from './watcher.js';
-import { emptyState } from './validate.js';
+import { emptyState, parseState } from './validate.js';
 
 /** Live `active` records must be fresh or the TTL liveness policy treats them as stale. */
 const freshStamp = (offsetMs = 0): string => new Date(Date.now() - offsetMs).toISOString();
@@ -462,4 +462,36 @@ test('a dry-run tick takes no poll lock and writes no state', async () => {
     assert.equal(after.mtimeMs, before.mtimeMs);
     assert.equal((JSON.parse(await readFile(f.state, 'utf8')) as { backlogSeeded: boolean }).backlogSeeded, false);
   } finally { process.env.PATH = oldPath; await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('a state written on the all-projects path is readable on the next tick', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'watcher-uuid-'));
+  const project = join(root, 'project'); const bin = join(root, 'bin');
+  const state = join(root, 'state.json'); const lock = join(root, 'watch.lock');
+  const projectUuid = '60acdb6f-1711-4339-bfbc-7b2592a6d63c';
+  const issues = [{ id: 'NIN-549', uuid: 'u549', identifier: 'NIN-549', title: 'card in a uuid-keyed project', createdAt: '2026-01-01T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: projectUuid, project: 'Test' }];
+  await mkdir(join(project, '.linear'), { recursive: true }); await mkdir(bin);
+  await writeFile(join(project, '.linear', 'auth.json'), '{}');
+  await writeFile(join(root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: root, agents: [] }));
+  await writeFile(join(bin, 'linear'), `#!/usr/bin/env node
+const a=process.argv.slice(2);
+if(a[0]==='auth'&&a[1]==='whoami') console.log(JSON.stringify({ok:true,data:{account:{id:'me',name:'me'},workspace:{id:'ws',name:'Test',urlKey:'test'}}}));
+else if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
+else if(a[0]==='issue') console.log(JSON.stringify({issues:${JSON.stringify(issues)},pageInfo:{hasNextPage:false}}));
+else if(a[0]==='comment') console.log(JSON.stringify({comments:[]}));
+else console.log('{}');`, { mode: 0o700 });
+  await writeFile(join(bin, 'opencode'), '#!/usr/bin/env node\nprocess.exit(0);\n', { mode: 0o700 });
+  const oldPath = process.env.PATH; process.env.PATH = `${bin}:${oldPath}`;
+  const options = { projectDir: project, workspaceDir: root, statePath: state, lockPath: lock, monitorConfigPath: join(root, 'missing-config.json'), dryRun: false };
+  try {
+    await poll(options);
+    const written = JSON.parse(await readFile(state, 'utf8')) as { pendingNewIssues: Record<string, string[]>; observedBusyCounts: Record<string, number> };
+    assert.deepEqual(Object.keys(written.pendingNewIssues), [projectUuid], 'the queue is bucketed by the project id Linear actually reported');
+    // The regression: the second tick parses the file the first tick wrote. Before the fix this threw
+    // "pending project key 60acdb6f-… is invalid" on every tick from the second one onwards.
+    await poll(options);
+    const reread = parseState(JSON.parse(await readFile(state, 'utf8')) as unknown);
+    assert.deepEqual(Object.keys(reread.pendingNewIssues), [projectUuid]);
+    assert.equal(await stat(lock).then(() => 'exists', () => 'missing'), 'missing', 'the lock is released again');
+  } finally { process.env.PATH = oldPath; await rm(root, { recursive: true, force: true }); }
 });

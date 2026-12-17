@@ -27,9 +27,15 @@ function format({ major, minor, patch }) {
   return `${major}.${minor}.${patch}`;
 }
 
+function compare(a, b) {
+  // Objects compare as "[object Object]" in both directions, so `parse(x) <= parse(y)` was always true and
+  // every explicit X.Y.Z bump was refused. Compare the numbers.
+  return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
+}
+
 function next(current, target) {
   if (SEMVER.test(target)) {
-    if (parse(target) <= parse(current)) fail(`explicit version ${target} must be greater than current ${current}`);
+    if (compare(parse(target), parse(current)) <= 0) fail(`explicit version ${target} must be greater than current ${current}`);
     return target;
   }
   const base = parse(current);

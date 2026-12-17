@@ -38,4 +38,10 @@ export interface ProcessIdentity {
   pid: number;
   startToken: string;
   command: string;
+  /**
+   * Tokens a record written by an older build may hold for this same process. On macOS the token used to be
+   * derived from `ps -o lstart=`, which renders in the ambient locale, so the same process hashed differently
+   * depending on who ran start and who ran stop. New reads are locale-fixed; these keep old records stoppable.
+   */
+  altStartTokens?: string[];
 }

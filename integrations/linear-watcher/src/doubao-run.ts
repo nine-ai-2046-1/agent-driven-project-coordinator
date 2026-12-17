@@ -416,7 +416,9 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       dispatchId,
       attempt,
       briefHash,
-      startedAt: at,
+      // The wall clock, not the tick's frozen `now()`: this is the instant the attempt starts, and the settle
+      // writes `finishedAt` from the same clock, so a recorded duration means something.
+      startedAt: new Date(Date.now()).toISOString(),
       host,
       pid: null,
       sessionId: resumeId ?? null
@@ -450,7 +452,9 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       }
       if (error instanceof SessionMissingError) {
         await assertAllHeld(locks);
-        const finishedAt = new Date(now()).toISOString();
+        // The run's own finishing time, not the tick's: `now()` is frozen at tick start, so a two-minute run
+        // was recorded as started and finished in the same millisecond.
+        const finishedAt = new Date(Date.now()).toISOString();
         const orphaned = clearPending({ ...withIntent, state: 'orphaned', previousSessionId: resumeId ?? null, previousSessionAt: resumeId === null ? (withIntent.previousSessionAt ?? null) : finishedAt, sessionId: null }, finishedAt);
         await writeRegistry(registryPath, { ...registry, workspace: request.workspaceDir, agents: upsert(registry.agents, orphaned) });
         return { outcome: 'refused', reason: `SESSION_MISSING: ${error.message}` };
@@ -458,7 +462,7 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       throw error;
     }
 
-    const finishedAt = new Date(now()).toISOString();
+    const finishedAt = new Date(Date.now()).toISOString();
     const sessionId = outcome.result?.sessionId ?? resumeId ?? null;
     const verdict: DoubaoVerdict = outcome.verdict === 'dry-run' ? 'unverified' : outcome.verdict;
     const settledRun = runRecord(pending, outcome, finishedAt);

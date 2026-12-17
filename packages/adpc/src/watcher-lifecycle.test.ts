@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { cp, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { cp, chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { dryRunWatcher, listWatchers, restartWatcher, startWatcher, stopWatcher, watcherStatus } from './watcher-lifecycle.js';
+import { acquireLifecycleLock, dryRunWatcher, lifecycleSocketPath, listWatchers, restartWatcher, startWatcher, stopWatcher, watcherStatus } from './watcher-lifecycle.js';
 import { testPaths } from './test-helpers.js';
 import { watcherPaths } from './watcher-paths.js';
 
@@ -50,13 +51,17 @@ test('failed start and stale lifecycle lock leave safe diagnostics', { timeout: 
   const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-failed-'));
   try {
     const f = await fixture(root); const project = await f.makeProject('project');
-    const wp = watcherPaths(f.paths, project); await mkdir(wp.projectState, { recursive: true }); await writeFile(wp.lifecycleLockPath, 'stale\n');
-    await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /EEXIST/);
-    await rm(wp.lifecycleLockPath);
+    const wp = watcherPaths(f.paths, project); await mkdir(wp.projectState, { recursive: true }); await writeFile(wp.lifecycleLockPath, '999999\n'); // a crash's leftover: legacy shape, pid long gone
+    // A lock with no pid is a crashed writer's leftover: the command reclaims it instead of dying on EEXIST.
+    const reclaimed = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    assert.equal(reclaimed.changed, true);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
     await rm(join(f.payload, 'dist', 'watcher-child.js'));
     await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /required watcher file/);
-    assert.equal((await watcherStatus(f.paths, project) as { status: string }).status, 'missing');
-  } finally { await rm(root, { recursive: true, force: true }); }
+    // The replaced payload fails before anything is spawned, so the record keeps the `stopped` state the
+    // successful stop wrote. Pinned on purpose: this test is here to catch a start that half-applies.
+    assert.equal((await watcherStatus(f.paths, project) as { status: string }).status, 'stopped');
+  } finally { await stopWatcher({ paths: testPaths(root), cwd: join(root, 'project'), force: true }).catch(() => undefined); await rm(root, { recursive: true, force: true }); }
 });
 
 test('missing auth and stale foreign PID fail before duplicate takeover', { timeout: 10_000 }, async () => {
@@ -301,4 +306,219 @@ test('restart --dry-run refuses before stopping anything', { timeout: 20_000 }, 
       assert.equal(after.pid, running.manifest.pid);
     } finally { await stopWatcher({ paths: f.paths, cwd: project, force: true }); }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// A CLI killed inside the critical section used to leave watcher-lifecycle.lock behind, and because the file was
+// created O_EXCL and only removed on the way out, every later start/stop answered
+// "EEXIST: file already exists, open '…/watcher-lifecycle.lock'" with no command able to clear it. The lock is a
+// listening unix socket now, and the acquire path never deletes a name it did not create (no compare-and-unlink
+// exists, so any automatic takeover can delete a successor's live lock). A dead holder's socket is therefore
+// refused with the one command that clears it, and the text file beside it is diagnostics only.
+async function socketExists(socketPath: string): Promise<boolean> {
+  return await lstat(socketPath).then(() => true, () => false);
+}
+
+// A socket file whose owner died: it exists, it refuses connections, it is nobody's lock. Node unlinks the path
+// on a clean close(), so the realistic leftover needs a holder that is actually killed.
+async function leaveDeadSocket(socketPath: string): Promise<void> {
+  const script = "const { createServer } = await import('node:net'); createServer().listen(process.argv[1], () => process.stdout.write('up'));";
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script, socketPath], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const exited = new Promise<void>((resolve) => child.on('close', () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    child.stdout.once('data', () => resolve());
+    child.on('close', () => reject(new Error('the socket holder exited before it listened')));
+  });
+  child.kill('SIGKILL');
+  await exited;
+  // A socket is not readable — only its existence can be checked.
+  assert.ok(await socketExists(socketPath), 'this test needs a real leftover socket file');
+}
+
+test('a dead process socket is refused with the exact remedy, and start works once it is removed', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-stale-lock-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const lockPath = watcherPaths(f.paths, project).lifecycleLockPath;
+    await mkdir(join(project, '.project-coordinator'), { recursive: true });
+    // A legacy text-only leftover (dead pid, no socket) is diagnostics: it must not block anything.
+    await writeFile(lockPath, '999999\n');
+    try {
+      const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+      assert.equal(started.changed, true);
+    } finally { await stopWatcher({ paths: f.paths, cwd: project, force: true }).catch(() => undefined); }
+    // A socket whose owner died refuses connections; the refusal names the file to remove, and nothing removes it
+    // on our behalf -- refusing instead of racing is the whole point.
+    const socketPath = await lifecycleSocketPath(lockPath);
+    await leaveDeadSocket(socketPath);
+    const refused = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }).then(() => null, (error: Error) => error);
+    assert.ok(refused !== null, 'a dead socket must refuse the command');
+    assert.match(refused.message, /a dead adpc process left the lifecycle socket/);
+    // The remedy is quoted for a shell and does not claim to know that nothing is running — only that nobody answered.
+    assert.ok(refused.message.includes(`rm '${await lifecycleSocketPath(lockPath)}'`), 'the remedy is a copy-pasteable rm');
+    assert.match(refused.message, /Check first that no adpc command is running/);
+    assert.doesNotMatch(refused.message, /nothing is running/);
+    assert.ok(refused.message.includes(`rm '${socketPath}'`), 'the error must carry the exact command');
+    assert.ok(await socketExists(socketPath), 'the dead socket is left in place for a human, not deleted on a guess');
+    await rm(socketPath, { force: true }); // the human's step, exactly as printed
+    const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    assert.equal(started.changed, true);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a lifecycle lock held by a live process is refused by name, not with a raw EEXIST', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-watcher-busy-lock-'));
+  try {
+    const f = await fixture(root); const project = await f.makeProject('project');
+    const lockPath = watcherPaths(f.paths, project).lifecycleLockPath;
+    await mkdir(join(project, '.project-coordinator'), { recursive: true });
+    const lock = await acquireLifecycleLock(lockPath);
+    try {
+      await assert.rejects(startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' }), /WATCHER_BUSY: another adpc process is holding/);
+    } finally { await lock.release(); }
+    // Once the holder lets go, the same command goes through.
+    const started = await startWatcher({ paths: f.paths, cwd: project, intervalMs: 1_000, projectId: 'P-NIN-22', payload: f.payload, version: '0.1.0' });
+    assert.equal(started.changed, true);
+    await stopWatcher({ paths: f.paths, cwd: project, force: true });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// --- concurrency (§5 races) ---------------------------------------------------------------------------------
+// The whole point of the lock is that two commands never enter the critical section together. These tests run
+// real processes, and each child writes its own in/out line: the parent never invents evidence on its behalf.
+
+const LOCK_CHILD = `
+const [modulePath, lockPath, logPath, holdMs] = process.argv.slice(1);
+const { appendFile } = await import('node:fs/promises');
+const { acquireLifecycleLock } = await import(modulePath);
+let lock = null;
+for (let attempt = 0; attempt < 400 && lock === null; attempt++) {
+  try { lock = await acquireLifecycleLock(lockPath); }
+  catch (error) { if (!String(error && error.message).includes('WATCHER_BUSY')) throw error; await new Promise((r) => setTimeout(r, 15)); }
+}
+if (lock === null) { console.error('gave up waiting for the lock'); process.exit(3); }
+await appendFile(logPath, 'in ' + process.pid + '\\n');
+process.stdout.write(process.pid + '\\n');
+await new Promise((resolve) => setTimeout(resolve, Number(holdMs)));
+await appendFile(logPath, 'out ' + process.pid + '\\n');
+await lock.release();
+`;
+
+async function runLockChildren(count: number, lockPath: string, holdMs: number, root: string): Promise<{ failures: string[] }> {
+  const modulePath = new URL('./watcher-lifecycle.js', import.meta.url).href;
+  const logPath = join(root, 'lock-log.txt');
+  await writeFile(logPath, '');
+  const failures: string[] = [];
+  await Promise.all(Array.from({ length: count }, async (_unused, index) => {
+    await new Promise((resolve) => setTimeout(resolve, index * 15));
+    const child = spawn(process.execPath, ['--input-type=module', '-e', LOCK_CHILD, modulePath, lockPath, logPath, String(holdMs)], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (chunk: Buffer) => { err += chunk.toString(); });
+    child.stdout.on('data', () => undefined);
+    const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
+    if (code !== 0) failures.push(`child ${index} exited ${String(code)}: ${err.trim().split('\n').slice(0, 4).join(' | ')}`);
+  }));
+  return { failures };
+}
+
+function assertExclusive(log: string): void {
+  const lines = log.split('\n').filter((line) => line !== '');
+  assert.equal(lines.length % 2, 0, `unpaired in/out in:\n${log}`);
+  lines.forEach((line, index) => {
+    const expected = index % 2 === 0 ? 'in' : 'out';
+    assert.ok(line.startsWith(expected), `line ${String(index)} should be "${expected}", got "${line}" — two processes were inside at once:\n${log}`);
+  });
+  for (let index = 1; index < lines.length; index += 2) {
+    assert.equal(lines[index]?.split(' ')[1], lines[index - 1]?.split(' ')[1], `out at line ${String(index)} must belong to the process that wrote in:\n${log}`);
+  }
+}
+
+// The starting point here is a *free* name, not a leftover: eight live commands contending for an unheld lock. Stale
+// takeover is not covered, and cannot be — acquire never reclaims. See the refused-and-removed test above for that.
+test('eight commands racing one free lock enter the critical section one at a time', { timeout: 90_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-lock-race-'));
+  try {
+    const lockPath = join(root, 'watcher-lifecycle.lock');
+    const { failures } = await runLockChildren(8, lockPath, 120, root);
+    assert.deepEqual(failures, [], 'every contender should eventually get the lock');
+    const log = await readFile(join(root, 'lock-log.txt'), 'utf8');
+    assert.equal(log.split('\n').filter((line) => line !== '').length, 16, `every child must have written its own pair:\n${log}`);
+    assertExclusive(log);
+    assert.equal(await socketExists(await lifecycleSocketPath(lockPath)), false, 'the last holder releases and leaves nothing behind');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('the socket name does not move when the diagnostics file appears', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-lock-long-'));
+  const deep = join(root, ...Array.from({ length: 4 }, (_unused, index) => `segment-${String(index)}-${'x'.repeat(24)}`));
+  const link = join(root, 'link');
+  try {
+    await mkdir(deep, { recursive: true });
+    await symlink(deep, link);
+    const viaLink = join(link, 'watcher-lifecycle.lock');
+    assert.ok(Buffer.byteLength(`${viaLink}.sock`) > 100, 'the fixture has to take the long-path branch');
+    const before = await lifecycleSocketPath(viaLink);
+    assert.equal(await lifecycleSocketPath(join(deep, 'watcher-lifecycle.lock')), before, 'a symlinked parent and its target are one lock');
+    // The lock file is diagnostics and does not exist yet; writing it used to change the digest and split the lock in two.
+    await writeFile(viaLink, `${String(process.pid)} token\n`);
+    assert.equal(await lifecycleSocketPath(viaLink), before, 'creating the diagnostics file must not move the socket');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('release keeps a diagnostics file that no longer names us', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-lock-diag-'));
+  const lockPath = join(root, 'watcher-lifecycle.lock');
+  try {
+    const lock = await acquireLifecycleLock(lockPath);
+    // A successor got in (a human cleared our name, or the test fakes it) and wrote its own diagnostics.
+    await writeFile(lockPath, '999999 token\n');
+    await lock.release();
+    assert.equal(await readFile(lockPath, 'utf8'), '999999 token\n', 'the successor\'s diagnostics survive our release');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a live holder is never taken over, and a second command refuses by name', { timeout: 60_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-lock-live-'));
+  const lockPath = join(root, 'watcher-lifecycle.lock');
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', LOCK_CHILD, new URL('./watcher-lifecycle.js', import.meta.url).href, lockPath, join(root, 'lock-log.txt'), '2000'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    const held = await new Promise<string>((resolve, reject) => {
+      holder.stdout.on('data', (chunk: Buffer) => resolve(chunk.toString().trim()));
+      holder.on('close', (code) => reject(new Error(`holder exited early with ${String(code)}`)));
+    });
+    assert.ok(Number(held) > 0);
+    const diagnostics = await readFile(lockPath, 'utf8');
+    await assert.rejects(acquireLifecycleLock(lockPath), /WATCHER_BUSY: another adpc process is holding/);
+    assert.equal(await readFile(lockPath, 'utf8'), diagnostics, 'the live holder\'s diagnostics are untouched by a refused acquire');
+    // The holder is still inside: exactly one "in" and no "out" yet, so nobody has been let in beside it.
+    assert.deepEqual((await readFile(join(root, 'lock-log.txt'), 'utf8')).trim().split('\n').map((line) => line.split(' ')[0]), ['in']);
+  } finally {
+    holder.kill('SIGKILL');
+    await new Promise((resolve) => holder.on('close', resolve)).catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a socket abandoned by a killed holder is refused, and a fresh name lets the lock be taken', { timeout: 30_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'adpc-lock-killed-'));
+  const lockPath = join(root, 'watcher-lifecycle.lock');
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', LOCK_CHILD, new URL('./watcher-lifecycle.js', import.meta.url).href, lockPath, join(root, 'lock-log.txt'), '60_000'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    await new Promise<string>((resolve, reject) => {
+      holder.stdout.on('data', (chunk: Buffer) => resolve(chunk.toString().trim()));
+      holder.on('close', () => reject(new Error('holder exited early')));
+    });
+    await assert.rejects(acquireLifecycleLock(lockPath), /WATCHER_BUSY: another adpc process is holding/);
+    holder.kill('SIGKILL');
+    await new Promise((resolve) => holder.on('close', resolve));
+    // Dead holder: refused, not taken over behind anyone's back.
+    await assert.rejects(acquireLifecycleLock(lockPath), /a dead adpc process left the lifecycle socket/);
+    await rm(await lifecycleSocketPath(lockPath), { force: true });
+    const lock = await acquireLifecycleLock(lockPath);
+    await lock.release();
+    assert.equal(await socketExists(await lifecycleSocketPath(lockPath)), false, 'the release leaves nothing behind');
+  } finally {
+    holder.kill('SIGKILL');
+    await rm(root, { recursive: true, force: true });
+  }
 });
