@@ -5,7 +5,7 @@ This is the operator- and agent-facing contract for the polling watcher. It docu
 comment on the wrong status, a card moved back to `Backlog` that nobody re-picked, an escalation written to a
 status nobody was listening to, and a rejection that only existed for one tick.
 
-Line numbers are for `main` after PR #44 (0.3.6); any later merge that touches these six files shifts them, so
+Line numbers are for `main` after PR #44 (0.3.7); any later merge that touches these six files shifts them, so
 re-check the anchors in the same PR that moves the code — an out-of-date anchor is how this document first went
 wrong. Normative sources, in order: `src/types.ts` (`StatusPolicy`, defaults), `src/dispatch.ts` (the decisions),
 `src/watcher.ts` (order and persistence), `src/validate.ts` (flags), `src/linear.ts` (what gets read at all, and
@@ -252,11 +252,11 @@ code does, and it only ever goes to the project's main worker session.
 | `Triage` | triage | nobody — this is where a card is **born**, not where work waits for a taker | none |
 | `InProgress` | started | the worker (comments here reach it) | `FEEDBACK` on a new non-viewer comment |
 | `InReview` | started | the worker (comments here reach it) | `FEEDBACK` on a new non-viewer comment |
-| `ReviewHaveFeedback` | started | **reviewer → worker**: the reviewer wants changes | `FEEDBACK` on a new non-viewer comment, when the viewer is the assignee and not the creator (§1.1) |
+| `ReviewHaveFeedback` | started | **creator → assignee**: the delivery came back with changes wanted | `FEEDBACK` on a new non-viewer comment, when the viewer is the assignee (§1.1) |
 | `ReviewRejected` | unstarted | the worker: rejected, do it again | `REVISION` on entry; `FEEDBACK` for follow-up comments (both are defaults) |
 | `ReadyForReview` | completed | the reviewer / requester: reading zone | **none** — deliberately not a feedback status (§2) |
 | `ReviewAccepted` | completed | the owner, for closing out | `FEEDBACK` on a new non-viewer comment (no gate); no comment, no dispatch |
-| `AssigneeHaveFeedback` | started | **worker → requester**: a question is waiting | `FEEDBACK` on a new non-viewer comment, when the viewer is the creator and not the assignee (§1.1) |
+| `AssigneeHaveFeedback` | started | **assignee → creator**: a question or a gap is waiting | `FEEDBACK` on a new non-viewer comment, when the viewer is the creator (§1.1) |
 | `Agent-idle` | backlog | an agent's own state marker | none |
 | `Agent-working` | started | an agent's own state marker | none |
 | `Done` | completed | nobody | none; marker cleared |
@@ -291,6 +291,16 @@ Where that comes from, in code rather than in style (all of it on `main` after P
 
 ## 7. Known gaps
 
+- **Hand-back wording is part of the contract, so it moved with the code.** Before this release every hand-back
+  said `ReviewHaveFeedback`, whoever wrote it; that string is gated now, so the instruction files had to change
+  with it (PR #45): `COORDINATOR.md` names both directions actor-first, `shared/agents/project-coordinator.md`
+  order 10 addresses the worker whose hand-back is `AssigneeHaveFeedback`, and `docs/SETUP.md` says the same. Any
+  other text still telling an assignee to "hand back with `ReviewHaveFeedback`" is stale — for that actor it is
+  `AssigneeHaveFeedback`, or the card wakes its own author and nobody moves.
+- **A failed creator listing also mutes creator-gated cards in the assigned loop.** The degrade path treats the
+  authored set as empty for the tick, and a self-filed card's `creator` side is read from that set, so a
+  `AssigneeHaveFeedback` card the viewer both filed and holds waits one more tick. Nothing is lost (the comment is
+  unprocessed, so the next tick retries) and the assignee side is untouched.
 - **Unobserved excursion** (§3.2): a card that leaves and re-enters `queue` between two ticks is not
   re-queued. Fixing it means persisting observed status history rather than one marker.
 - **Lost `REVISION`** (§3.3): a rejected transition that is refused, deferred, or invisible for a tick is never

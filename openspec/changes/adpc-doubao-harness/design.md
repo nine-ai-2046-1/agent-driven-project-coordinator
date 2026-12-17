@@ -191,11 +191,12 @@ and the silence was indistinguishable from "nobody has read it yet". Both are `f
 with `ReviewAccepted`, because a comment on an accepted card is still an instruction.
 
 A comment is not enough to decide who, though: the same status means opposite things depending on which end of the
-hand-off the viewer is on. So each gated status carries a role (`StatusPolicy.feedbackRoles`): `ReviewHaveFeedback`
-wakes the **assignee and only if it is not also the creator** (a card the viewer filed has nobody above it to
-answer), `AssigneeHaveFeedback` wakes the **creator and only if it is not also the assignee** (the other direction
-is the assignee path already). `ReviewAccepted` is ungated on purpose — acceptance usually carries no comment, and
-reading an empty card costs one `comment list`.
+hand-off the viewer is on. So each gated status carries a role (`StatusPolicy.feedbackRoles`), stated one-sided
+because naming both sides is what went silent on the self-filed card: `ReviewHaveFeedback` wakes the **assignee**
+(the creator's change request) and `AssigneeHaveFeedback` wakes the **creator** (the assignee's question). A card
+the viewer both filed and holds still needs the outside voice: `commentDispatch` already drops the viewer's own
+comments, so the one-sided gate can neither double-dispatch nor mute that card. `ReviewAccepted` is ungated on
+purpose — acceptance usually carries no comment, and reading an empty card costs one `comment list`.
 
 Cost and limit, measured rather than assumed: the CLI returns `assigneeId` per issue but exposes the creator only
 as a *filter*, so the creator side is a second listing (`issue list --creator me`) — one extra call per tick per

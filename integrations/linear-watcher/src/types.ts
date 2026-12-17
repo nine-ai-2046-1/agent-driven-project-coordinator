@@ -147,6 +147,14 @@ export const DEFAULT_STATUS_POLICY: StatusPolicy = {
    * and nobody was ever woken (NIN-563 / NIN-575, 2026-12-17). `ReviewAccepted` is included on purpose even
    * though acceptance usually carries no comment: a requestor who says "accepted, but also…" is still an
    * instruction, and reading a card that turns out to be empty costs one `comment list`.
+   *
+   * Each gate is **one-sided**: it names the side that owes the answer and stops there. `ReviewHaveFeedback` is
+   * the creator's change request, so it wakes the **assignee**; `AssigneeHaveFeedback` is the assignee's question,
+   * so it wakes the **creator**. Do not add "and not the other side": the viewer who both filed and holds the
+   * card is still in a conversation with somebody outside (`commentDispatch` drops the viewer's own comments), and
+   * the exclusive form (`assignee && !creator`) went silent on exactly that card — the NIN-563/575 bug at a
+   * narrower width. A one-sided gate also cannot double-dispatch, because the creator loop skips every card in
+   * the assigned listing.
    */
   feedbackRoles: { ReviewHaveFeedback: 'assignee', AssigneeHaveFeedback: 'creator' }
 };

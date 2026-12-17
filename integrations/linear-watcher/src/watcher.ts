@@ -249,7 +249,7 @@ export async function poll(options: Options): Promise<PollResult> {
   } catch (error) {
     const problem = error instanceof Error ? error.message : String(error);
     if (authoredListingProblem !== problem) {
-      console.error(`linear-watcher: AUTHORED_LISTING_UNAVAILABLE ${problem} — creator-side hand-offs skipped this tick; the assigned loop is unaffected`);
+      console.error(`linear-watcher: AUTHORED_LISTING_UNAVAILABLE ${problem} — creator-side wake-ups skipped this tick (an empty authored set also mutes creator-gated cards in the assigned listing; they retry next tick)`);
       authoredListingProblem = problem;
     }
   }
