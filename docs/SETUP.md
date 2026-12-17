@@ -100,6 +100,34 @@ The consequence is real: in all-projects mode **any** card assigned to the watch
 
 `adpc watcher status --json` also answers "is anything waiting?": `queue.queued` counts cards queued across every project in scope, `queue.deferred` counts cards that have been deferred at least once this session, and `queue.scopeCursor` is the project the rotation will start from on the next tick.
 
+### Every card in scope must belong to a project
+
+The watcher queues **per project**, so a card without one cannot be placed anywhere. A projectless card is
+skipped for that tick and named in the log:
+
+```
+linear-watcher: ISSUE_NO_PROJECT NIN-567 — not dispatched: the watcher queues per project,
+so the card needs one (linear issue project set <id> <project>)
+```
+
+**If you create a card, put it in a project.** `linear issue create` makes a projectless card unless you say
+otherwise, and Linear's UI defaults to none too:
+
+```bash
+linear issue create --title "..." --team NIN --project "Test" --status Backlog   # neither flag is optional for ADPC
+linear issue project set NIN-567 "Test"                                          # or attach an existing card afterwards
+```
+
+`--status Backlog` matters as much as `--project`: `linear issue create` defaults to **`Triage`**, which is in none of
+the three watched lists (`queue: ['Backlog']`, `feedback: ['InProgress', 'InReview', 'ReviewRejected']`,
+`revision: ['ReviewRejected']` — `types.ts DEFAULT_STATUS_POLICY`), so a card left there is assigned to nobody's
+attention and waits for ever. `Todo` is the same dead end. `docs/STATUS-CONTRACT.md` §2 and §7 spell out the full
+table; the short version is *born in `Backlog`, picked in `Backlog`, handed back through a feedback status*.
+
+This is a hard rule for agents as well as humans: a card an agent files outside a project is invisible to every
+watcher and will sit there until someone notices. Creating the project first is normal — pick the project you are
+already working in, and only make a new one when the work genuinely belongs to a new body of work.
+
 `pc-start-coordinator doubao` starts and stops the poller only. Doubao has no `--session` to hand a prompt to, so no `adpc-session.json` is created and no coordinator prompt is sent; the conversation identity is the watcher's registry record, written on the first dispatch.
 
 ## Watcher lifecycle

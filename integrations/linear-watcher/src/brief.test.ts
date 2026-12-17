@@ -136,3 +136,10 @@ test('a pathological title cannot starve the body of its budget', () => {
   assert.match(brief, /欄位上限/, 'the title is capped by its own limit, not by the shared one');
   assert.match(brief, /B{300}/, 'the body still arrives in full');
 });
+
+test('the worker is told a follow-up card has to live in a project (2026-12-17)', () => {
+  const brief = buildBrief({ dispatch, issue });
+  // A projectless card is invisible to every watcher, so a follow-up filed by the worker must name the project.
+  assert.match(brief, /linear issue create[^\n]*--project/);
+  assert.match(brief, /冇 project 嘅卡所有 watcher 都唔會見到/);
+});

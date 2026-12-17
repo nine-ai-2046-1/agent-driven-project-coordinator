@@ -15,7 +15,7 @@ import { emptyState } from './validate.js';
  * every call, so a test can move a card and run a second tick without rebuilding the world.
  */
 
-interface Issue { identifier: string; status: string; statusType?: string; createdAt?: string; title?: string }
+interface Issue { identifier: string; status: string; statusType?: string; createdAt?: string; title?: string; projectId?: string }
 interface Comment { id: string; body: string; createdAt: string; author: { id: string } }
 
 interface Fixture {
@@ -82,7 +82,7 @@ function normalize(issue: Issue): Record<string, unknown> {
     id: issue.identifier, uuid: issue.identifier, identifier: issue.identifier,
     title: issue.title ?? issue.identifier, createdAt: issue.createdAt ?? '2026-01-01T00:00:00Z',
     status: issue.status, statusType: issue.statusType ?? 'unstarted',
-    projectId: 'P-NIN-22', project: 'P'
+    projectId: issue.projectId ?? 'P-NIN-22', project: issue.projectId === '' ? '' : 'P'
   };
 }
 
@@ -231,5 +231,31 @@ test('moving a card to InProgress with no note is not an instruction', async () 
     await f.setIssues([{ identifier: 'NIN-602', status: 'InProgress', statusType: 'started' }]);
     const result = await poll(f.options);
     assert.equal(result.dispatches, 0, 'only a human note or a rejection starts work; a status drag alone does not');
+  });
+});
+
+test('one projectless card does not stop the tick: the others still dispatch, and the card is named', async () => {
+  const f = await fixture({
+    issues: [
+      { identifier: 'NIN-900', status: 'Backlog', createdAt: '2026-01-01T00:00:00Z', projectId: '' },
+      { identifier: 'NIN-901', status: 'Backlog', createdAt: '2026-01-02T00:00:00Z' }
+    ]
+  });
+  await withPath(f, async () => {
+    const logged: string[] = [];
+    const realError = console.error;
+    console.error = (message?: unknown) => { logged.push(String(message)); };
+    try {
+      const result = await poll(f.options);
+      assert.equal(result.dispatches, 1, 'the card with a project is still dispatched');
+    } finally { console.error = realError; }
+    assert.match(await f.dispatchLog(), /NEW-ISSUE P-NIN-22/, 'the card that has a project is the one dispatched');
+    // The skipped card never enters a queue, so it cannot be dispatched on a later tick either.
+    const saved = await f.readState();
+    assert.deepEqual((saved['pendingNewIssues'] as Record<string, string[]>)['P-NIN-22'], []);
+    const line = logged.find((entry) => entry.includes('ISSUE_NO_PROJECT'));
+    assert.ok(line !== undefined, 'the skipped card is reported, not silently dropped');
+    assert.match(line, /ISSUE_NO_PROJECT NIN-900/);
+    assert.match(line, /linear issue project set/, 'the report says how to fix it');
   });
 });

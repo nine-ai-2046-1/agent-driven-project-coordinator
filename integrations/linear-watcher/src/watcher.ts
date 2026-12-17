@@ -68,7 +68,16 @@ export async function poll(options: Options): Promise<PollResult> {
   // it instead of `options.projectId`, so there is exactly one place that decides what this tick looks at.
   const scope: { kind: 'all' } | { kind: 'project'; projectId: string } = options.projectId === undefined ? { kind: 'all' } : { kind: 'project', projectId: options.projectId };
   const scopeKey = scope.kind === 'project' ? scope.projectId : 'all assigned issues';
-  const issues = await getScopedIssues(projectDir, options.projectId);
+  const listed = await getScopedIssues(projectDir, options.projectId);
+  // A projectless card is skipped, not fatal. The queue is per project, so the card has nowhere to go, but one such
+  // card used to throw out of the parser and abort the whole tick: every card in scope silently stopped being
+  // dispatched and the only trace was `POLL_ERROR issues[0].projectId must be a non-empty string`. Name it once per
+  // tick instead, with the command that fixes it, and keep dispatching the rest.
+  const projectless = listed.filter((issue) => issue.projectId === '');
+  if (projectless.length > 0) {
+    console.error(`linear-watcher: ISSUE_NO_PROJECT ${projectless.map((issue) => issue.identifier).join(',')} — not dispatched: the watcher queues per project, so the card needs one (linear issue project set <id> <project>)`);
+  }
+  const issues = listed.filter((issue) => issue.projectId !== '');
   const policy = options.statusPolicy ?? DEFAULT_STATUS_POLICY;
   const monitor = await loadMonitorBoundary(options.monitorConfigPath);
   const monitorIds = new Set(issues.filter((issue) => monitor && (issue.projectId === monitor.projectId || issue.projectId === monitor.providerProjectId)).map((issue) => issue.identifier));

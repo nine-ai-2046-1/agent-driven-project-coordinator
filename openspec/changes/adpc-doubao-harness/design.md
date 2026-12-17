@@ -162,6 +162,15 @@ check is free. On every start:
 Why mechanical rather than polite: "absent means all" was accepted on the argument that a mistake is
 *visible*. Visible in a status read after the fact is weaker than refused before the first dispatch.
 
+**A card without a project (2026-12-17, measured).** The queue is keyed by project, so a projectless card has
+nowhere to go — but Linear lets one exist (`linear issue create` without `--project`), and the parser used to
+require `projectId` to be non-empty. One such card therefore threw out of `parseIssues` and the whole tick ended as
+`POLL_ERROR issues[0].projectId must be a non-empty string`: **every** card in scope stopped being dispatched, and
+the only trace was that one line. Two real cards (NIN-549, NIN-567) did exactly this. The parser now reads an
+absent project as the empty key, the tick filters those cards out, and logs `ISSUE_NO_PROJECT <ids>` once with the
+command that fixes it (`linear issue project set <id> <project>`). A card is skipped, never fatal — the same rule
+as everywhere else in this engine: one bad card must not stop the queue.
+
 **What `0.1.7` actually does today (finding):** `--project-id` is not required at all — `options.ts`
 seeds `projectId: 'P-NIN-22'`, and `linear.ts` always passes `--project <id>`. So omitting the flag
 today does not widen anything; it silently watches the coordinator project, and nothing on disk says
