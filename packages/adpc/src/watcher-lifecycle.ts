@@ -240,19 +240,33 @@ async function assertProjectPaths(paths: WatcherPaths): Promise<void> { for (con
  * The lifecycle lock decides who may run `watcher start` / `watcher stop`. A presence file cannot do that job:
  * it has to be reclaimed when its writer dies, and every reclaim scheme leaves a window between "judged dead"
  * and "took the name" in which a live holder can lose the lock (two reclaimers, a rename, a delayed process).
- * So the lock is a **kernel** lock: the holder keeps a listening unix socket, the kernel refuses the name to
- * everyone else, and when the holder dies its socket refuses connections instead of silently looking free.
+ * So the lock is a listening unix socket: the kernel creates the name atomically with the listener (a lock that
+ * exists is always complete), and while we listen nobody else can take the name.
  *
- * - acquire: `listen()` the socket. `EADDRINUSE` means the name is taken; a `connect()` that succeeds means a
- *   live holder (busy); a `connect()` refused or missing means the previous holder died, so the dead socket is
- *   unlinked and `listen()` retried. Two cleaners cannot both win: the loser's `listen()` fails again and it
- *   re-checks instead of entering. Anything that cannot be classified is treated as a live holder (fail-closed).
- * - release: drop the name, then close. The critical section is already over, so a successor taking the name
- *   while our server drains is harmless.
+ * **The acquire path never deletes the name.** POSIX has no compare-and-unlink, so any automatic takeover can
+ * remove a name a successor has just taken: a cleaner that judged "stale" and was then delayed deletes a live
+ * lock and listens in its place. That is not a narrow window in theory — the eight-process test reproduced it
+ * in 2 of 3 runs. A real `flock` would need a native dependency this CLI does not take, so acquisition is
+ * instead *strictly* kernel-exclusive: a dead process's leftover socket is **refused**, with the single command
+ * that clears it printed in the error (`rm '<socket>'`). Clearing stays a human decision, never a race between
+ * cleaners — which also matches how the user wants this to behave: block and be slow, but never interleave.
+ *
+ * - acquire: `listen()`; `EADDRINUSE` means the name is taken. A `connect()` that succeeds → a live holder
+ *   (refuse, named); `ECONNREFUSED`/`ENOENT` → a *dead* holder left the socket (refuse, with the remedy); an
+ *   unclassifiable error or a `connect()` that never answers → "cannot prove" (refuse). Never unlink.
+ * - release drops our own name, then closes. If a human removed our name while we were inside, the `rm` is a
+ *   no-op and a successor's socket is untouched.
  * - The text file beside the socket is diagnostics only (pid + start token), never the decision, so a stale or
  *   garbled copy can neither block nor unlock anything.
  */
 type LifecycleLock = { release: () => Promise<void> };
+
+const CONNECT_TIMEOUT_MS = 2_000;
+// A closing holder refuses connections for a moment before its name is gone; wait that out before calling it dead.
+const STALE_RETRIES = 20;
+const STALE_RETRY_MS = 25;
+// unix socket paths are limited to ~104 bytes on macOS and 108 on Linux; leave room for the digest suffix.
+const SOCKET_PATH_LIMIT = 100;
 
 async function withLifecycleLock<T>(paths: WatcherPaths, action: () => Promise<T>): Promise<T> {
   await ensurePrivateDir(paths.projectState);
@@ -262,45 +276,78 @@ async function withLifecycleLock<T>(paths: WatcherPaths, action: () => Promise<T
 
 /** @internal exported for the concurrency tests, which need several real processes on the same lock. */
 export async function acquireLifecycleLock(lockPath: string): Promise<LifecycleLock> {
-  const socketPath = lifecycleSocketPath(lockPath);
-  for (let attempt = 0; attempt < 5; attempt++) {
+  const socketPath = await lifecycleSocketPath(lockPath);
+  // A holder that is closing has already stopped accepting but its name is not gone yet, so "refused" is also the
+  // normal hand-over moment. Retry for a moment before believing a socket is genuinely abandoned.
+  for (let attempt = 0; attempt < STALE_RETRIES; attempt++) {
     const server = await tryListen(socketPath);
     if (server !== null) {
       await writeLockDiagnostics(lockPath).catch(() => undefined);
       return {
         release: async () => {
-          // Drop the name first: the section is over, a successor may start immediately.
-          await rm(socketPath, { force: true }).catch(() => undefined);
-          await new Promise<void>((resolve) => server.close(() => resolve()));
+          // `close()` is what frees the name: libuv unlinks the path it bound as part of closing. Removing the
+          // name first is a bug — a successor can bind in that gap and our later close would unlink *its* name.
+          await new Promise<void>((resolve) => {
+            // `close` waits for open connections; a probe that is still half-open must not hold the lock for ever.
+            const timer = setTimeout(resolve, 1_000);
+            timer.unref();
+            server.close(() => { clearTimeout(timer); resolve(); });
+          });
           await rm(lockPath, { force: true }).catch(() => undefined);
         }
       };
     }
     const state = await socketState(socketPath);
     if (state === 'held') throw new Error(`WATCHER_BUSY: another adpc process is holding ${lockPath}; let it finish and retry`);
-    if (state === 'unknown') throw new Error(`WATCHER_BUSY: cannot prove whether ${lockPath} is free; refusing to take it`);
-    await rm(socketPath, { force: true }).catch(() => undefined);
+    if (state === 'unknown') throw new Error(`WATCHER_BUSY: cannot prove whether ${lockPath} is free; refusing to take it (socket: ${socketPath})`);
+    await new Promise((resolve) => setTimeout(resolve, STALE_RETRY_MS));
   }
-  throw new Error(`WATCHER_BUSY: could not take ${lockPath} after clearing a dead holder; inspect the socket`);
+  throw new Error(`WATCHER_BUSY: a dead adpc process left the lifecycle socket ${socketPath}; nothing is running, remove it and retry: rm '${socketPath}'`);
 }
 
-/** @internal exported so the tests can clean up a socket a killed holder left behind. */
-export function lifecycleSocketPath(lockPath: string): string {
-  // A project path can exceed the ~104 byte unix socket limit, so the socket name is a digest and lives in the
-  // temp dir: per machine, per boot, per project. The human-readable diagnostics stay next to the project.
-  const digest = createHash('sha256').update(lockPath).digest('hex').slice(0, 24);
+/**
+ * @internal exported so the tests can clean up a socket a killed holder left behind.
+ * The socket sits beside the lock when that path is short enough, so the name is per project, per directory, and
+ * not affected by a differing `TMPDIR` between a terminal, cron and launchd. Longer project paths fall back to a
+ * digest in the system temp dir, where a differing TMPDIR does split the name — accepted, and noted in SETUP.md.
+ */
+export async function lifecycleSocketPath(lockPath: string): Promise<string> {
+  const beside = `${lockPath}.sock`;
+  if (Buffer.byteLength(beside) <= SOCKET_PATH_LIMIT) return beside;
+  const canonical = await realpath(lockPath).catch(() => lockPath);
+  const digest = createHash('sha256').update(canonical).digest('hex').slice(0, 24);
   return join(tmpdir(), `adpc-lifecycle-${digest}.sock`);
 }
 
 async function tryListen(socketPath: string): Promise<Server | null> {
   return await new Promise((resolve, reject) => {
-    const server = createServer((socket) => socket.end());
-    server.once('error', (error: NodeJS.ErrnoException) => {
-      server.close(() => undefined);
-      if (error.code === 'EADDRINUSE' || error.code === 'EACCES' || error.code === 'EPERM') { resolve(null); return; }
-      reject(error);
+    const server = createServer((socket) => socket.destroy());
+    let settled = false;
+    const settle = (result: Server | null | Error) => {
+      if (settled) return;
+      settled = true;
+      if (result instanceof Error) { server.close(() => undefined); reject(result); return; }
+      resolve(result);
+    };
+    // macOS reports a taken unix socket path as EEXIST (Linux says EADDRINUSE); both mean "the name is taken".
+    const isBusy = (error: NodeJS.ErrnoException) => error.code === 'EADDRINUSE' || error.code === 'EEXIST' || error.errno === -48 || error.errno === -98 || error.errno === -17 || /EADDRINUSE|EEXIST/.test(error.message);
+    const isDenied = (error: NodeJS.ErrnoException) => error.code === 'EACCES' || error.code === 'EPERM' || error.errno === -13 || error.errno === -1;
+    server.on('error', (error: NodeJS.ErrnoException) => {
+      if (isBusy(error)) { settle(null); return; }
+      // Not "someone holds it": we are not allowed to use the name at all. Say so instead of reporting BUSY.
+      if (isDenied(error)) {
+        settle(new Error(`cannot create the lifecycle socket ${socketPath}: permission denied`));
+        return;
+      }
+      settle(new Error(`cannot create the lifecycle socket ${socketPath}: ${error.code ?? error.message}`));
     });
-    server.listen(socketPath, () => resolve(server));
+    try { server.listen(socketPath, () => settle(server)); } catch (error) {
+      // For a unix path, `listen` can throw the bind error synchronously instead of emitting it.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EADDRINUSE') { settle(null); return; }
+      if (code === 'EACCES' || code === 'EPERM') { settle(new Error(`cannot create the lifecycle socket ${socketPath}: permission denied`)); return; }
+      settle(error as Error);
+    }
   });
 }
 
@@ -308,10 +355,12 @@ async function tryListen(socketPath: string): Promise<Server | null> {
 async function socketState(socketPath: string): Promise<'held' | 'stale' | 'unknown'> {
   return await new Promise((resolve) => {
     const socket = connect(socketPath);
-    socket.once('connect', () => { socket.destroy(); resolve('held'); });
+    // A holder that is SIGSTOPped or has a full backlog would otherwise hang us here for ever.
+    const timer = setTimeout(() => { socket.destroy(); resolve('unknown'); }, CONNECT_TIMEOUT_MS);
+    const settle = (state: 'held' | 'stale' | 'unknown') => { clearTimeout(timer); socket.destroy(); resolve(state); };
+    socket.once('connect', () => settle('held'));
     socket.once('error', (error: NodeJS.ErrnoException) => {
-      socket.destroy();
-      resolve(error.code === 'ENOENT' || error.code === 'ECONNREFUSED' ? 'stale' : 'unknown');
+      settle(error.code === 'ENOENT' || error.code === 'ECONNREFUSED' ? 'stale' : 'unknown');
     });
   });
 }
