@@ -113,9 +113,15 @@ so the card needs one (linear issue project set <id> <project>)
 otherwise, and Linear's UI defaults to none too:
 
 ```bash
-linear issue create --title "..." --team NIN --project "Test"   # the project is not optional for ADPC
-linear issue project set NIN-567 "Test"                          # or attach an existing card afterwards
+linear issue create --title "..." --team NIN --project "Test" --status Backlog   # neither flag is optional for ADPC
+linear issue project set NIN-567 "Test"                                          # or attach an existing card afterwards
 ```
+
+`--status Backlog` matters as much as `--project`: `linear issue create` defaults to **`Triage`**, which is in none of
+the three watched lists (`queue: ['Backlog']`, `feedback: ['InProgress', 'InReview', 'ReviewRejected']`,
+`revision: ['ReviewRejected']` — `types.ts DEFAULT_STATUS_POLICY`), so a card left there is assigned to nobody's
+attention and waits for ever. `Todo` is the same dead end. `docs/STATUS-CONTRACT.md` §2 and §7 spell out the full
+table; the short version is *born in `Backlog`, picked in `Backlog`, handed back through a feedback status*.
 
 This is a hard rule for agents as well as humans: a card an agent files outside a project is invisible to every
 watcher and will sit there until someone notices. Creating the project first is normal — pick the project you are

@@ -23,6 +23,18 @@ There is no interactive human available during dispatch. Never call the `questio
 - Stakeholder replies are read only when a `FEEDBACK` notification arrives. Do not poll or wait for replies.
 - This rule applies to both the dispatcher and workers.
 
+### Filing a new issue
+
+When the dispatcher or a worker creates a Linear issue, two rules are mechanical:
+
+- **It must belong to a project.** `linear issue create` makes a projectless card unless `--project` is passed, and a projectless card is invisible to every watcher: the queue is keyed by project, so the tick skips it and logs `ISSUE_NO_PROJECT`. Create the project first (`linear project create`) if the work needs a new one, then file the card into it.
+- **It must start in `Backlog`.** `Triage` (the CLI default) and `Todo` are watched by nobody, so a card left in either is never picked up. Pass `--status Backlog`.
+
+```bash
+linear issue create --team NIN --project "Test" --status Backlog --title "..." --description-file body.md
+linear issue project set NIN-567 "Test"   # attach an existing projectless card
+```
+
 ## 2. Input grammar
 
 ```
