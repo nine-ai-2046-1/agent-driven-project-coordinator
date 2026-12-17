@@ -255,8 +255,12 @@ async function assertProjectPaths(paths: WatcherPaths): Promise<void> { for (con
  *   (refuse, named); `ECONNREFUSED`/`ENOENT` → a *dead* holder left the socket (refuse, with the remedy); an
  *   unclassifiable error or a `connect()` that never answers → "cannot prove" (refuse). Never unlink.
  * - release closes the listener, and `close()` is what makes the kernel unlink the name we bound. It never removes
- *   the path itself: doing that first is what opens the gap a successor binds into. If a human removed our name
- *   while we were inside (the documented remedy for a dead holder), the successor's socket is still untouched.
+ *   the path itself: doing that first is what opens the gap a successor binds into. That protection is one-sided,
+ *   and the docs say so: if a human removes our *live* name — the remedy is written for a dead holder, and nothing
+ *   proves the holder is dead at the moment they type it — and a successor then binds that path, our `close()`
+ *   unlinks the successor's name, because libuv unlinks the path it bound without re-checking whose it is now. The
+ *   cost is one more round of the stale-name remedy, not two live holders: the successor's lock is already gone by
+ *   then, so a third command can take it while the successor still believes it is inside.
  * - The text file beside the socket is diagnostics only (pid + start token), never the decision, so a stale or
  *   garbled copy can neither block nor unlock anything.
  */
