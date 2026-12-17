@@ -39,26 +39,29 @@ linear issue project set NIN-567 "Test"   # attach an existing projectless card
 
 - **The description is the whole brief.** The worker runs in a fresh session and cannot see the chat this card
   came out of. Everything it needs has to be in the description *before* the card is picked up; a follow-up
-  comment only helps if the worker is already awake. Write five parts, and do not skip one because "it is
-  obvious from the title":
+  comment only helps if the worker is already awake.
+
+  **Filer — write five parts**, and do not skip one because "it is obvious from the title":
 
   1. **Why** — one paragraph: what happened, which card / PR / incident produced this, and what breaks today.
   2. **Where** — repo, base branch, and the files or functions involved, with line anchors where you have them.
   3. **Done means** — acceptance criteria as checkable statements, one per line. No "improve", "clean up", "make
      it better": those are not criteria.
-  4. **How to prove it** — the exact commands (build, test glob, validator) and the expected result, e.g.
-     `node --test "dist/**/*.test.js"` → `248 pass / 0 fail`.
-  5. **Out of scope / constraints** — what must not change (version bumps, other packages, reviewer permissions),
-     and which status the card must be handed back with.
+  4. **How to prove it** — the exact commands (build, test glob, validator) and the result each must print, e.g.
+     `node --test "dist/**/*.test.js"` → `N pass / 0 fail`, with `N` being whatever your own run printed.
+  5. **Out of scope / constraints** — what must not change (version bumps, other packages, permissions), and
+     which status the card is handed back with.
 
-  If the brief turns out to be insufficient, the worker posts **one** consolidated question on the card and
-  proceeds with the safest recorded default (see *No human in the loop*) — so a thin description costs a round
-  trip, not a wrong delivery.
+  **Worker — if the brief is insufficient**, post **one** consolidated question on the card and proceed with the
+  safest reasonable default, recording that assumption in the same comment (the same rule as *No human in the
+  loop*, applied to briefs) — so a thin description costs a round trip, not a wrong delivery.
 
 - **Hand-back direction is per card, not per person.** The same Linear account can be the creator of one card and
-  the assignee of the next; the gate reads the card, not the person. Reviewer
-  (the card's assignee) hands back with `ReviewHaveFeedback`; the filer (creator) answers with
-  `AssigneeHaveFeedback`. `ReviewAccepted` closes the loop and carries no gate. (`docs/STATUS-CONTRACT.md` §1.1 in
+  the assignee of the next; the gate reads the card, not the person, and no role is decided by what the work
+  *is* — a worker whose deliverable is itself a review is still the worker. The side that has to check the
+  delivery (the card's creator) sets `ReviewHaveFeedback` when the check finds something; that status wakes the
+  card's **assignee**. The assignee sets `AssigneeHaveFeedback` when they have something to put back; that status
+  wakes the **creator**. `ReviewAccepted` closes the loop and carries no gate. (`docs/STATUS-CONTRACT.md` §1.1 in
   the ADPC repo is the normative table these three follow; this paragraph is the whole rule for a reader who never
   opens the repo.)
 
