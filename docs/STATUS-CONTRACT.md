@@ -49,6 +49,13 @@ gate (`types.ts:151`):
 Both gates are exclusive on purpose: a self-filed, self-assigned card has nobody above the viewer to answer, so
 it is treated as the writer and stays quiet.
 
+**The role is per card, not per topic.** `Review` in a status name says *who has to check the deliverable* —
+nothing about what the deliverable is. When A asks B to review a PR, B is the assignee, and when B hands the
+work back B is the side being handed back from, even though the deliverable is itself a review. The same person
+can be the assignee on one card and the creator on the next; the gates above are evaluated per card, so the
+two never conflict. Only the creator reads `AssigneeHaveFeedback`, only the assignee reads
+`ReviewHaveFeedback` — regardless of whether the task happens to be "review something".
+
 Two things the code **does not** distinguish, although humans do:
 
 - **Viewer vs. not-viewer, and nothing else.** `commentDispatch` ignores comments authored by the watcher's own
