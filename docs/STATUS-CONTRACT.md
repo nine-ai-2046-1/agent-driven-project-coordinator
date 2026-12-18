@@ -309,6 +309,22 @@ Where that comes from, in code rather than in style (all of it on `main` after P
   assignee are the same identity again and both directions work as documented; until then, check which account
   opened a card before choosing the hand-back status.
 
+- **A record with no session id yet is in flight, not corrupt.** The Doubao adapter writes its record at
+  `pending.phase: "intent"` and fills `sessionId` only once the run reports one, so for the length of a run the file
+  legitimately reads `sessionId: null` (NIN-604 held it 04:32:30→04:51:52 on 2026-12-18; NIN-605 the same). The v2
+  store types the field `string | null`: a *first dispatch's* blank record is written `unverified`, while retired,
+  reopened and orphaned records also carry `sessionId: null` and keep whatever state they were written with — `null`
+  is not a defect on read. The legacy v1 reader (`parseRegistry`, used by the tick and by `releaseClaim`) now
+  **drops** such a record instead of throwing: a throw there stopped the whole tick for every card, which is how one
+  in-flight dispatch poisoned the registry (`registry.agents[7].sessionId must be a non-empty string`, remeasured on
+  `adpc watcher dry-run`). Three things worth knowing when reading the output: the dry-run `record:` line has two
+  shapes, `none (first dispatch)` and `<state>, session <id|(none)>`, and it has been seen to print the first for a
+  card whose record does exist but has no id yet (NIN-605, 2026-12-18 05:05Z) — so that line is not proof the record
+  is missing, check the file; a second spawn is held off by the `pending` intent only for the 60-second
+  `PENDING_SETTLING` grace, and after that by the workspace and issue locks plus the evidence/overdue path, not by
+  the status alone; and a dropped record is invisible to the v1 busy and candidate checks, so moving a workspace from
+  the Doubao harness to OpenCode while a run is in flight could re-dispatch that card — a migration case, not a tick.
+
 - **Unobserved excursion** (§3.2): a card that leaves and re-enters `queue` between two ticks is not
   re-queued. Fixing it means persisting observed status history rather than one marker.
 - **Lost `REVISION`** (§3.3): a rejected transition that is refused, deferred, or invisible for a tick is never
