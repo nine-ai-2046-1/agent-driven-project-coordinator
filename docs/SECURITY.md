@@ -407,14 +407,14 @@ No real-card end-to-end verification has been run against a live Linear project 
 | --- | --- | --- | --- | --- | --- |
 | Medium | `src/release.ts` (was `:78`, `:84-91`) | The v1 parsed view was written back over the raw file, so any record the reader dropped was deleted with its `pending` intent and the `schemaVersion` marker plus every v2-only field were stripped. Reachable since #46 turned the drop into a non-throwing path. | Permanent loss of an in-flight dispatch's intent, and a registry the v2 store then refuses to read — a card can be re-dispatched by a second writer, i.e. duplicate work. | Refuse the write-back when a `schemaVersion` marker is present or the raw record count exceeds the parsed one; the file is left byte-identical and the refusal is logged with its reason. | Fixed; tested |
 | Low | `src/release.ts` (`detail`) | The refusal printed `schemaVersion` raw, and that value comes from a file anyone in the workspace can write. | Log-line forgery (`"2\nlinear-watcher: REGISTRY_RELEASED …"`) or log flooding with a multi-megabyte value. | `label()` renders it through `JSON.stringify`, capped at 40 characters, so the line stays one bounded line. | Fixed; tested |
-| Low | `src/release.ts` (`releaseClaim`) | Read → decide → write is not a compare-and-swap: a Doubao adapter write landing between the read and the rename is lost. | Lost update on a shared file — the class of bug this card is about, one layer down. | Out of scope here. The guard removes the destructive *content* of the write, not the window; closing it needs an mtime/inode or content precondition before the rename. | Accepted residual risk; follow-up card to be filed |
+| Low | `src/release.ts` (`releaseClaim`) | Read → decide → write is not a compare-and-swap: a Doubao adapter write landing between the read and the rename is lost. | Lost update on a shared file — the class of bug this card is about, one layer down. | Out of scope here. The guard removes the destructive *content* of the write, not the window; closing it needs an mtime/inode or content precondition before the rename. | Accepted residual risk in this change; closed by NIN-627 (`atomicWriteJsonIf`, see the audit below) |
 | Info | `src/release.ts` (`writeBackRefusal`) | A local writer could keep the marker present and make every release refuse. | Claims are cleared by the busy TTL (30 min) instead of immediately, i.e. slower, not wrong. | Nothing to do: a writer inside the 0600 workspace file is already inside the trust boundary and could write the registry directly. | Accepted |
 
 ## Residual risk
 
 - The harness-switch case now costs time, not data: a claim that cannot be released is cleared by the busy TTL, so a card may wait one TTL (30 min default). Bounded, and the correctness of the file wins.
 - A hand-edited v1 file whose records all parse is still rewritten from the parsed view (v1 fields only) — intended, unchanged, and no longer able to delete a record the reader returned.
-- The read-modify-write window above is unchanged. Two writers on one registry remain the operator's problem in the same way they were before this card.
+- The read-modify-write window above is unchanged here. It is closed one layer down by NIN-627 — see the next audit.
 - Confidence: high for the destructive-write path (before/after measured on the same fixture, both directions asserted byte-for-byte); medium for the concurrency note, which is reasoned, not reproduced.
 
 ## Verification
@@ -423,3 +423,62 @@ No real-card end-to-end verification has been run against a live Linear project 
 - `node --test dist/*.test.js` → 257 tests, 257 pass, 0 fail (baseline 249 on `43a3792`).
 - `openspec validate watcher-release-write-back-guard --strict` → valid.
 - Before/after on the same v2 fixture: `43a3792` released and left one record with no marker; the branch refuses and leaves two records, marker `2`, `pending` intact.
+
+# Security Audit — NIN-627 release write-back CAS
+
+## Scope
+
+- Issue: NIN-627 (the window NIN-625 declined to close: PR #47's review left it as a residual risk and filed this card)
+- Repository: `nine-ai-2046-1/agent-driven-project-coordinator`, branch `fix/release-claim-cas`, stacked on
+  `fix/release-write-back-guard` (PR #47) because #47 had not merged when this card was picked up
+- Date: 2026-12-18
+- Reviewer: project-coordinator worker session (doubao harness)
+
+## Method
+
+- [x] Threat surface enumerated: `agent-registry.json` as a file with two independent writers (this release, and the
+      harness adapter behind `registry-store.ts`), and the release's read → decide → write sequence over it.
+- [x] Dependencies and pinning checked: no dependency added or changed; only `node:fs` / `node:fs/promises` calls the
+      module already used.
+- [x] Input validation and output handling checked: the only new operation on a value from the file is a byte
+      comparison against what was read. The new log line prints two `Date`-derived timestamps and two integers — no
+      file content, so no second forgery channel next to the one NIN-625 closed.
+- [x] Secrets and credentials handling checked: nothing new is read, printed or copied; the comparison keeps the
+      bytes in memory for the length of one call and does not persist them.
+- [x] Least privilege checked: no new subprocess, no new path, no new file beyond the temporary `atomicWriteJson`
+      already wrote; the change can only make the release write *less*.
+- [x] Adversarial challenge performed: treated the registry as a file an in-workspace writer controls, and asked
+      what an active adversary can still do to the release.
+
+## Findings
+
+| Severity | Location | Problem | Impact | Remediation | Status |
+| --- | --- | --- | --- | --- | --- |
+| Medium (closed) | `src/release.ts` (`releaseClaim`, was `atomicWriteJson(path, next)`) | Read → decide → write had no precondition, so any writer landing in the window was replaced by the release's older view of the file. | Lost update: the adapter's record, its `pending` intent or a refreshed `lastRun` disappear, and (before #47) the file could be left in a state the v2 store refuses. | `atomicWriteJsonIf(path, next, snapshot)` compares `ino` + `mtime` + `size` and then the bytes, immediately before the rename; a mismatch abandons the write and logs `registry-raced` with both identities. | Fixed; tested (race, deletion, no-contention, missing file) |
+| Low | `src/process.ts` (`stillCurrent`) | The comparison runs one syscall before `rename`, which replaces whatever is at the path; a write landing in that gap is still lost. | Same class as the finding above, narrowed from the whole read→write path to one syscall. Not closable without a lock both writers take. | Recorded as residual risk below; the card lists cross-process locking as out of scope. | Accepted residual risk |
+| Low | `src/process.ts` (`stillCurrent`) | The byte comparison re-reads the file, so a hostile writer can make one release read the file twice. | A second read of a file whose size already matched the first read; the FIFO/type guard from `readRegularFile` still applies, so no hang and no new class of file. | Nothing to do: the size is pinned by the identity check before the read, and the read keeps the `FS_DEADLINE_MS` guard. | Accepted |
+| Info | `src/release.ts` (`ReleaseOptions.beforeWrite`) | The test seam runs an arbitrary function between the decision and the write. | Only reachable from code inside the process, which already holds the workspace's authority. | Documented as test-injectable, production passes nothing; the CAS does not depend on it being absent. | Accepted |
+
+## Residual risk
+
+- **One-syscall window.** The precondition is checked as late as `rename` allows and not later. A writer that lands
+  between the check and the rename still wins the file; the release's write is then lost, not the other writer's —
+  which is the direction that matters, and the opposite of the pre-NIN-627 behaviour.
+- **The claim is not necessarily released.** A raced release returns `skipped`, so the claim waits for the v2 owner
+  or the busy TTL (30 min default). Time, not data — the same trade NIN-625 made.
+- **`writeRegistry` has the same shape.** The adapter side writes without a precondition too; this card does not touch
+  it (the card lists it as out of scope), so a race the other way round — the adapter overwriting a release — is still
+  possible. `registry-store.ts`'s `.bak` is the recovery, not a fix.
+- Confidence: high for the closed window (the race is reproduced deterministically and asserted byte-for-byte in both
+  directions); high for "no behaviour change without contention" (the pre-existing release tests are untouched and
+  green); the one-syscall residue is reasoned from `rename` semantics, not measured.
+
+## Verification
+
+- `npm --prefix integrations/linear-watcher run build` → exit 0.
+- `node --test dist/*.test.js` → 262 tests, 262 pass, 0 fail (baseline 255 on `fix/release-write-back-guard`; 7 new).
+- `openspec validate watcher-release-write-back-cas --strict` → `Change 'watcher-release-write-back-cas' is valid`.
+- Real execution on the built output, second writer placed in the window: `RELEASE_SKIPPED … reason=registry-raced …
+  read=[mtime=… size=318] now=[mtime=… size=514]`, `{"raced":"skipped","fileIsTheAdapterVersion":true,
+  "recordsAfter":2,"healthyRecordStatus":"active"}`; the control call with no second writer still releases
+  (`statusAfter: "idle"`).
