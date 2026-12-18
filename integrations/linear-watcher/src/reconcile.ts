@@ -1,4 +1,4 @@
-import type { Registry, LinearIssue, LinearViewer } from './types.js';
+import type { Registry, LinearIssue } from './types.js';
 import type { MonitorBoundary } from './monitor.js';
 import { runLinear } from './linear.js';
 import { parseIssues, parseJson } from './validate.js';
@@ -12,7 +12,6 @@ export const DEFAULT_STALE_WARN_MS = 10 * 60_000;
 
 export async function reconcileMonitor(
   cwd: string,
-  viewer: LinearViewer,
   boundary: MonitorBoundary,
   registry: Registry,
   projectId: string,
@@ -23,7 +22,12 @@ export async function reconcileMonitor(
 ): Promise<ReconcileResult> {
   let issues: LinearIssue[];
   try {
-    const raw = await runLinear(cwd, ['issue', 'list', '--assignee', viewer.id, '--project', boundary.projectId, '--limit', '250', '--sort', 'created', '--json'], 'linear monitor issue list');
+    // `--assignee me`, not the viewer's UUID: the CLI resolves a UUID through a separate `user(id:)` entity
+    // lookup and reports *any* failure of that lookup as `NOT_FOUND — User '<uuid>' not found.` (linear-cli
+    // 0.1.0 `core/resolvers.js:101-108`, `core/errors.js:123-124`), with no retry for a 404. A one-second edge
+    // blip therefore read as "the viewer does not exist" in the tick summary, while `me` does no second lookup
+    // and reuses the authenticated viewer the rest of the tick already trusts.
+    const raw = await runLinear(cwd, ['issue', 'list', '--assignee', 'me', '--project', boundary.projectId, '--limit', '250', '--sort', 'created', '--json'], 'linear monitor issue list');
     issues = parseIssues(parseJson(raw, 'linear monitor issue list')).filter((issue) => issue.projectId === boundary.projectId || issue.projectId === boundary.providerProjectId);
   } catch (error) { return warning(redact(error)); }
   if (issues.length !== 1) return warning(`expected exactly one monitor issue for current viewer, found ${issues.length}`);
