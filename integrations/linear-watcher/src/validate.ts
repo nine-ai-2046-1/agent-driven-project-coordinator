@@ -142,6 +142,13 @@ export function parseRegistry(value: unknown): Registry {
     // authority for the Doubao path (the v2 store in `registry-store.ts`, which types the field
     // `string | null`, writes and reads it). `null`/absent/`''` mean "no id yet"; any other non-string is a
     // schema change we have not seen and still throws so a parser failure looks like a parser failure.
+    //
+    // The drop runs before `status` and `issueIds` are validated, and that order is deliberate: this reader has no
+    // id to identify the record by, so validating the rest of it could only throw — letting one half-written
+    // in-flight record starve every card, the failure this block exists to end. A null record with other broken
+    // fields is therefore dropped silently too, and a test locks that. `' '` is *not* "no id yet": the adapter
+    // writes a blank id as `null`, so a whitespace-only one is a writer bug and the pattern below still throws on
+    // it — loud, at the cost of the tick, which is the bargain this file makes for shapes it has never seen.
     const rawSessionId = item['sessionId'];
     if (rawSessionId === undefined || rawSessionId === null || rawSessionId === '') return undefined;
     const sessionId = text(rawSessionId, `registry.agents[${index}].sessionId`);

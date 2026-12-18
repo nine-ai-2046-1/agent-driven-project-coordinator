@@ -72,6 +72,27 @@ test('a record with no session id yet is dropped, not fatal (in-flight dispatch)
   assert.throws(() => parseRegistry({ ...base, agents: [{ ...healthy, sessionId: 42 }] }), /sessionId must be a non-empty string/);
 });
 
+test('a whitespace-only id is a writer bug, not an absent id', () => {
+  const healthy = { projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_ok-1', status: 'active', updatedAt: '2026-01-01T00:00:00Z' };
+  // `''` means "no id yet" because the adapter writes it that way; `' '` is a value nobody meant, so it stays
+  // loud (NIN-625 nit): the drop is for the legitimately blank, the throw is for the accidentally blank.
+  assert.throws(() => parseRegistry({ version: 1, workspace: '/workspace', agents: [{ ...healthy, sessionId: ' ' }] }), /\.sessionId is invalid/);
+  assert.throws(() => parseRegistry({ version: 1, workspace: '/workspace', agents: [{ ...healthy, sessionId: '  ' }] }), /\.sessionId is invalid/);
+});
+
+test('a dropped record is not validated further, so its broken fields cannot kill the tick', () => {
+  const healthy = { projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_ok-1', status: 'active', updatedAt: '2026-01-01T00:00:00Z' };
+  // The reader has no id to identify this record by, so everything else on it is unreachable. Validating `status`
+  // or `issueIds` first would make a half-written in-flight record fatal to every card — the NIN-581 trade again,
+  // decided the other way.
+  const parsed = parseRegistry({
+    version: 1,
+    workspace: '/workspace',
+    agents: [healthy, { projectId: 'P-NIN-22', issueIds: 'not-an-array', sessionId: null, status: 'weird', updatedAt: 42 }]
+  });
+  assert.deepEqual(parsed.agents.map((agent) => agent.sessionId), ['ses_ok-1']);
+});
+
 test('registry accepts a non-ISO updatedAt so freshness can fail open at read time', () => {
   const parsed = parseRegistry({ version: 1, workspace: '/workspace', agents: [{ projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_ok-1', status: 'active', updatedAt: 'garbage-timestamp' }] });
   assert.equal(parsed.agents[0]?.updatedAt, 'garbage-timestamp');
