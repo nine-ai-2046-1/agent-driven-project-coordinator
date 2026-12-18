@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registryPath, releaseClaim, releaseClaimInRegistry, writeBackRefusal } from './release.js';
@@ -194,6 +194,65 @@ test('a plain v1 file is still released in place', async () => {
     assert.equal(written.agents[0]!.status, 'idle');
     assert.equal(written.agents[0]!.lastRun?.reason, 'completed');
   });
+});
+
+test('a write that lands between the read and the write-back is the one that survives', async () => {
+  // NIN-627: the window NIN-625 left open. The release reads, decides, and writes; a harness adapter write in
+  // between used to be deleted by that write. `beforeWrite` is the second writer, placed where it hurts.
+  await withRegistryFile(registryWith({ updatedAt: '2026-12-05T11:00:05.000Z' }), async (dir) => {
+    const adapterWrote = {
+      version: 1,
+      workspace: '/tmp/ws',
+      agents: [
+        { projectId: 'P-NIN-27', issueIds: ['NIN-397'], sessionId: 'ses_test1', status: 'active', updatedAt: '2026-12-05T11:00:06.000Z' },
+        { projectId: 'P-NIN-27', issueIds: ['NIN-500'], sessionId: 'ses_doubao', status: 'active', updatedAt: '2026-12-05T11:00:07.000Z' }
+      ]
+    };
+    const theirs = `${JSON.stringify(adapterWrote, null, 2)}\n`;
+    const { result, logs } = await captureLogs(() =>
+      releaseClaim(dir, 'P-NIN-27', 'ses_test1', runStartedAtMs, { kind: 'completed', exitCode: 0 }, 'NIN-397', {
+        beforeWrite: async () => { await writeFile(registryPath(dir), theirs, 'utf8'); }
+      })
+    );
+    assert.equal(result, 'skipped');
+    assert.equal(await readFile(registryPath(dir), 'utf8'), theirs, "the other writer's version must be the one on disk");
+    const onDisk = JSON.parse(theirs) as Registry;
+    assert.equal(onDisk.agents.length, 2, 'the record the other writer added is not dropped');
+    assert.equal(onDisk.agents[0]!.status, 'active', 'nor released by a write that lost');
+    const line = logs.find((entry) => entry.includes('RELEASE_SKIPPED'));
+    assert.ok(line, logs.join('\n'));
+    assert.match(line, /reason=registry-raced kind=completed/);
+    assert.match(line, /read=\[mtime=\S+ size=\d+\] now=\[mtime=\S+ size=\d+\]/, 'both identities are printed');
+    assert.deepEqual((await readdir(dir)).filter((name) => name.includes('.tmp-')), [], 'no temporary is left behind');
+  });
+});
+
+test('a registry deleted between the read and the write-back is not recreated', async () => {
+  await withRegistryFile(registryWith({ updatedAt: '2026-12-05T11:00:05.000Z' }), async (dir) => {
+    const { result, logs } = await captureLogs(() =>
+      releaseClaim(dir, 'P-NIN-27', 'ses_test1', runStartedAtMs, { kind: 'completed', exitCode: 0 }, 'NIN-397', {
+        beforeWrite: async () => { await rm(registryPath(dir)); }
+      })
+    );
+    assert.equal(result, 'skipped');
+    const line = logs.find((entry) => entry.includes('RELEASE_SKIPPED'));
+    assert.ok(line, logs.join('\n'));
+    assert.match(line, /reason=registry-raced .*now=\[absent\]/);
+    await assert.rejects(() => readFile(registryPath(dir), 'utf8'), { code: 'ENOENT' }, 'a deleted registry stays deleted');
+  });
+});
+
+test('a registry that is not there is unreadable, not a crash', async () => {
+  const dir = await mkdtemp(`${tmpdir()}/adpc-release-`);
+  try {
+    const { result, logs } = await captureLogs(() => releaseClaim(dir, 'P-NIN-27', 'ses_test1', runStartedAtMs, { kind: 'completed' }, 'NIN-397'));
+    assert.equal(result, 'skipped');
+    const line = logs.find((entry) => entry.includes('RELEASE_SKIPPED'));
+    assert.ok(line, logs.join('\n'));
+    assert.match(line, /reason=registry-unreadable code=ENOENT/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('a hostile marker value cannot forge a log line or flood the log', async () => {

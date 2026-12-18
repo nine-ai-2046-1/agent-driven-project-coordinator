@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { constants } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import { mkdir, open, rename, stat, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { WatcherState } from './types.js';
@@ -122,6 +122,17 @@ async function runTimed(options: { command: string; args: string[]; cwd: string;
  * holder), so there is nothing to race.
  */
 export async function atomicWriteJson(path: string, value: unknown): Promise<void> {
+  const temporary = await writeTemporary(path, value);
+  try {
+    await rename(temporary, path);
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Write `value` to a `0600` temporary beside `path` and fsync it; the caller decides whether to rename. */
+async function writeTemporary(path: string, value: unknown): Promise<string> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.tmp-${process.pid}-${Date.now()}`;
   const handle = await open(temporary, 'wx', 0o600);
@@ -131,12 +142,110 @@ export async function atomicWriteJson(path: string, value: unknown): Promise<voi
     await handle.sync();
     await handle.close();
     closed = true;
-    await rename(temporary, path);
+    return temporary;
   } catch (error) {
     if (!closed) await handle.close().catch(() => undefined);
     await unlink(temporary).catch(() => undefined);
     throw error;
   }
+}
+
+/**
+ * What a file looked like to the reader that is about to write it back: the descriptor's identity, and the
+ * exact bytes that were parsed. Both are taken from the same open descriptor, so they describe one version.
+ */
+export interface ReadSnapshot {
+  identity: FileIdentity;
+  text: string;
+}
+
+export interface FileIdentity {
+  ino: number;
+  size: number;
+  mtimeMs: number;
+}
+
+function identityOf(info: Stats): FileIdentity {
+  return { ino: info.ino, size: info.size, mtimeMs: info.mtimeMs };
+}
+
+/**
+ * One bounded rendering of a file's identity for a log line. `ino` is left out on purpose: it answers nothing a
+ * reader of the log can act on, and `mtime`/`size` is what tells an operator whether their writer won.
+ */
+export function describeIdentity(identity: FileIdentity | null): string {
+  return identity === null ? 'absent' : `mtime=${new Date(identity.mtimeMs).toISOString()} size=${identity.size}`;
+}
+
+/**
+ * `atomicWriteJsonIf` refused the write: the file is no longer the version that was read, and the rename would
+ * have replaced whatever landed in between. Both identities travel with the error so the caller can log what it
+ * lost to instead of guessing.
+ */
+export class FileRacedError extends Error {
+  readonly code = 'ERACED';
+  readonly expected: FileIdentity;
+  readonly actual: FileIdentity | null;
+
+  constructor(path: string, expected: FileIdentity, actual: FileIdentity | null) {
+    super(`${path} changed since it was read (read: ${describeIdentity(expected)}, now: ${describeIdentity(actual)})`);
+    this.name = 'FileRacedError';
+    this.expected = expected;
+    this.actual = actual;
+  }
+}
+
+/**
+ * Atomic write, conditioned on the file still being the version `expected` was read from.
+ *
+ * `atomicWriteJson` is tmp + rename and cannot carry a precondition: `rename` replaces whatever is at the path.
+ * So the precondition is checked as late as that allows — after the temporary is written and fsynced, immediately
+ * before the rename. Anything that landed after the read is then either seen here (and the write abandoned, the
+ * temporary discarded) or lost in the one-syscall gap between this check and the rename, which no filesystem
+ * rename offers a way to close. Best-effort is the honest description; "the other writer's file survives" is what
+ * it buys, against a window that used to be the whole read → parse → decide path.
+ */
+export async function atomicWriteJsonIf(path: string, value: unknown, expected: ReadSnapshot): Promise<void> {
+  const temporary = await writeTemporary(path, value);
+  try {
+    const verdict = await stillCurrent(path, expected);
+    if (!verdict.same) throw new FileRacedError(path, expected.identity, verdict.actual);
+    await rename(temporary, path);
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Is the path still the version that was read?
+ *
+ * Two questions, cheapest first. The identity (`ino` + `mtime` + `size`) catches the ordinary case: another
+ * writer renames its own temporary over the path and the inode changes, or it rewrites in place and `mtime`
+ * moves. The byte comparison then catches the one case identity cannot — an in-place rewrite of the same length
+ * inside the same timestamp tick, which leaves `ino`, `mtime` and `size` untouched. A file that vanished is a
+ * mismatch, not a reason to recreate it: the bytes that were read are already known to be gone.
+ */
+async function stillCurrent(path: string, expected: ReadSnapshot): Promise<{ same: boolean; actual: FileIdentity | null }> {
+  let info: Stats;
+  try {
+    info = await fsGuard(stat(path), `stat ${path}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { same: false, actual: null };
+    throw error;
+  }
+  const actual = identityOf(info);
+  if (actual.ino !== expected.identity.ino || actual.mtimeMs !== expected.identity.mtimeMs || actual.size !== expected.identity.size) {
+    return { same: false, actual };
+  }
+  let text: string;
+  try {
+    text = await readRegularFile(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { same: false, actual: null };
+    throw error;
+  }
+  return { same: text === expected.text, actual };
 }
 
 /** Locks this process currently holds, and attempts in flight (a reservation guards the create window). */
@@ -217,6 +326,17 @@ export async function fileExists(path: string): Promise<boolean> {
  * `noFollow` adds O_NOFOLLOW so a symbolic link is refused at open time (ELOOP) rather than resolved.
  */
 export async function readRegularFile(path: string, options: { noFollow?: boolean } = {}): Promise<string> {
+  return (await readRegularFileWithIdentity(path, options)).text;
+}
+
+/**
+ * The same read, keeping the identity of the descriptor it read from.
+ *
+ * `fstat` on the open handle describes exactly the version whose bytes were returned, which `stat(path)` before
+ * or after cannot promise: a rename can happen in either gap. That identity is what `atomicWriteJsonIf` compares
+ * against, so a write-back can refuse a file it is no longer looking at.
+ */
+export async function readRegularFileWithIdentity(path: string, options: { noFollow?: boolean } = {}): Promise<{ text: string; identity: FileIdentity }> {
   const flags = constants.O_RDONLY | constants.O_NONBLOCK | (options.noFollow ? constants.O_NOFOLLOW : 0);
   const handle = await fsGuard(open(path, flags), `open ${path}`);
   try {
@@ -225,7 +345,8 @@ export async function readRegularFile(path: string, options: { noFollow?: boolea
       const kind = info.isFIFO() ? 'a FIFO' : info.isDirectory() ? 'a directory' : `mode ${info.mode.toString(8)}`;
       throw new Error(`${path} is not a regular file (${kind})`);
     }
-    return await fsGuard(handle.readFile({ encoding: 'utf8' }), `read ${path}`);
+    const text = await fsGuard(handle.readFile({ encoding: 'utf8' }), `read ${path}`);
+    return { text, identity: identityOf(info) };
   } finally {
     // A wedged close must not outlive the deadline that already fired for the read.
     await fsGuard(handle.close(), `close ${path}`).catch(() => undefined);
@@ -251,6 +372,15 @@ export function fsGuard<T>(promise: Promise<T>, label: string): Promise<T> {
 }
 
 export async function readJsonFile(path: string): Promise<unknown> {
-  const raw = await readRegularFile(path);
-  try { return JSON.parse(raw); } catch { throw new Error(`${path} contains invalid JSON`); }
+  return (await readJsonSnapshot(path)).raw;
+}
+
+/** Read a JSON file together with the snapshot a conditional write-back is conditioned on. */
+export async function readJsonSnapshot(path: string): Promise<{ raw: unknown; snapshot: ReadSnapshot }> {
+  const snapshot = await readRegularFileWithIdentity(path);
+  try {
+    return { raw: JSON.parse(snapshot.text) as unknown, snapshot };
+  } catch {
+    throw new Error(`${path} contains invalid JSON`);
+  }
 }

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { acquireLock, atomicWriteJson, checked, runWithTimeout } from './process.js';
+import { acquireLock, atomicWriteJson, atomicWriteJsonIf, checked, FileRacedError, readJsonSnapshot, runWithTimeout } from './process.js';
 import { emptyState } from './validate.js';
 
 test('subprocess arguments are never interpreted by a shell', async () => {
@@ -28,6 +28,64 @@ test('state writes atomically and lock is exclusive', async () => {
     await assert.rejects(() => acquireLock(lock));
     await release();
     assert.ok(await acquireLock(lock));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a conditional write still writes when nobody touched the file', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'watcher-cas-'));
+  const path = join(dir, 'registry.json');
+  try {
+    await writeFile(path, '{"a":1}\n', 'utf8');
+    const { snapshot } = await readJsonSnapshot(path);
+    await atomicWriteJsonIf(path, { a: 2 }, snapshot);
+    assert.equal(await readFile(path, 'utf8'), `${JSON.stringify({ a: 2 }, null, 2)}\n`);
+    assert.deepEqual((await readdir(dir)).filter((name) => name.includes('.tmp-')), [], 'no temporary is left behind');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a conditional write refuses a file another writer replaced', async () => {
+  // The other writer's shape: its own temporary, then a rename over the path. The inode changes, so the read
+  // snapshot no longer describes the file and the write must not happen.
+  const dir = await mkdtemp(join(tmpdir(), 'watcher-cas-'));
+  const path = join(dir, 'registry.json');
+  try {
+    await writeFile(path, '{"a":1}\n', 'utf8');
+    const { snapshot } = await readJsonSnapshot(path);
+    await writeFile(`${path}.other`, '{"a":9}\n', 'utf8');
+    await rename(`${path}.other`, path);
+    await assert.rejects(() => atomicWriteJsonIf(path, { a: 2 }, snapshot), (error: unknown) => error instanceof FileRacedError);
+    assert.equal(await readFile(path, 'utf8'), '{"a":9}\n', "the other writer's bytes are the ones left");
+    assert.deepEqual((await readdir(dir)).filter((name) => name.includes('.tmp-')), [], 'the abandoned temporary is removed');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a conditional write refuses bytes it did not read, even when the identity still matches', async () => {
+  // The narrow case identity cannot see: an in-place rewrite of the same length, which leaves ino, mtime and size
+  // alone. Forging the text of a snapshot that still describes this exact file is the only deterministic way to
+  // reach that branch, and it has to refuse.
+  const dir = await mkdtemp(join(tmpdir(), 'watcher-cas-'));
+  const path = join(dir, 'registry.json');
+  try {
+    await writeFile(path, '{"a":2}\n', 'utf8');
+    const { snapshot } = await readJsonSnapshot(path);
+    const stale = { ...snapshot, text: '{"a":1}\n' };
+    await assert.rejects(() => atomicWriteJsonIf(path, { a: 3 }, stale), (error: unknown) => error instanceof FileRacedError);
+    assert.equal(await readFile(path, 'utf8'), '{"a":2}\n', 'the file the release did not read is untouched');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a conditional write does not recreate a file that vanished', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'watcher-cas-'));
+  const path = join(dir, 'registry.json');
+  try {
+    await writeFile(path, '{"a":1}\n', 'utf8');
+    const { snapshot } = await readJsonSnapshot(path);
+    await rm(path);
+    await assert.rejects(
+      () => atomicWriteJsonIf(path, { a: 2 }, snapshot),
+      (error: unknown) => error instanceof FileRacedError && error.actual === null
+    );
+    await assert.rejects(() => readFile(path, 'utf8'), { code: 'ENOENT' });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

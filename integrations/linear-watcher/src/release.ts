@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { atomicWriteJson, readJsonFile } from './process.js';
+import { atomicWriteJsonIf, describeIdentity, FileRacedError, readJsonSnapshot, type ReadSnapshot } from './process.js';
 import { parseRegistry } from './validate.js';
 import { MAX_CLOCK_SKEW_MS } from './dispatch.js';
 import type { Registry, RegistryAgent } from './types.js';
@@ -111,19 +111,33 @@ export function writeBackRefusal(raw: unknown, parsed: Registry): WriteBackRefus
   return null;
 }
 
+export interface ReleaseOptions {
+  /**
+   * Injectable for tests, the way `loop.ts` injects `sleep`: runs after the decision and before the write-back, so
+   * a test can put a second writer inside the read → write window on purpose. Nothing in production sets it — there
+   * the window is narrowed by `atomicWriteJsonIf`, not by a hook, and a hook is exactly the thing that must not be
+   * trusted to be absent.
+   */
+  beforeWrite?: () => Promise<void>;
+}
+
 export async function releaseClaim(
   workspaceDir: string,
   projectId: string,
   sessionId: string,
   runStartedAtMs: number,
   outcome: RunOutcome,
-  issueId?: string
+  issueId?: string,
+  options: ReleaseOptions = {}
 ): Promise<'released' | 'skipped'> {
   const path = registryPath(workspaceDir);
   let registry: Registry;
   let raw: unknown;
+  let snapshot: ReadSnapshot;
   try {
-    raw = await readJsonFile(path);
+    const read = await readJsonSnapshot(path);
+    raw = read.raw;
+    snapshot = read.snapshot;
     registry = parseRegistry(raw);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -142,7 +156,22 @@ export async function releaseClaim(
     console.error(`linear-watcher: RELEASE_SKIPPED session=${sessionId} issue=${issueId ?? 'n/a'} reason=${refusal.reason} kind=${outcome.kind} ${refusal.detail}`);
     return 'skipped';
   }
-  await atomicWriteJson(path, next);
+  if (options.beforeWrite) await options.beforeWrite();
+  try {
+    // The registry has two writers (this release, and the harness adapter behind `registry-store.ts`), and this
+    // one only owns one record's fields: it must not write at all unless the file is still the version it read.
+    // Refusing costs the same as the v2 refusal — the claim waits for the adapter or the busy TTL — while writing
+    // would silently delete whatever the other writer recorded in the meantime.
+    await atomicWriteJsonIf(path, next, snapshot);
+  } catch (error) {
+    if (!(error instanceof FileRacedError)) throw error;
+    // Both identities are printed: "raced" alone leaves the operator re-reading the file to find out which write
+    // won, and the loser is the one thing this line exists to record.
+    console.error(
+      `linear-watcher: RELEASE_SKIPPED session=${sessionId} issue=${issueId ?? 'n/a'} reason=registry-raced kind=${outcome.kind} read=[${describeIdentity(error.expected)}] now=[${describeIdentity(error.actual)}]`
+    );
+    return 'skipped';
+  }
   console.error(`linear-watcher: REGISTRY_RELEASED session=${sessionId} issue=${issueId ?? 'n/a'} kind=${outcome.kind} exit=${outcome.exitCode ?? 'n/a'}`);
   return 'released';
 }
