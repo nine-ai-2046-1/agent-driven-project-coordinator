@@ -378,3 +378,48 @@ Scope: the fourth harness (`adpc watcher --harness doubao`, `integrations/linear
 ### Not claimed
 
 No real-card end-to-end verification has been run against a live Linear project at the time of this writing (OpenSpec task 2.20). Until that is done, `adpc watcher start --harness doubao` should be treated as "merged", not "enabled".
+
+# Security Audit — NIN-625 release write-back
+
+## Scope
+
+- Issue: NIN-625 (should-fix left open by the review of PR #46, `43a3792`)
+- Repository: `nine-ai-2046-1/agent-driven-project-coordinator`, branches `fix/release-write-back-guard` (PR #47) and `test/reader-dropped-record-contract` (PR #48)
+- Date: 2026-12-18
+- Reviewer: project-coordinator worker session (doubao harness)
+
+## Method
+
+- [x] Threat surface enumerated: `agent-registry.json` as a shared, operator-writable file; the read → decide → write
+      sequence in `releaseClaim`; the log line the refusal prints.
+- [x] Dependencies and pinning checked: no dependency added or changed.
+- [x] Input validation and output handling checked: the new code reads `schemaVersion` and the raw record count from a
+      file it does not own, and prints one of them.
+- [x] Secrets and credentials handling checked: no credential, token or `pending` payload is read, printed or copied;
+      the refusal path performs no I/O at all.
+- [x] Least privilege checked: no new subprocess, no new file, no new path; the change removes writes rather than adding them.
+- [x] Adversarial challenge performed: treated the registry as hostile, the log as an output channel, and the two writers
+      (OpenCode release, Doubao adapter) as concurrent.
+
+## Findings
+
+| Severity | Location | Problem | Impact | Remediation | Status |
+| --- | --- | --- | --- | --- | --- |
+| Medium | `src/release.ts` (was `:78`, `:84-91`) | The v1 parsed view was written back over the raw file, so any record the reader dropped was deleted with its `pending` intent and the `schemaVersion` marker plus every v2-only field were stripped. Reachable since #46 turned the drop into a non-throwing path. | Permanent loss of an in-flight dispatch's intent, and a registry the v2 store then refuses to read — a card can be re-dispatched by a second writer, i.e. duplicate work. | Refuse the write-back when a `schemaVersion` marker is present or the raw record count exceeds the parsed one; the file is left byte-identical and the refusal is logged with its reason. | Fixed; tested |
+| Low | `src/release.ts` (`detail`) | The refusal printed `schemaVersion` raw, and that value comes from a file anyone in the workspace can write. | Log-line forgery (`"2\nlinear-watcher: REGISTRY_RELEASED …"`) or log flooding with a multi-megabyte value. | `label()` renders it through `JSON.stringify`, capped at 40 characters, so the line stays one bounded line. | Fixed; tested |
+| Low | `src/release.ts` (`releaseClaim`) | Read → decide → write is not a compare-and-swap: a Doubao adapter write landing between the read and the rename is lost. | Lost update on a shared file — the class of bug this card is about, one layer down. | Out of scope here. The guard removes the destructive *content* of the write, not the window; closing it needs an mtime/inode or content precondition before the rename. | Accepted residual risk; follow-up card to be filed |
+| Info | `src/release.ts` (`writeBackRefusal`) | A local writer could keep the marker present and make every release refuse. | Claims are cleared by the busy TTL (30 min) instead of immediately, i.e. slower, not wrong. | Nothing to do: a writer inside the 0600 workspace file is already inside the trust boundary and could write the registry directly. | Accepted |
+
+## Residual risk
+
+- The harness-switch case now costs time, not data: a claim that cannot be released is cleared by the busy TTL, so a card may wait one TTL (30 min default). Bounded, and the correctness of the file wins.
+- A hand-edited v1 file whose records all parse is still rewritten from the parsed view (v1 fields only) — intended, unchanged, and no longer able to delete a record the reader returned.
+- The read-modify-write window above is unchanged. Two writers on one registry remain the operator's problem in the same way they were before this card.
+- Confidence: high for the destructive-write path (before/after measured on the same fixture, both directions asserted byte-for-byte); medium for the concurrency note, which is reasoned, not reproduced.
+
+## Verification
+
+- `npm --prefix integrations/linear-watcher run build` → exit 0.
+- `node --test dist/*.test.js` → 257 tests, 257 pass, 0 fail (baseline 249 on `43a3792`).
+- `openspec validate watcher-release-write-back-guard --strict` → valid.
+- Before/after on the same v2 fixture: `43a3792` released and left one record with no marker; the branch refuses and leaves two records, marker `2`, `pending` intact.

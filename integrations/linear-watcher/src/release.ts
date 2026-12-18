@@ -64,6 +64,53 @@ export function releaseClaimInRegistry(
   return { ...registry, agents };
 }
 
+/** Why a release that *did* find its claim still must not be written back. */
+export interface WriteBackRefusal {
+  reason: 'v2-registry' | 'records-dropped';
+  /** The numbers behind the refusal, printed with it so the operator does not have to re-read the file. */
+  detail: string;
+}
+
+/**
+ * One bounded, quoted rendering of a value that came from a file anyone can write.
+ *
+ * Printed raw, a `schemaVersion` of `"2\nlinear-watcher: REGISTRY_RELEASED session=…"` would forge a log line, and
+ * a megabyte of it would flood the log. The registry is operator-writable by design, so this is a hostile value
+ * until proven otherwise: `JSON.stringify` escapes the newline and the quotes, and the length is capped.
+ */
+function label(value: unknown): string {
+  const raw = typeof value === 'string' ? value : (JSON.stringify(value) ?? typeof value);
+  return JSON.stringify(raw.length > 40 ? `${raw.slice(0, 40)}…` : raw);
+}
+
+/**
+ * The write-back is a v1 document — `{version, workspace, agents:[the v1 fields]}` — so anything the v1 reader
+ * did not understand is deleted by writing it. That was harmless while `parseRegistry` threw on a file it only
+ * partly understood (the release was skipped and the file survived). Since PR #46 it *drops* a record with no
+ * `sessionId` instead, so the same write now silently deletes that record (and its `pending` intent), strips the
+ * top-level `schemaVersion: 2` marker and every v2-only field, and leaves a file `registry-store.ts` refuses to
+ * read. The most realistic way in is a workspace moved from the Doubao harness back to OpenCode, releasing while
+ * a Doubao run is in flight.
+ *
+ * Refusing is the fix, not merging: `lastRun` alone is a different shape in the two schemas (`{reason, at}` here,
+ * `RegistryRun` there), so a surgical rewrite would corrupt the v2 audit field just as quietly. The v1 serializer
+ * is not the authority for a v2 file — this reader says so itself in `validate.ts` — so it declines to touch it
+ * and the claim is settled by the v2 owner or the busy TTL instead.
+ */
+export function writeBackRefusal(raw: unknown, parsed: Registry): WriteBackRefusal | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const root = raw as Record<string, unknown>;
+  // The marker is the v2 store's own claim of authorship; absent means "a v1 file", whatever its records look like.
+  if (Object.prototype.hasOwnProperty.call(root, 'schemaVersion')) {
+    return { reason: 'v2-registry', detail: `schemaVersion=${label(root['schemaVersion'])}` };
+  }
+  const rawAgents = Array.isArray(root['agents']) ? root['agents'].length : 0;
+  if (rawAgents > parsed.agents.length) {
+    return { reason: 'records-dropped', detail: `raw=${rawAgents} parsed=${parsed.agents.length}` };
+  }
+  return null;
+}
+
 export async function releaseClaim(
   workspaceDir: string,
   projectId: string,
@@ -74,8 +121,10 @@ export async function releaseClaim(
 ): Promise<'released' | 'skipped'> {
   const path = registryPath(workspaceDir);
   let registry: Registry;
+  let raw: unknown;
   try {
-    registry = parseRegistry(await readJsonFile(path));
+    raw = await readJsonFile(path);
+    registry = parseRegistry(raw);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     console.error(`linear-watcher: RELEASE_SKIPPED session=${sessionId} reason=registry-unreadable code=${code ?? 'unknown'}`);
@@ -84,6 +133,13 @@ export async function releaseClaim(
   const next = releaseClaimInRegistry(registry, projectId, sessionId, runStartedAtMs, outcome, Date.now(), issueId);
   if (!next) {
     console.error(`linear-watcher: RELEASE_SKIPPED session=${sessionId} issue=${issueId ?? 'n/a'} reason=claim-changed kind=${outcome.kind}`);
+    return 'skipped';
+  }
+  // Checked after the claim was found, so a release that has nothing to do keeps reporting `claim-changed`
+  // rather than blaming the file for a claim that was never its own.
+  const refusal = writeBackRefusal(raw, registry);
+  if (refusal) {
+    console.error(`linear-watcher: RELEASE_SKIPPED session=${sessionId} issue=${issueId ?? 'n/a'} reason=${refusal.reason} kind=${outcome.kind} ${refusal.detail}`);
     return 'skipped';
   }
   await atomicWriteJson(path, next);

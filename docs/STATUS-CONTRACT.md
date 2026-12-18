@@ -325,6 +325,19 @@ Where that comes from, in code rather than in style (all of it on `main` after P
   the status alone; and a dropped record is invisible to the v1 busy and candidate checks, so moving a workspace from
   the Doubao harness to OpenCode while a run is in flight could re-dispatch that card — a migration case, not a tick.
 
+- **The release does not rewrite a file it only partly understood.** `releaseClaim` (the OpenCode path's claim
+  release, `dispatcher.ts`) used to write its parsed view of the registry straight back, and since PR #46 that is a
+  destructive write: the reader drops a record with no `sessionId`, so one successful release elsewhere on the same
+  file deleted that record and its `pending` intent, stripped the top-level `schemaVersion: 2` marker and every
+  v2-only field, and left a file `registry-store.ts` then refuses to read. The write-back is now refused, with the
+  reason on the line: `RELEASE_SKIPPED … reason=v2-registry schemaVersion=2` when the file carries the marker,
+  `reason=records-dropped raw=N parsed=M` when a v1 file has more records than the reader returned. Both leave the
+  file byte-identical, so the line means "the release did not happen, the file is intact", not "the release failed".
+  Measured on the v2 fixture: `43a3792` → `released`, one record left, marker stripped, `pending` gone; with the
+  guard → `skipped`, two records, marker `2`, `pending` intact. The cost of refusing is time, not correctness: on a
+  workspace switched from Doubao back to OpenCode the claim is cleared by the busy TTL (30 min default) instead of
+  by the release, so a card can wait one TTL. A release whose own target was the dropped record still resolves to
+  `claim-changed` and writes nothing — that part did not change.
 - **Unobserved excursion** (§3.2): a card that leaves and re-enters `queue` between two ticks is not
   re-queued. Fixing it means persisting observed status history rather than one marker.
 - **Lost `REVISION`** (§3.3): a rejected transition that is refused, deferred, or invisible for a tick is never
