@@ -20,9 +20,21 @@ test('parses options without shell strings', () => {
 
 test('status policy is overridable per deployment, so a renamed workflow is config not code', () => {
   const parsed = parseArgs(['--queue-status', 'Todo, Backlog', '--feedback-status', 'In Progress', '--revision-status', 'Rework'], defaults);
-  assert.deepEqual(parsed.statusPolicy, { queue: ['Todo', 'Backlog'], feedback: ['In Progress'], revision: ['Rework'] });
+  assert.deepEqual(parsed.statusPolicy, {
+    queue: ['Todo', 'Backlog'], feedback: ['In Progress'], revision: ['Rework'],
+    // The role gates ship with the default policy and survive a name override: they are keyed by status name,
+    // so they only take effect for the names that are actually in `feedback`.
+    feedbackRoles: { ReviewHaveFeedback: 'assignee', AssigneeHaveFeedback: 'creator' }
+  });
   assert.deepEqual(DEFAULT_STATUS_POLICY.queue, ['Backlog'], 'the shipped default is untouched by an override');
   assert.throws(() => parseArgs(['--queue-status', ''], defaults), /at least one status name/);
+
+  // A workspace that renamed its hand-off statuses moves the gate with the name; without this the shipped map
+  // matches nothing and the status is silent again, which is the whole bug this policy exists to close.
+  const renamed = parseArgs(['--assignee-feedback-status', 'Awaiting Fix', '--creator-feedback-status', 'Awaiting Answer'], defaults);
+  assert.equal(renamed.statusPolicy?.feedbackRoles?.['Awaiting Fix'], 'assignee');
+  assert.equal(renamed.statusPolicy?.feedbackRoles?.['Awaiting Answer'], 'creator');
+  assert.throws(() => parseArgs(['--creator-feedback-status', ''], defaults), /at least one status name/);
 });
 
 test('validates state and rejects corrupt structures', () => {

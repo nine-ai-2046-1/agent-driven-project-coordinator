@@ -15,7 +15,11 @@ import { emptyState } from './validate.js';
  * every call, so a test can move a card and run a second tick without rebuilding the world.
  */
 
-interface Issue { identifier: string; status: string; statusType?: string; createdAt?: string; title?: string; projectId?: string }
+interface Issue { identifier: string; status: string; statusType?: string; createdAt?: string; title?: string; projectId?: string;
+  /** Defaults to the viewer: the `--assignee me` listing is what most tests model. */
+  assigneeId?: string;
+  /** Set to `'viewer'` to make the fake `linear` answer `--creator me` with this card. */
+  creatorId?: string }
 interface Comment { id: string; body: string; createdAt: string; author: { id: string } }
 
 interface Fixture {
@@ -51,7 +55,15 @@ const fs = require('node:fs');
 const a = process.argv.slice(2);
 const read = (p, fallback) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
 if (a[0] === 'auth' && a[1] === 'whoami') console.log(JSON.stringify({ ok: true, data: { account: { id: 'viewer', name: 'V' }, workspace: { id: 'ws', name: 'W', urlKey: 'nineai' } } }));
-else if (a[0] === 'issue') console.log(JSON.stringify({ issues: read(${JSON.stringify(issuesPath)}, []), pageInfo: { hasNextPage: false } }));
+else if (a[0] === 'issue') {
+  if (process.env.FAKE_LINEAR_FAIL_CREATOR && a.includes('--creator')) { console.error('boom: creator listing down'); process.exit(1); }
+  let list = read(${JSON.stringify(issuesPath)}, []);
+  // The two real listings the watcher makes: --assignee me and --creator me. Honouring both lets a test
+  // put the viewer on either side of a hand-off card.
+  if (a.includes('--creator')) list = list.filter((i) => i.creatorId === 'viewer');
+  if (a.includes('--assignee')) list = list.filter((i) => (i.assigneeId === undefined ? 'viewer' : i.assigneeId) === 'viewer');
+  console.log(JSON.stringify({ issues: list, pageInfo: { hasNextPage: false } }));
+}
 else if (a[0] === 'comment') {
   const issue = a[a.indexOf('--issue') + 1];
   console.log(JSON.stringify({ comments: read(${JSON.stringify(commentsPath)}, {})[issue] ?? [] }));
@@ -82,7 +94,11 @@ function normalize(issue: Issue): Record<string, unknown> {
     id: issue.identifier, uuid: issue.identifier, identifier: issue.identifier,
     title: issue.title ?? issue.identifier, createdAt: issue.createdAt ?? '2026-01-01T00:00:00Z',
     status: issue.status, statusType: issue.statusType ?? 'unstarted',
-    projectId: issue.projectId ?? 'P-NIN-22', project: issue.projectId === '' ? '' : 'P'
+    projectId: issue.projectId ?? 'P-NIN-22', project: issue.projectId === '' ? '' : 'P',
+    // Only sent when a test wants a card that is not the viewer's: absent means "assigned to me", which is
+    // how the `--assignee me` listing reads on the wire.
+    ...(issue.assigneeId === undefined ? {} : { assigneeId: issue.assigneeId }),
+    ...(issue.creatorId === undefined ? {} : { creatorId: issue.creatorId })
   };
 }
 
@@ -334,5 +350,147 @@ test('ISSUE_NO_PROJECT is announced once per change, and again only if the set r
     const again = await tick();
     assert.equal(again.length, 1, 'a card that breaks again is announced again');
     assert.match(again[0] ?? '', /ISSUE_NO_PROJECT NIN-900/);
+  });
+});
+
+/**
+ * The hand-off statuses (2026-12-17). Before this, `ReviewHaveFeedback` and `AssigneeHaveFeedback` were in
+ * none of the three lists: a reviewer could write a page of instructions on NIN-563 / NIN-575 and no worker
+ * was ever woken, while every other status in the same board behaved normally. The gate is not "is there a
+ * comment" but "does this viewer owe the answer", because the same status means opposite things depending on
+ * which end of the hand-off you are on.
+ */
+test('ReviewHaveFeedback on a card someone else filed wakes the assignee, once', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-563', status: 'ReviewHaveFeedback' }],
+    comments: { 'NIN-563': [human('c1', '呢個 datetime 要再 check 下')] }
+  });
+  await withPath(f, async () => {
+    const first = await poll(f.options);
+    assert.equal(first.dispatches, 1, 'the reviewer wrote instructions; the assignee owns the answer');
+    assert.match(await f.dispatchLog(), /FEEDBACK NIN-563/);
+    assert.equal((await f.readState())['processedComments'] && ((await f.readState())['processedComments'] as Record<string, string>)['NIN-563'], 'c1');
+
+    const second = await poll(f.options);
+    assert.equal(second.dispatches, 0, 'the same comment is one instruction, not a heartbeat');
+    assert.equal(count(await f.dispatchLog(), /FEEDBACK NIN-563/g), 1);
+  });
+});
+
+test('ReviewHaveFeedback on a card the viewer filed and someone else holds stays silent: the assignee owes that answer', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-570', status: 'ReviewHaveFeedback', assigneeId: 'human', creatorId: 'viewer' }],
+    comments: { 'NIN-570': [human('c1', 'accepted with a note')] }
+  });
+  await withPath(f, async () => {
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 0, 'someone else is holding the card; the feedback is addressed to them, not the filer');
+    assert.equal(await f.dispatchLog(), '');
+  });
+});
+
+test('AssigneeHaveFeedback on a card the viewer filed wakes the creator, even though it is not assigned to them', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-576', status: 'AssigneeHaveFeedback', assigneeId: 'human', creatorId: 'viewer' }],
+    comments: { 'NIN-576': [human('c1', 'reviewed: two shoulds, details inside')] }
+  });
+  await withPath(f, async () => {
+    const first = await poll(f.options);
+    assert.equal(first.dispatches, 1, 'a reply to a request the viewer filed is the viewer\'s to read');
+    assert.match(await f.dispatchLog(), /FEEDBACK NIN-576/);
+    assert.equal((await poll(f.options)).dispatches, 0, 'and only once');
+
+    // The card is not the viewer's work: it must never be queued as NEW-ISSUE, whatever its status becomes.
+    await f.setIssues([{ identifier: 'NIN-576', status: 'Backlog', assigneeId: 'human', creatorId: 'viewer' }]);
+    const after = await poll(f.options);
+    assert.equal(after.dispatches, 0);
+    assert.equal(after.queued, 0, 'a card assigned to a person is not the agent\'s queue item');
+    assert.doesNotMatch(await f.dispatchLog(), /NEW-ISSUE/);
+  });
+});
+
+test('AssigneeHaveFeedback on a card assigned to the viewer stays silent: that direction is the assignee path', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-571', status: 'AssigneeHaveFeedback' }],
+    comments: { 'NIN-571': [human('c1', 'assignee wrote this')] }
+  });
+  await withPath(f, async () => {
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 0, 'the assignee already owns the card through ReviewHaveFeedback/InProgress');
+    assert.equal(await f.dispatchLog(), '');
+  });
+});
+
+test('ReviewAccepted is read like any feedback status: a comment there is still an instruction', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-574', status: 'ReviewAccepted' }],
+    comments: { 'NIN-574': [human('c1', 'accepted — but move the doc section too')] }
+  });
+  await withPath(f, async () => {
+    assert.equal((await poll(f.options)).dispatches, 1);
+    assert.match(await f.dispatchLog(), /FEEDBACK NIN-574/);
+  });
+});
+
+/**
+ * The gate is one-sided (see `feedbackRoleAllows`): "the viewer is the assignee" / "the viewer filed it", not
+ * "the viewer is on this side and not the other". The exclusive version went silent whenever the viewer had
+ * filed the card *and* taken it, which is the same hole as the original NIN-563/575 bug — an outside reviewer
+ * telling the card's owner to change something is exactly the instruction the gate exists to deliver.
+ */
+test('a card the viewer filed and took still hears an outside comment', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-577', status: 'ReviewHaveFeedback', creatorId: 'viewer' }],
+    comments: { 'NIN-577': [human('c1', 'the second half is wrong, redo it')] }
+  });
+  await withPath(f, async () => {
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 1, 'the viewer holds the card; someone else wrote the instruction');
+    assert.match(await f.dispatchLog(), /FEEDBACK NIN-577/);
+    assert.equal((await poll(f.options)).dispatches, 0, 'and once per comment');
+  });
+});
+
+test('a card the viewer filed and took is woken by AssigneeHaveFeedback too, exactly once', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-578', status: 'AssigneeHaveFeedback', creatorId: 'viewer' }],
+    comments: { 'NIN-578': [human('c1', 'handing it back with questions')] }
+  });
+  await withPath(f, async () => {
+    const result = await poll(f.options);
+    assert.equal(result.dispatches, 1, 'both loops name this card; the assigned loop owns it');
+    assert.equal(count(await f.dispatchLog(), /FEEDBACK NIN-578/g), 1);
+  });
+});
+
+/**
+ * The creator listing is a side channel. Before, it sat on the tick's critical path with no try/catch: a CLI
+ * failure or the 20-page cap aborted everything, including the assigned loop that is the reason the watcher
+ * runs. Degrading to "no creator side this tick" is the only failure mode it is allowed to have.
+ */
+test('a creator listing that fails does not take the assigned loop down with it', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-563', status: 'ReviewHaveFeedback' }],
+    comments: { 'NIN-563': [human('c1', 'recheck the datetime')] }
+  });
+  await withPath(f, async () => {
+    process.env.FAKE_LINEAR_FAIL_CREATOR = '1';
+    try {
+      assert.equal((await poll(f.options)).dispatches, 1, 'the assigned loop still runs');
+      assert.match(await f.dispatchLog(), /FEEDBACK NIN-563/);
+    } finally {
+      delete process.env.FAKE_LINEAR_FAIL_CREATOR;
+    }
+  });
+});
+
+test('an authored card without a project is not dispatched on the creator side', async () => {
+  const f = await fixture({
+    issues: [{ identifier: 'NIN-579', status: 'AssigneeHaveFeedback', assigneeId: 'human', creatorId: 'viewer', projectId: '' }],
+    comments: { 'NIN-579': [human('c1', 'no project, so nowhere to run')] }
+  });
+  await withPath(f, async () => {
+    assert.equal((await poll(f.options)).dispatches, 0, 'nothing is queued per project, so there is nowhere to run it');
+    assert.equal(await f.dispatchLog(), '');
   });
 });

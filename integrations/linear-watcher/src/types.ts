@@ -36,6 +36,12 @@ export interface LinearIssue {
   statusType: string;
   projectId: string;
   project: string;
+  /**
+   * Assignee user id, when the CLI reports one. Used by the role-gated feedback statuses to tell "the card is
+   * mine to answer" from "the card is mine to review". Optional: the role gate falls back to "this card came
+   * from the `--assignee me` listing", so a CLI that stops sending the field degrades instead of going silent.
+   */
+  assigneeId?: string;
 }
 
 export interface LinearComment {
@@ -105,6 +111,25 @@ export interface StatusPolicy {
   feedback: string[];
   /** Entering one of these delivers REVISION without waiting for a comment (a human rejection is an instruction). */
   revision: string[];
+  /**
+   * Per-status role gate for comment feedback. The hand-off statuses are two-way conversations, so "a new
+   * comment" is not enough: whoever wrote it, the side that owes an answer is decided by who the viewer is
+   * on *that* card.
+   *
+   * Each entry is **one-sided**: it names the side that owes the answer and says nothing about the other.
+   *
+   *  - `assignee`: the viewer holds the card, so a `ReviewHaveFeedback` (the creator's change request) reaches
+   *    the person who has to act on it. A card the viewer both filed and holds is still a conversation with
+   *    somebody outside — `commentDispatch` drops the viewer's own comments — so it is not muted here.
+   *  - `creator`: the viewer filed the card, so an `AssigneeHaveFeedback` (the assignee's report or question)
+   *    reaches the asker. Do not add "and not the other side": that exclusion is what silenced the self-filed
+   *    card, and it buys nothing, because the creator loop skips every card in the assigned listing, so the
+   *    two gates can never fire on the same comment.
+   *
+   * A status with no entry is ungated (any new non-viewer comment dispatches), which is the old behaviour
+   * for `InProgress` / `InReview` / `ReviewRejected`.
+   */
+  feedbackRoles?: Record<string, 'assignee' | 'creator'>;
 }
 
 /**
@@ -116,8 +141,19 @@ export interface StatusPolicy {
  */
 export const DEFAULT_STATUS_POLICY: StatusPolicy = {
   queue: ['Backlog'],
-  feedback: ['InProgress', 'InReview', 'ReviewRejected'],
-  revision: ['ReviewRejected']
+  feedback: ['InProgress', 'InReview', 'ReviewRejected', 'ReviewHaveFeedback', 'AssigneeHaveFeedback', 'ReviewAccepted'],
+  revision: ['ReviewRejected'],
+  /**
+   * The hand-off statuses were the quietest ones in the whole board before this: `ReviewHaveFeedback` and
+   * `AssigneeHaveFeedback` were in none of the three lists, so a reviewer could write a page of instructions
+   * and nobody was ever woken (NIN-563 / NIN-575, 2026-12-17). `ReviewAccepted` is included on purpose even
+   * though acceptance usually carries no comment: a requestor who says "accepted, but also…" is still an
+   * instruction, and reading a card that turns out to be empty costs one `comment list`.
+   *
+   * The gates are one-sided on purpose — the reasoning lives once, on `StatusPolicy.feedbackRoles`, so this
+   * default cannot drift from the type's contract.
+   */
+  feedbackRoles: { ReviewHaveFeedback: 'assignee', AssigneeHaveFeedback: 'creator' }
 };
 
 export interface LivenessPolicy {

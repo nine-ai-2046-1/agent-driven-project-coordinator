@@ -69,6 +69,35 @@ export function mainSession(registry: Registry, projectId: string): string {
   return active[0]!.sessionId;
 }
 
+/**
+ * Which side of the hand-off the viewer sits on, for one card.
+ *
+ * `assignee` is read from the card's own `assigneeId` when the CLI reports it, and otherwise from "this card
+ * came out of the `--assignee me` listing" — the listing is the same fact, just measured one level up.
+ */
+export interface CardSides {
+  assignee: boolean;
+  creator: boolean;
+}
+
+/**
+ * The role gate for a gated feedback status. Each gate names the one side that has to *hear* the answer:
+ * `assignee` → the viewer holds the card; `creator` → the viewer filed it. The test is one-sided on purpose.
+ *
+ * It used to be exclusive (`assignee && !creator`), on the theory that a viewer on both sides of a
+ * self-filed-and-self-assigned card is "the writer talking to itself". The writer half is already handled one
+ * layer down: `commentDispatch` drops a comment whose author is the viewer, so a note to self never reaches
+ * here, and everything that does is someone else's instruction. Excluding the both-sides case therefore
+ * silenced real instructions — an outside reviewer commenting on a card the viewer filed and took was exactly
+ * the shape of the NIN-563/575 bug this gate was added for, only narrower. Inclusive also keeps the two
+ * directions from double-dispatching: the authored loop skips anything in the assigned listing.
+ */
+export function feedbackRoleAllows(role: 'assignee' | 'creator' | undefined, sides: CardSides): boolean {
+  if (role === 'assignee') return sides.assignee;
+  if (role === 'creator') return sides.creator;
+  return true;
+}
+
 export function commentDispatch(issueId: string, viewerId: string, comment: LinearComment | undefined, processedId: string | undefined): Dispatch | undefined {
   if (!comment || comment.author.id === viewerId || comment.id === processedId) return undefined;
   const body = comment.body.trim();

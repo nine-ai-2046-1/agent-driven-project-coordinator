@@ -1,8 +1,8 @@
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, commentDispatch, nextNewIssueDispatch, nextScopedDispatch, queueNewIssues, queueScopedIssues, revisionDispatch, staleActiveAgents, type Dispatch } from './dispatch.js';
+import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, commentDispatch, feedbackRoleAllows, nextNewIssueDispatch, nextScopedDispatch, queueNewIssues, queueScopedIssues, revisionDispatch, staleActiveAgents, type CardSides, type Dispatch } from './dispatch.js';
 import { dispatcherFor, type CardContext, type Harness } from './dispatcher.js';
-import { getLatestComment, getScopedIssues, validateProjectAuth } from './linear.js';
+import { getIssuesCreatedByViewer, getLatestComment, getScopedIssues, validateProjectAuth } from './linear.js';
 import { acquireLock, atomicWriteJson, readJsonFile, withDeadline } from './process.js';
 import { DEFAULT_STATUS_POLICY, type Options, type Registry, type WatcherState } from './types.js';
 import { loadValidatedState, parseRegistry } from './validate.js';
@@ -14,6 +14,13 @@ import { readRuntimeConfig, resolveDispatchTimeoutMs, type RuntimeConfig } from 
 
 /** `version` is present only for the Doubao harness, so a caller can tell "refused" from "waiting on a floor". */
 export interface PollResult { dispatches: number; queued: number; deferred: boolean; monitor?: ReconcileResult; version?: string }
+
+/**
+ * The last creator-listing failure, held in memory rather than in the state file: it is a liveness note about
+ * this process, not a fact about the board, so a restart is allowed to report it again. Kept module-level so a
+ * listing that stays broken does not write the same line every tick.
+ */
+let authoredListingProblem: string | undefined;
 
 async function loadRegistry(workspaceDir: string): Promise<Registry> {
   const path = join(workspaceDir, 'agent-registry.json');
@@ -226,12 +233,54 @@ export async function poll(options: Options): Promise<PollResult> {
     }
   };
 
+  // The viewer's own cards are a second, narrower read of the same scope, and only the hand-off statuses need
+  // it. It is never queued: an authored card sitting in `Backlog` belongs to whoever it was assigned to.
+  //
+  // It also must never be able to take the tick down. This listing is a side channel for the creator side of
+  // the hand-off, while the main loop (queue / feedback / revision) is the reason the watcher runs at all: a CLI
+  // failure or the 20-page cap thrown here used to abort the whole tick from a point *before* every loop, so one
+  // bad read stopped every assigned card. Degrade instead — report it, treat the creator side as empty for this
+  // tick, and let the next tick try again. The gate is one-sided per role, so an empty authored set can only
+  // miss creator-side wake-ups; it cannot mis-route the assignee side.
+  let authored: Awaited<ReturnType<typeof getIssuesCreatedByViewer>> = [];
+  try {
+    authored = await getIssuesCreatedByViewer(projectDir, scope.kind === 'project' ? scope.projectId : undefined);
+    authoredListingProblem = undefined;
+  } catch (error) {
+    const problem = error instanceof Error ? error.message : String(error);
+    if (authoredListingProblem !== problem) {
+      console.error(`linear-watcher: AUTHORED_LISTING_UNAVAILABLE ${problem} — creator-side wake-ups skipped this tick (an empty authored set also mutes creator-gated cards in the assigned listing; they retry next tick)`);
+      authoredListingProblem = problem;
+    }
+  }
+  const authoredIds = new Set(authored.map((issue) => issue.identifier));
+  const assignedIds = new Set(visible.map((issue) => issue.identifier));
+  const sidesOf = (issue: typeof visible[number]): CardSides => ({
+    assignee: issue.assigneeId === undefined ? assignedIds.has(issue.identifier) : issue.assigneeId === viewer.id,
+    creator: authoredIds.has(issue.identifier)
+  });
+
+  /** The comment half of the loop, shared by "assigned to me" and "filed by me" cards. */
+  const runFeedback = async (issue: typeof visible[number]): Promise<boolean> => {
+    const comment = await getLatestComment(projectDir, issue.identifier);
+    const event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier]);
+    if (!event) return false;
+    if (!await runCard(issue, event, comment)) return false;
+    if (comment && comment.author.id !== viewer.id) state.processedComments[issue.identifier] = comment.id;
+    dispatches++;
+    await persist();
+    return true;
+  };
+
   for (const issue of visible) {
     const previousStatus = state.lastSeenStatus[issue.identifier];
     const revision = revisionDispatch(issue, previousStatus, policy);
     // A comment is only an instruction on a status we accept feedback for; on a `Todo`, `Done` or
     // `Canceled` card a comment must stay inert, or every closed card becomes a work ticket.
     if (!revision && !policy.feedback.includes(issue.status)) continue;
+    // The hand-off statuses are two-way conversations, so the status alone does not say whether this viewer
+    // owes an answer — who wrote the card does (`feedbackRoles`). Ungated statuses keep the old behaviour.
+    if (!revision && !feedbackRoleAllows(policy.feedbackRoles?.[issue.status], sidesOf(issue))) continue;
     const comment = await getLatestComment(projectDir, issue.identifier);
     let event = revision;
     if (event) {
@@ -254,6 +303,24 @@ export async function poll(options: Options): Promise<PollResult> {
       // or the next tick will deliver the same issue twice.
       await persist();
     }
+  }
+
+  // The creator side of the hand-off. These cards are assigned to a person, so they never appear in the
+  // `--assignee me` listing above; only the statuses whose gate names the creator are read here, and a card
+  // that is also assigned to the viewer is skipped because the loop above already owns that direction.
+  //
+  // The same entry filters as the assigned path, for the same reasons: a projectless card has nowhere to be
+  // queued or dispatched, and the monitor project is the reconciler's own bookkeeping, not work. Running this
+  // loop unfiltered meant an authored card could be dispatched straight past both — and a projectless one
+  // would be refused, leave its comment unprocessed, and be retried every tick forever.
+  for (const issue of filterMonitorIssues(authored.filter((candidate) => candidate.projectId !== ''), monitor)) {
+    if (assignedIds.has(issue.identifier)) continue;
+    if (!policy.feedback.includes(issue.status)) continue;
+    // Which statuses this loop reads is a scope decision (only the ones addressed to the creator); who owes the
+    // answer is the same gate as the assigned loop, so that rule lives in exactly one place.
+    if (policy.feedbackRoles?.[issue.status] !== 'creator') continue;
+    if (!feedbackRoleAllows('creator', sidesOf(issue))) continue;
+    await runFeedback(issue);
   }
 
   const event = scope.kind === 'project'
