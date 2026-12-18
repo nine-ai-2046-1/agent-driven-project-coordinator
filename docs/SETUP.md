@@ -124,13 +124,21 @@ the three watched lists (`queue: ['Backlog']`, `feedback: ['InProgress', 'InRevi
 'ReviewHaveFeedback', 'AssigneeHaveFeedback', 'ReviewAccepted']`, `revision: ['ReviewRejected']` —
 `types.ts DEFAULT_STATUS_POLICY`), so a card left there is assigned to nobody's attention and waits for ever.
 `Todo` is the same dead end. The two hand-off statuses are in `feedback` since 0.3.6 and each carries a one-sided role gate (`ReviewAccepted` has none):
-`ReviewHaveFeedback` wakes the **assignee**, `AssigneeHaveFeedback` wakes the **creator** — so a reviewer who is
-the card's assignee hands back through `AssigneeHaveFeedback`, not through `ReviewHaveFeedback` on a card the
-other side filed. `docs/STATUS-CONTRACT.md` §2 and §7 spell out the full
-table; the short version is *born in `Backlog`, picked in `Backlog`, handed back through a feedback status*.
-Both rules assume that policy and a card assigned to someone inside the watched scope — with a custom
+`ReviewHaveFeedback` wakes the **assignee**, `AssigneeHaveFeedback` wakes the **creator** — so the assignee puts
+work back with `AssigneeHaveFeedback`, and the side that checks the delivery (the card's creator) sends change
+requests with `ReviewHaveFeedback`. `docs/STATUS-CONTRACT.md` §2 and §7 spell out the full table; the short
+version is *born in `Backlog`, picked in `Backlog`, handed back through a feedback status*.
+
+**Both filing rules assume that policy** and a card assigned to someone inside the watched scope — with a custom
 `--queue-status`, or with no assignee, the same card still goes nowhere, which is why the two flags are stated as
 the standard deployment's requirement rather than a guarantee.
+
+**The description is the brief.** The worker that picks the card up runs in a fresh session and sees only the
+description plus the card's comments, so the description has to carry everything: *why* (what broke, which card or
+PR produced it), *where* (repo, base branch, files with anchors), *done means* (checkable criteria, one per line),
+*how to prove it* (exact build / test / validator commands and the result each must print), and *out of scope*
+(constraints, and which status the card is handed back with). A thin description does not fail loudly — it costs a
+question-comment and a round trip. `COORDINATOR.md` §1 has the same five parts as a checklist for whoever files.
 
 This is a hard rule for agents as well as humans: a card an agent files outside a project is invisible to every
 watcher and will sit there until someone notices. Creating the project first is normal — pick the project you are
