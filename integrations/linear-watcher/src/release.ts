@@ -72,6 +72,18 @@ export interface WriteBackRefusal {
 }
 
 /**
+ * One bounded, quoted rendering of a value that came from a file anyone can write.
+ *
+ * Printed raw, a `schemaVersion` of `"2\nlinear-watcher: REGISTRY_RELEASED session=…"` would forge a log line, and
+ * a megabyte of it would flood the log. The registry is operator-writable by design, so this is a hostile value
+ * until proven otherwise: `JSON.stringify` escapes the newline and the quotes, and the length is capped.
+ */
+function label(value: unknown): string {
+  const raw = typeof value === 'string' ? value : (JSON.stringify(value) ?? typeof value);
+  return JSON.stringify(raw.length > 40 ? `${raw.slice(0, 40)}…` : raw);
+}
+
+/**
  * The write-back is a v1 document — `{version, workspace, agents:[the v1 fields]}` — so anything the v1 reader
  * did not understand is deleted by writing it. That was harmless while `parseRegistry` threw on a file it only
  * partly understood (the release was skipped and the file survived). Since PR #46 it *drops* a record with no
@@ -90,7 +102,7 @@ export function writeBackRefusal(raw: unknown, parsed: Registry): WriteBackRefus
   const root = raw as Record<string, unknown>;
   // The marker is the v2 store's own claim of authorship; absent means "a v1 file", whatever its records look like.
   if (Object.prototype.hasOwnProperty.call(root, 'schemaVersion')) {
-    return { reason: 'v2-registry', detail: `schemaVersion=${String(root['schemaVersion'])}` };
+    return { reason: 'v2-registry', detail: `schemaVersion=${label(root['schemaVersion'])}` };
   }
   const rawAgents = Array.isArray(root['agents']) ? root['agents'].length : 0;
   if (rawAgents > parsed.agents.length) {

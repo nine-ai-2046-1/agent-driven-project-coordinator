@@ -196,6 +196,20 @@ test('a plain v1 file is still released in place', async () => {
   });
 });
 
+test('a hostile marker value cannot forge a log line or flood the log', async () => {
+  const forged = `2\nlinear-watcher: REGISTRY_RELEASED session=someone-else issue=NIN-1 kind=completed exit=0\n${'x'.repeat(5000)}`;
+  const file = { ...v2File(), schemaVersion: forged };
+  await withRegistryFile(file, async (dir) => {
+    const { result, logs } = await captureLogs(() => releaseClaim(dir, 'P-NIN-27', 'ses_healthy', Date.parse('2026-12-05T11:00:05.000Z'), { kind: 'completed', exitCode: 0 }, 'NIN-397'));
+    assert.equal(result, 'skipped');
+    const line = logs.find((entry) => entry.includes('RELEASE_SKIPPED'));
+    assert.ok(line, logs.join('\n'));
+    assert.ok(!line.includes('\n'), 'the value must not carry a newline into the log');
+    assert.ok(!logs.some((entry) => /^linear-watcher: REGISTRY_RELEASED session=someone-else/.test(entry)), 'no forged line');
+    assert.ok(line.length < 240, `bounded line, got ${line.length}`);
+  });
+});
+
 test('the refusal is decided from the marker first, then from the record count', () => {
   const parsed = registryWith();
   assert.equal(writeBackRefusal(registryWith(), parsed), null);
