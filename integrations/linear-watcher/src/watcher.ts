@@ -345,7 +345,7 @@ export async function poll(options: Options): Promise<PollResult> {
   const queued = queuedCount(state);
   const result: PollResult = { dispatches, queued, deferred: queued > 0 };
   if (options.everyMs) result.monitor = monitor
-    ? await reconcileMonitor(projectDir, viewer, monitor, registry, scope.kind === 'project' ? scope.projectId : monitor.projectId, dispatches, options.dryRun, busyTtlMs)
+    ? await reconcileMonitor(projectDir, monitor, registry, scope.kind === 'project' ? scope.projectId : monitor.projectId, dispatches, options.dryRun, busyTtlMs)
     : { attempted: false, changed: false, issueId: null, status: null, warning: 'monitor not configured' };
   return result;
 }

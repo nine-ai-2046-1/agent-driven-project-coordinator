@@ -32,7 +32,8 @@ test('live config plus idle/working transitions and one-shot semantics', async (
     const calls = (await readFile(f.calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(calls.filter((args) => args[0] === 'issue' && args[1] === 'status').length, 1);
     assert.ok(calls.filter((args) => args[0] === 'issue' && args[1] === 'status').every((args) => args.length === 5 && args[0] === 'issue' && args[1] === 'status'));
-    assert.ok(calls.filter((args) => args[0] === 'issue' && args[1] === 'list' && args.includes('P-NIN-24')).every((args) => args.includes('viewer-1')));
+    // The card is asked for as `me`: a UUID costs a second `user(id:)` lookup that the CLI relabels as NOT_FOUND.
+    assert.ok(calls.filter((args) => args[0] === 'issue' && args[1] === 'list' && args.includes('P-NIN-24')).every((args) => args[args.indexOf('--assignee') + 1] === 'me'));
   } finally { process.env.PATH = old; await rm(f.root, { recursive: true, force: true }); }
 });
 
