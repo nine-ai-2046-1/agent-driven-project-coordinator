@@ -124,7 +124,7 @@ export function parseRegistry(value: unknown): Registry {
   const root = record(value, 'registry');
   const version = root['version'];
   if (version !== 1) throw new Error('unsupported registry version');
-  const agents = array(root['agents'], 'registry.agents').map((entry, index) => {
+  const agents = array(root['agents'], 'registry.agents').map((entry, index): RegistryAgent | undefined => {
     const item = record(entry, `registry.agents[${index}]`);
     const projectId = text(item['projectId'], `registry.agents[${index}].projectId`);
     // Same duality as the queue keys: a card scoped by `--project-id P-NIN-22` yields the canonical key, but the
@@ -132,7 +132,19 @@ export function parseRegistry(value: unknown): Registry {
     // from that value, so a P-key-only validator made the *first real dispatch* poison the file:
     // "registry.agents[0].projectId is invalid" on every tick afterwards, with the watcher alive but idle.
     if (!stateKeyPattern.test(projectId)) throw new Error(`registry.agents[${index}].projectId is invalid`);
-    const sessionId = text(item['sessionId'], `registry.agents[${index}].sessionId`);
+    // A Doubao dispatch writes its record *before* the run has reported a session id, so between
+    // `pending.phase: "intent"` and the first real id the file legitimately holds `sessionId: null` while the
+    // card is being worked on (measured on NIN-604: 04:32:30 → 04:51:52, and again on NIN-605 in flight).
+    // Throwing there turned one live dispatch into `registry.agents[7].sessionId must be a non-empty string`
+    // and killed the *whole* tick — every card starved because one was in flight (the NIN-581 failure mode,
+    // re-measured 2026-12-18 05:01Z on `adpc watcher dry-run`). A record with no id yet is dropped from this
+    // reader, the same way a malformed `lastRun` is: this parser cannot invent an id, and it is not the
+    // authority for the Doubao path (the v2 store in `registry-store.ts`, which types the field
+    // `string | null`, writes and reads it). `null`/absent/`''` mean "no id yet"; any other non-string is a
+    // schema change we have not seen and still throws so a parser failure looks like a parser failure.
+    const rawSessionId = item['sessionId'];
+    if (rawSessionId === undefined || rawSessionId === null || rawSessionId === '') return undefined;
+    const sessionId = text(rawSessionId, `registry.agents[${index}].sessionId`);
     if (!sessionIdPattern.test(sessionId)) throw new Error(`registry.agents[${index}].sessionId is invalid`);
     const status = text(item['status'], `registry.agents[${index}].status`);
     if (!['active', 'idle', 'deactivated'].includes(status)) throw new Error(`registry.agents[${index}].status is invalid`);
@@ -162,7 +174,7 @@ export function parseRegistry(value: unknown): Registry {
     }
     return { projectId, issueIds, sessionId, status: status as 'active' | 'idle' | 'deactivated', updatedAt, ...(lastRun ? { lastRun } : {}) };
   });
-  return { version: 1, workspace: text(root['workspace'], 'registry.workspace'), agents };
+  return { version: 1, workspace: text(root['workspace'], 'registry.workspace'), agents: agents.filter((agent): agent is RegistryAgent => agent !== undefined) };
 }
 
 export function parseState(value: unknown): WatcherState {

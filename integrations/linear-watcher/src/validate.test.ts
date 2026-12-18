@@ -57,6 +57,21 @@ test('validates registry records and rejects ambiguous data', () => {
   assert.throws(() => parseRegistry({ ...valid, agents: [{ ...valid.agents[0], sessionId: '$(bad)' }] }));
 });
 
+test('a record with no session id yet is dropped, not fatal (in-flight dispatch)', () => {
+  const healthy = { projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_ok-1', status: 'active', updatedAt: '2026-01-01T00:00:00Z' };
+  const inFlight = { ...healthy, projectId: 'P-NIN-23', issueIds: ['NIN-604'], sessionId: null, status: 'idle', updatedAt: '2026-12-18T04:32:34.579Z' };
+  const base = { version: 1, workspace: '/workspace' };
+  // NIN-604 (2026-12-18) held `sessionId: null` for the whole 04:32→04:51 run: the intent was written before the
+  // harness reported an id. Throwing here killed the entire tick (`registry.agents[7].sessionId must be a
+  // non-empty string` on `adpc watcher dry-run`), so one in-flight card starved every other card.
+  for (const sessionId of [null, undefined, '']) {
+    const parsed = parseRegistry({ ...base, agents: [healthy, { ...inFlight, ...(sessionId === undefined ? {} : { sessionId }) }] });
+    assert.deepEqual(parsed.agents.map((agent) => agent.issueIds.join('+')), ['NIN-1'], `sessionId ${JSON.stringify(sessionId)} drops only its own record`);
+  }
+  // A non-string id is a schema change, not "no id yet" — dropping it would silently forget a real session.
+  assert.throws(() => parseRegistry({ ...base, agents: [{ ...healthy, sessionId: 42 }] }), /sessionId must be a non-empty string/);
+});
+
 test('registry accepts a non-ISO updatedAt so freshness can fail open at read time', () => {
   const parsed = parseRegistry({ version: 1, workspace: '/workspace', agents: [{ projectId: 'P-NIN-22', issueIds: ['NIN-1'], sessionId: 'ses_ok-1', status: 'active', updatedAt: 'garbage-timestamp' }] });
   assert.equal(parsed.agents[0]?.updatedAt, 'garbage-timestamp');
