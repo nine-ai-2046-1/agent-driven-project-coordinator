@@ -79,6 +79,14 @@ export interface WatcherState {
   timeoutConfigIgnored?: Record<string, string>;
   /** The last runtime-config complaint that was logged, so a broken file is announced once per change. */
   runtimeConfigProblem?: string;
+  /**
+   * The projectless identifiers already announced, sorted.
+   *
+   * The filter runs on every listing, so an unowned card that stays unowned would print `ISSUE_NO_PROJECT` every
+   * poll — the same flood `TIMEOUT_CONFIG_IGNORED` was changed to avoid. Announced when the *set* changes, cleared
+   * when there is nothing left to report, so a card that is fixed and breaks again is announced again.
+   */
+  projectlessReported?: string[];
   /** identifier -> the last note code posted for it (and when), so one fact is not re-posted every tick. */
   /** Issue id -> note code -> ISO timestamp of the last comment posted for that code. */
   notes?: Record<string, Record<string, string>>;

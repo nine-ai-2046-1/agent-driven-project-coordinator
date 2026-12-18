@@ -72,15 +72,32 @@ export async function poll(options: Options): Promise<PollResult> {
   // A projectless card is skipped, not fatal. The queue is per project, so the card has nowhere to go, but one such
   // card used to throw out of the parser and abort the whole tick: every card in scope silently stopped being
   // dispatched and the only trace was `POLL_ERROR issues[0].projectId must be a non-empty string`. Name it once per
-  // tick instead, with the command that fixes it, and keep dispatching the rest.
+  // change instead, with the command that fixes it, and keep dispatching the rest.
   const projectless = listed.filter((issue) => issue.projectId === '');
-  if (projectless.length > 0) {
-    console.error(`linear-watcher: ISSUE_NO_PROJECT ${projectless.map((issue) => issue.identifier).join(',')} — not dispatched: the watcher queues per project, so the card needs one (linear issue project set <id> <project>)`);
+  const projectlessIds = projectless.map((issue) => issue.identifier).sort();
+  // Once per change, not once per poll: an unowned card that stays unowned is the normal state for as long as nobody
+  // fixes it, and a line every tick is how a real error gets buried. The key is the set, so a new stray card is
+  // announced, and a set that empties out clears the note — fix one and break it again and you hear about it twice.
+  if (projectlessIds.length > 0) {
+    const reported = state.projectlessReported ?? [];
+    if (projectlessIds.length !== reported.length || projectlessIds.some((id, index) => id !== reported[index])) {
+      console.error(`linear-watcher: ISSUE_NO_PROJECT ${projectlessIds.join(',')} — not dispatched: the watcher queues per project, so the card needs one (linear issue project set <id> <project>)`);
+      state.projectlessReported = projectlessIds;
+    }
+  } else if (state.projectlessReported !== undefined) {
+    delete state.projectlessReported;
   }
   const issues = listed.filter((issue) => issue.projectId !== '');
   const policy = options.statusPolicy ?? DEFAULT_STATUS_POLICY;
   const monitor = await loadMonitorBoundary(options.monitorConfigPath);
   const monitorIds = new Set(issues.filter((issue) => monitor && (issue.projectId === monitor.projectId || issue.projectId === monitor.providerProjectId)).map((issue) => issue.identifier));
+  // A card that was queued while it had a project and lost it afterwards must not be dispatched out of the queue:
+  // the entry was built from a listing that said something different, and the stale-pending path below would
+  // otherwise re-dispatch it from the fallback record — exactly the card the filter just refused to queue.
+  if (projectlessIds.length > 0) {
+    const stray = new Set(projectlessIds);
+    for (const [projectId, queue] of Object.entries(state.pendingNewIssues)) state.pendingNewIssues[projectId] = queue.filter((id) => !stray.has(id));
+  }
   if (monitorIds.size > 0) {
     for (const [projectId, queue] of Object.entries(state.pendingNewIssues)) state.pendingNewIssues[projectId] = queue.filter((id) => !monitorIds.has(id));
     for (const issueId of monitorIds) { delete state.processedComments[issueId]; delete state.lastSeenStatus[issueId]; }

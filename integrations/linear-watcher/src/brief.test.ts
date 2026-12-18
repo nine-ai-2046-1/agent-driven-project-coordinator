@@ -137,9 +137,15 @@ test('a pathological title cannot starve the body of its budget', () => {
   assert.match(brief, /B{300}/, 'the body still arrives in full');
 });
 
-test('the worker is told a follow-up card has to live in a project (2026-12-17)', () => {
+test('the worker is told a follow-up card needs both a project and Backlog (2026-12-17)', () => {
   const brief = buildBrief({ dispatch, issue });
-  // A projectless card is invisible to every watcher, so a follow-up filed by the worker must name the project.
+  // Two separate traps, both locked: a card without a project has nowhere to queue, and a card born in `Triage`
+  // (the CLI default) sits in no watched list. Deleting either half must turn this test red.
   assert.match(brief, /linear issue create[^\n]*--project/);
-  assert.match(brief, /冇 project 嘅卡所有 watcher 都唔會見到/);
+  assert.match(brief, /--status Backlog/);
+  assert.match(brief, /Triage/);
+  assert.match(brief, /冇 project 嘅卡 watcher 一定見唔到/);
+  // The claim is qualified by policy and scope, so the worker does not read it as a guarantee for any deployment.
+  assert.match(brief, /default status policy/);
+  assert.match(brief, /assign 咗俾 scope 內嘅人/);
 });

@@ -171,6 +171,19 @@ absent project as the empty key, the tick filters those cards out, and logs `ISS
 command that fixes it (`linear issue project set <id> <project>`). A card is skipped, never fatal — the same rule
 as everywhere else in this engine: one bad card must not stop the queue.
 
+Three refinements came out of reviewing that fix (2026-12-17, follow-up):
+
+- **"No project" stays narrow.** Absent, `null`, `''` and a blank string are the shapes the CLI uses for "none".
+  A non-string is not a projectless card, it is a schema change, and treating it as "none" would skip every card
+  in the listing while printing a remedy that could not help — so it still throws.
+- **The queue is pruned, not just the listing.** A card that was queued while it had a project and lost it
+  afterwards was still dispatchable from the stale-pending path, which falls back to a record built when the
+  card looked different. Filtering the listing alone left that door open, so those ids leave every pending queue
+  when the card turns projectless.
+- **The log line is once per change.** A card nobody fixes would otherwise print every poll, which is the flood
+  `TIMEOUT_CONFIG_IGNORED` was already changed to avoid. The announced set lives in the state file, so a restart
+  does not replay it, and an empty set clears it so a second breakage is announced again.
+
 **What `0.1.7` actually does today (finding):** `--project-id` is not required at all — `options.ts`
 seeds `projectId: 'P-NIN-22'`, and `linear.ts` always passes `--project <id>`. So omitting the flag
 today does not widen anything; it silently watches the coordinator project, and nothing on disk says
