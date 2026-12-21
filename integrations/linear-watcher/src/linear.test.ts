@@ -157,3 +157,44 @@ test('preflight gate forwards expectations and maps exit 3 to an identity mismat
     await assert.rejects(() => validateProjectAuth(dir, { user: 'nope' }), /does not match the expected workspace\/user/);
   } finally { process.env.PATH = old; await rm(dir, { recursive: true, force: true }); }
 });
+
+test('a partial issue listing is re-read before any card is treated as unreadable (2026-12-21)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
+  const counter = join(dir, 'reads.txt');
+  const node = (id: string, identifier: string, status: string | null) => ({ id, uuid: id, identifier, title: 'x', createdAt: '2026-01-01T00:00:00Z', status, statusType: status === null ? null : 'backlog', projectId: 'P-NIN-22', project: 'P' });
+  const old = await fakeLinear(dir, `#!/usr/bin/env node
+const fs=require('fs');const a=process.argv.slice(2);const p=${JSON.stringify(counter)};
+if(a[0]!=='issue'){console.log('{}');process.exit(0);}
+const n=(fs.existsSync(p)?Number(fs.readFileSync(p,'utf8')):0)+1;fs.writeFileSync(p,String(n));
+const first=${JSON.stringify(node('u1','NIN-1','Backlog'))};
+const blank=${JSON.stringify(node('u2','NIN-2',null))};
+if(n===1){console.log(JSON.stringify({issues:[first,blank],pageInfo:{hasNextPage:false,endCursor:null}}));}
+else{const fixed={...blank,status:'Backlog',statusType:'backlog'};console.log(JSON.stringify({issues:[first,fixed],pageInfo:{hasNextPage:false,endCursor:null}}));}
+`);
+  try {
+    const issues = await getProjectIssues(dir, 'P-NIN-22');
+    assert.equal(Number(await readFile(counter, 'utf8')), 2, 'the null moved between calls, so one re-read is enough');
+    assert.equal(issues.length, 2);
+    assert.ok(issues.every((issue) => issue.statusUnknown === undefined), 'nothing is left marked unreadable when the re-read is clean');
+    assert.deepEqual(issues.map((issue) => issue.status), ['Backlog', 'Backlog']);
+  } finally { process.env.PATH = old; await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a listing that stays partial after the retries keeps the card and its queue slot instead of failing the tick', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'linear-watcher-'));
+  const counter = join(dir, 'reads.txt');
+  const node = (id: string, identifier: string, status: string | null) => ({ id, uuid: id, identifier, title: 'x', createdAt: '2026-01-01T00:00:00Z', status, statusType: status === null ? null : 'backlog', projectId: 'P-NIN-22', project: 'P' });
+  const old = await fakeLinear(dir, `#!/usr/bin/env node
+const fs=require('fs');const a=process.argv.slice(2);const p=${JSON.stringify(counter)};
+if(a[0]!=='issue'){console.log('{}');process.exit(0);}
+const n=(fs.existsSync(p)?Number(fs.readFileSync(p,'utf8')):0)+1;fs.writeFileSync(p,String(n));
+console.log(JSON.stringify({issues:[${JSON.stringify(node('u1','NIN-1','Backlog'))},${JSON.stringify(node('u2','NIN-2',null))}],pageInfo:{hasNextPage:false,endCursor:null}}));
+`);
+  try {
+    const issues = await getProjectIssues(dir, 'P-NIN-22');
+    assert.equal(Number(await readFile(counter, 'utf8')), 3, 'the retries are bounded: one read plus two re-reads');
+    assert.deepEqual(issues.map((issue) => issue.identifier), ['NIN-1', 'NIN-2'], 'the unreadable card is kept, not dropped');
+    assert.equal(issues[0]?.statusUnknown, undefined);
+    assert.equal(issues[1]?.statusUnknown, true);
+  } finally { process.env.PATH = old; await rm(dir, { recursive: true, force: true }); }
+});

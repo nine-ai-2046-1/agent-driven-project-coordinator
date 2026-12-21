@@ -130,3 +130,26 @@ test('"no project" stays narrow: blank and null are empty, a non-string is still
   assert.throws(() => parseIssues({ issues: [{ ...base, projectId: 42 }] }), /projectId must be a string when present/);
   assert.throws(() => parseIssues({ issues: [{ ...base, projectId: { id: 'x' } }] }), /projectId must be a string when present/);
 });
+
+test('a card whose status came back null is kept and marked unreadable instead of failing the listing (2026-12-21)', () => {
+  // linear-cli 0.1.0 intermittently answers `ok: true` with every relation intact except `status`/`statusType`
+  // (measured: 11 of 20 nodes on `linear issue list --assignee me`, a different NIN-* each call). Throwing on it
+  // killed the whole tick — seven consecutive `POLL_ERROR issues[37].status must be a non-empty string` with zero
+  // dispatches on 2026-12-21 — so the card is kept, with the fact that its state is unknown made explicit.
+  const base = { id: 'u1', identifier: 'NIN-798', title: 't', createdAt: '2026-01-01T00:00:00Z', projectId: 'P-NIN-22', project: 'P' };
+  const [missing, readable, missingType] = parseIssues({ issues: [
+    { ...base, status: null, statusType: null },
+    { ...base, identifier: 'NIN-799', status: 'Backlog', statusType: 'backlog' },
+    { ...base, identifier: 'NIN-800', status: 'Backlog', statusType: null }
+  ] });
+  assert.equal(missing?.identifier, 'NIN-798', 'the card itself is real and must not vanish from the listing');
+  assert.equal(missing?.status, '');
+  assert.equal(missing?.statusUnknown, true);
+  assert.equal(missing?.projectId, 'P-NIN-22', 'the rest of the node was readable and stays readable');
+  assert.equal(readable?.statusUnknown, undefined);
+  assert.equal(readable?.status, 'Backlog');
+  assert.equal(missingType?.statusUnknown, true, 'a state without its type is just as unusable as no state at all');
+  // The tolerance is for "the CLI could not say", not for "the schema changed": a number or an object still throws.
+  assert.throws(() => parseIssues({ issues: [{ ...base, status: 42, statusType: 'backlog' }] }), /status must be a string when present/);
+  assert.throws(() => parseIssues({ issues: [{ ...base, status: 'Backlog', statusType: { name: 'x' } }] }), /statusType must be a string when present/);
+});

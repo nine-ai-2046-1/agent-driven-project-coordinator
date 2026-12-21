@@ -325,6 +325,22 @@ Where that comes from, in code rather than in style (all of it on `main` after P
   the status alone; and a dropped record is invisible to the v1 busy and candidate checks, so moving a workspace from
   the Doubao harness to OpenCode while a run is in flight could re-dispatch that card — a migration case, not a tick.
 
+- **A card whose status could not be read is kept, and nothing acts on it.** linear-cli 0.1.0 intermittently
+  answers `issue list` with `ok: true` and nodes that keep id, title, project, assignee and dates but come back
+  `status: null, statusType: null` — a different NIN-* on every call (measured 2026-12-21: 11 of 20 nodes on
+  `--limit 20`, 97 of 98 on `--limit 250` while the hourly quota was tight, and even a single `issue get` flipped
+  between `Backlog` and `null` on consecutive calls). Throwing on the null was the wrong shape: it killed the whole
+  tick, so the watcher stayed `running` with a fresh heartbeat and dispatched nothing — seven consecutive
+  `POLL_ERROR issues[37].status must be a non-empty string` (a different index every tick), and no restart helped
+  because every fresh tick hit it again. The contract is now: the page is **re-read** up to twice (the nulls move
+  between calls, so a retry usually fills them in), and if they persist the card is parsed with `statusUnknown`
+  set — it keeps its queue slot and its `lastSeenStatus` entry, it never joins the queue from nothing, and it is
+  never dispatched, because "I could not read the state" is not evidence the card is still queueable. A non-string
+  `status`/`statusType` (a number, an object) still throws: that is a schema change, and printing a remedy for a
+  partial response would not help it. Same rule for the monitor card: an unreadable status is reported, never
+  written over from a guess. Reading the log: one `POLL_PARTIAL n of m issues came back without a status` line
+  means the tick degraded but ran; the previous failure mode had no line at all, only a dead queue.
+
 - **Unobserved excursion** (§3.2): a card that leaves and re-enters `queue` between two ticks is not
   re-queued. Fixing it means persisting observed status history rather than one marker.
 - **Lost `REVISION`** (§3.3): a rejected transition that is refused, deferred, or invisible for a tick is never

@@ -328,18 +328,29 @@ export async function poll(options: Options): Promise<PollResult> {
     : nextScopedDispatch(registry, state, Object.keys(state.pendingNewIssues), nowMs, busyTtlMs);
   if (event?.issueId) {
     const issue = visible.find((candidate) => candidate.identifier === event.issueId) ?? { identifier: event.issueId, projectId: event.projectId } as typeof visible[number];
-    const comment = harness === 'doubao' ? await getLatestComment(projectDir, event.issueId) : undefined;
-    if (await runCard(issue, event, comment)) {
-      removeDispatched(state, event.projectId, event.issueId);
-      dispatches++;
-      await persist();
+    // A queued card whose status could not be read this tick is *not* dispatched: the queue says it was in the
+    // queue status when we last saw it, and this tick has no evidence either way. Dispatching blind could start
+    // work on a card that was closed or moved in the meantime; it stays at the head of its project's queue and
+    // is looked at again next tick.
+    if (issue.statusUnknown) {
+      console.error(`linear-watcher: ${event.issueId} stays queued — its status could not be read this tick (partial linear-cli response)`);
     } else {
-      console.error(`linear-watcher: ${event.issueId} stays queued — the dispatcher refused or deferred it`);
+      const comment = harness === 'doubao' ? await getLatestComment(projectDir, event.issueId) : undefined;
+      if (await runCard(issue, event, comment)) {
+        removeDispatched(state, event.projectId, event.issueId);
+        dispatches++;
+        await persist();
+      } else {
+        console.error(`linear-watcher: ${event.issueId} stays queued — the dispatcher refused or deferred it`);
+      }
     }
   }
 
   const visibleIds = new Set(visible.map((issue) => issue.identifier));
-  for (const issue of visible) state.lastSeenStatus[issue.identifier] = issue.status;
+  // `lastSeenStatus` is the memory that keeps a transition from being delivered twice, so an unreadable status
+  // must not overwrite it with an empty string: the card stays "seen" (it keeps its entry) and its recorded
+  // status simply goes un-refreshed until the read succeeds.
+  for (const issue of visible) if (!issue.statusUnknown) state.lastSeenStatus[issue.identifier] = issue.status;
   for (const issueId of Object.keys(state.lastSeenStatus)) if (!visibleIds.has(issueId)) delete state.lastSeenStatus[issueId];
   await persist();
   const queued = queuedCount(state);

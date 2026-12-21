@@ -28,6 +28,9 @@ export async function reconcileMonitor(
   } catch (error) { return warning(redact(error)); }
   if (issues.length !== 1) return warning(`expected exactly one monitor issue for current viewer, found ${issues.length}`);
   const issue = issues[0]!;
+  // Partial read: the card is there but its status is not. Writing a status off "I could not read the old one" is a
+  // guess, and it would repeat the write on every tick that read partially — so report it and wait for a clean read.
+  if (issue.statusUnknown) return warning('monitor issue status could not be read this tick (partial linear-cli response)', issue.identifier);
   // The card reports the registry: `active` is the agent's self-report, so a run that already released its
   // claim reads as idle. `dispatched > 0` deliberately no longer forces `Agent-working`.
   const nowMs = Date.now();

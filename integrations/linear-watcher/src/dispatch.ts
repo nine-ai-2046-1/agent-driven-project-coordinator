@@ -130,6 +130,10 @@ export function revisionDispatch(issue: LinearIssue, previousStatus: string | un
 export function queueNewIssues(state: WatcherState, projectId: string, issues: LinearIssue[], policy: StatusPolicy): void {
   const live = new Set<string>();
   for (const issue of issues) {
+    // Status unreadable this tick (linear-cli partial response): the card is in whatever state it was, so keep its
+    // queue slot — but neither add it (we cannot tell whether it is queueable) nor clear `backlogDispatched` (that
+    // is what makes a card re-dispatchable, and we have no evidence it left the queue status).
+    if (issue.statusUnknown) { live.add(issue.identifier); continue; }
     if (!policy.queue.includes(issue.status)) { delete state.backlogDispatched[issue.identifier]; continue; }
     live.add(issue.identifier);
   }
