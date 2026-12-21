@@ -98,3 +98,22 @@ test('the all-projects dispatch rotates instead of starving the projects after a
   assert.equal(third, undefined, 'a busy project must not be skipped for a card we already dispatched: nothing is left');
   assert.equal(state.observedBusyCounts['P-ENG-2'], 1);
 });
+
+test('an unreadable status neither joins the queue nor clears the dispatched gate (2026-12-21)', () => {
+  const state = emptyState();
+  const unknown: LinearIssue = { ...issue('NIN-7', '2026-01-07T00:00:00Z'), status: '', statusType: '', statusUnknown: true };
+  // The card was already worked on, and this tick cannot say whether it is still in Backlog.
+  state.backlogDispatched['NIN-7'] = true;
+  state.pendingNewIssues['P-NIN-22'] = ['NIN-7'];
+  queueNewIssues(state, 'P-NIN-22', [unknown], DEFAULT_STATUS_POLICY);
+  // Keeping the queue slot is the point: the card is real and the tick has no evidence it left the queue status.
+  assert.deepEqual(state.pendingNewIssues['P-NIN-22'], ['NIN-7'], 'a card we could not read keeps its place');
+  assert.equal(state.backlogDispatched['NIN-7'], true, 'clearing the gate here would re-dispatch work that may already be done');
+  // And it is not *added* from nothing: an unknown status is not evidence that the card is queueable.
+  const fresh = emptyState();
+  queueNewIssues(fresh, 'P-NIN-22', [unknown], DEFAULT_STATUS_POLICY);
+  assert.deepEqual(fresh.pendingNewIssues['P-NIN-22'], []);
+  // A readable card in the queue status still queues as before.
+  queueNewIssues(fresh, 'P-NIN-22', [issue('NIN-8', '2026-01-08T00:00:00Z')], DEFAULT_STATUS_POLICY);
+  assert.deepEqual(fresh.pendingNewIssues['P-NIN-22'], ['NIN-8']);
+});

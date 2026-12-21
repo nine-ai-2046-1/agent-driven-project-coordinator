@@ -92,18 +92,43 @@ export async function getViewer(cwd: string): Promise<LinearViewer> {
 
 interface Page<T> { items: T[]; nextCursor?: string }
 
-async function listPages<T>(cwd: string, args: string[], parse: (value: unknown) => T[]): Promise<T[]> {
+/**
+ * linear-cli answers a partial response (some nodes with `status`/`statusType` null) and still says `ok: true`
+ * (measured 2026-12-21). Which nodes come back blank moves between calls, so one retry usually fills them in;
+ * two is the ceiling because every retry is another child process on the poll path and another slice of the
+ * 2500-requests/hour budget. Past the ceiling the page is accepted as-is: a card we cannot *read* is not a
+ * reason to skip every card we can.
+ */
+export const MAX_PARTIAL_READ_RETRIES = 2;
+
+function countStatusUnknown(items: LinearIssue[]): number {
+  return items.filter((issue) => issue.statusUnknown === true).length;
+}
+
+async function listPages<T>(cwd: string, args: string[], parse: (value: unknown) => T[], partial: (items: T[]) => number = () => 0): Promise<T[]> {
   const out: T[] = [];
   let cursor: string | undefined;
   const seen = new Set<string>();
   let pages = 0;
   do {
     if (++pages > MAX_LIST_PAGES) throw new Error(`Linear pagination exceeded ${MAX_LIST_PAGES} pages; refusing to keep the poll open`);
-    const raw = await runLinear(cwd, [...args, '--limit', '250', ...(cursor ? ['--cursor', cursor] : []), '--json'], 'linear issue list');
-    const value = parseJson(raw, 'linear issue list');
-    const root = value as Record<string, unknown>;
-    out.push(...parse(value));
-    const pageInfo = root['pageInfo'] as Record<string, unknown> | undefined;
+    let items: T[] = [];
+    let pageInfo: Record<string, unknown> | undefined;
+    for (let attempt = 0; ; attempt++) {
+      const raw = await runLinear(cwd, [...args, '--limit', '250', ...(cursor ? ['--cursor', cursor] : []), '--json'], 'linear issue list');
+      const value = parseJson(raw, 'linear issue list');
+      pageInfo = (value as Record<string, unknown>)['pageInfo'] as Record<string, unknown> | undefined;
+      items = parse(value);
+      const unreadable = partial(items);
+      if (unreadable === 0) break;
+      if (attempt >= MAX_PARTIAL_READ_RETRIES) {
+        // Not an error: the readable cards are dispatched as usual, the unreadable ones keep their queue slot and
+        // their `lastSeenStatus` (see `poll`) and are looked at again on the next tick.
+        console.error(`linear-watcher: POLL_PARTIAL ${unreadable} of ${items.length} issues came back without a status after ${attempt + 1} read(s) — keeping them queued, not acting on them this tick`);
+        break;
+      }
+    }
+    out.push(...items);
     cursor = pageInfo?.['hasNextPage'] === true ? String(pageInfo['endCursor'] ?? '') : undefined;
     if (cursor === '') throw new Error('Linear returned an empty pagination cursor');
     // Each child is bounded, but a repeating cursor would keep the poll (and its lock) alive forever.
@@ -124,7 +149,7 @@ async function listPages<T>(cwd: string, args: string[], parse: (value: unknown)
  * policy) and lets the caller decide semantics from names it is configurable about.
  */
 export async function getProjectIssues(cwd: string, projectId: string): Promise<LinearIssue[]> {
-  return listPages(cwd, ['issue', 'list', '--assignee', 'me', '--project', projectId, '--sort', 'created'], parseIssues);
+  return listPages(cwd, ['issue', 'list', '--assignee', 'me', '--project', projectId, '--sort', 'created'], parseIssues, countStatusUnknown);
 }
 
 /**
@@ -134,7 +159,7 @@ export async function getProjectIssues(cwd: string, projectId: string): Promise<
  */
 export async function getScopedIssues(cwd: string, projectId?: string): Promise<LinearIssue[]> {
   if (projectId !== undefined) return await getProjectIssues(cwd, projectId);
-  return await listPages(cwd, ['issue', 'list', '--assignee', 'me', '--sort', 'created'], parseIssues);
+  return await listPages(cwd, ['issue', 'list', '--assignee', 'me', '--sort', 'created'], parseIssues, countStatusUnknown);
 }
 
 /**
@@ -150,7 +175,7 @@ export async function getScopedIssues(cwd: string, projectId?: string): Promise<
  */
 export async function getIssuesCreatedByViewer(cwd: string, projectId?: string): Promise<LinearIssue[]> {
   const args = ['issue', 'list', '--creator', 'me', '--sort', 'created'];
-  return await listPages(cwd, projectId === undefined ? args : [...args, '--project', projectId], parseIssues);
+  return await listPages(cwd, projectId === undefined ? args : [...args, '--project', projectId], parseIssues, countStatusUnknown);
 }
 
 export async function getLatestComment(cwd: string, issueId: string): Promise<LinearComment | undefined> {

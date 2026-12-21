@@ -495,3 +495,48 @@ else console.log('{}');`, { mode: 0o700 });
     assert.equal(await stat(lock).then(() => 'exists', () => 'missing'), 'missing', 'the lock is released again');
   } finally { process.env.PATH = oldPath; await rm(root, { recursive: true, force: true }); }
 });
+
+test('a queued card whose status came back null is not dispatched blind, and keeps its recorded status (2026-12-21)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'watcher-partial-'));
+  const project = join(root, 'project');
+  const bin = join(root, 'bin');
+  const state = join(root, 'state.json');
+  const lock = join(root, 'watch.lock');
+  const log = join(root, 'dispatch.log');
+  await mkdir(join(project, '.linear'), { recursive: true });
+  await mkdir(bin);
+  await writeFile(join(project, '.linear', 'auth.json'), '{}');
+  await writeFile(join(root, 'agent-registry.json'), JSON.stringify({ version: 1, workspace: root, agents: [
+    { projectId: 'P-NIN-22', issueIds: ['NIN-9'], sessionId: 'ses_worker', status: 'idle', updatedAt: '2026-01-01T00:00:00Z' }
+  ] }));
+  // Both reads (the first and the retry) come back with NIN-7's status null — a partial response that does not clear.
+  const all = [
+    { id: 'NIN-7', uuid: 'u7', identifier: 'NIN-7', title: 'unknown', createdAt: '2026-01-01T00:00:00Z', status: null, statusType: null, projectId: 'P-NIN-22', project: 'P' },
+    { id: 'NIN-8', uuid: 'u8', identifier: 'NIN-8', title: 'new', createdAt: '2026-01-02T00:00:00Z', status: 'Backlog', statusType: 'backlog', projectId: 'P-NIN-22', project: 'P' }
+  ];
+  await writeFile(join(bin, 'linear'), `#!/usr/bin/env node
+const a=process.argv.slice(2);
+if(a[0]==='auth'&&a[1]==='whoami') console.log(JSON.stringify({ok:true,data:{account:{id:'me',name:'me'},workspace:{id:'ws',name:'P',urlKey:'p'}}}));
+else if(a[0]==='me') console.log(JSON.stringify({id:'me'}));
+else if(a[0]==='issue') console.log(JSON.stringify({issues:${JSON.stringify(all)},pageInfo:{hasNextPage:false}}));
+else if(a[0]==='comment') console.log(JSON.stringify({comments:[]}));
+else console.log('{}');`, { mode: 0o700 });
+  await writeFile(join(bin, 'opencode'), `#!/usr/bin/env node
+const a = process.argv.slice(2);
+if (a[0] === 'session' && a[1] === 'list') { console.log(JSON.stringify([{ id: 'ses_main' }, { id: 'ses_worker' }])); process.exit(0); }
+require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(a)+'\\n');
+`, { mode: 0o700 });
+  await chmod(join(bin, 'linear'), 0o700); await chmod(join(bin, 'opencode'), 0o700);
+  await writeFile(state, JSON.stringify({ ...emptyState(), pendingNewIssues: { 'P-NIN-22': ['NIN-7'] }, backlogDispatched: { 'NIN-7': true }, lastSeenStatus: { 'NIN-7': 'Backlog' } }));
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin}:${oldPath}`;
+  try {
+    const result = await poll({ projectDir: project, workspaceDir: root, statePath: state, lockPath: lock, monitorConfigPath: join(root, 'missing-config.json'), projectId: 'P-NIN-22', dryRun: false });
+    assert.equal(result.dispatches, 0, 'no card is started on a status we could not read');
+    await assert.rejects(() => stat(log), /ENOENT/, 'the dispatcher was never invoked');
+    const saved = parseState(JSON.parse(await readFile(state, 'utf8')));
+    assert.equal(saved.lastSeenStatus['NIN-7'], 'Backlog', 'the recorded status is neither overwritten with "" nor dropped');
+    assert.deepEqual(saved.pendingNewIssues['P-NIN-22'], ['NIN-7', 'NIN-8'], 'the unreadable card keeps its slot; the readable one joins behind it');
+    assert.equal(saved.backlogDispatched['NIN-7'], true, 'the dispatched gate is untouched');
+  } finally { process.env.PATH = oldPath; await rm(root, { recursive: true, force: true }); }
+});

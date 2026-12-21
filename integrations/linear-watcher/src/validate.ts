@@ -37,6 +37,18 @@ function optionalText(value: unknown, label: string): string | undefined {
   if (value === undefined || value === null) return undefined;
   return text(value, label);
 }
+/**
+ * `status`/`statusType` are the one pair linear-cli drops on a partial response: the node still carries id, title,
+ * project, assignee and dates, but the two state fields come back `null` (measured 2026-12-21 on
+ * `linear issue list --assignee me`: 11 of 20 nodes, and a different NIN-* each call). Absent/null/blank therefore
+ * mean "unreadable this tick", not a schema change; any *other* non-string is still a schema change and throws.
+ */
+function stateField(value: unknown, label: string): { value: string; unknown: boolean } {
+  if (value === undefined || value === null) return { value: '', unknown: true };
+  if (typeof value !== 'string') throw new Error(`${label} must be a string when present`);
+  if (value.trim() === '') return { value: '', unknown: true };
+  return { value, unknown: false };
+}
 function timestamp(value: unknown, label: string): string {
   const result = text(value, label);
   if (!isoPattern.test(result) || Number.isNaN(Date.parse(result))) throw new Error(`${label} must be an ISO timestamp`);
@@ -77,6 +89,9 @@ export function parseIssues(value: unknown): LinearIssue[] {
     }
     const projectId = typeof rawProjectId === 'string' ? rawProjectId.trim() : '';
     if (projectId.includes('/')) throw new Error(`issues[${index}].projectId must be canonical`);
+    const status = stateField(item['status'], `issues[${index}].status`);
+    const statusType = stateField(item['statusType'], `issues[${index}].statusType`);
+    const statusUnknown = status.unknown || statusType.unknown;
     return {
       id, uuid: text(item['uuid'] ?? id, `issues[${index}].uuid`), identifier,
       title: text(item['title'], `issues[${index}].title`),
@@ -85,8 +100,11 @@ export function parseIssues(value: unknown): LinearIssue[] {
       ...(typeof item['description'] === 'string' ? { body: item['description'] } : {}),
       ...(Array.isArray(item['labels']) ? { labels: item['labels'].map((label) => text(label, `issues[${index}].labels[]`)) } : {}),
       createdAt: timestamp(item['createdAt'], `issues[${index}].createdAt`),
-      status: text(item['status'], `issues[${index}].status`),
-      statusType: text(item['statusType'], `issues[${index}].statusType`),
+      // A partial node is kept, not dropped: the card is real and the queue (and `lastSeenStatus`) must not lose
+      // it just because one field went missing. `statusUnknown` is what stops every consumer from acting on it.
+      status: status.value,
+      statusType: statusType.value,
+      ...(statusUnknown ? { statusUnknown: true as const } : {}),
       projectId,
       project: typeof item['project'] === 'string' && item['project'] !== '' ? item['project'] : projectId,
       // Lenient on purpose. `assigneeId` is `null` for an unassigned card, and a shape we have not seen must

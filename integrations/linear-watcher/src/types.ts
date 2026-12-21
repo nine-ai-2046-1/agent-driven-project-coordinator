@@ -32,8 +32,22 @@ export interface LinearIssue {
   /** Label names, used for per-card knobs such as `timeout:90m`. */
   labels?: string[];
   createdAt: string;
+  /**
+   * The card's workflow state. Empty only when {@link statusUnknown} is set: linear-cli intermittently returns a
+   * node with every relation intact except `status`/`statusType` (null), so "no status" here means "could not
+   * read it this tick", never "the card has no state".
+   */
   status: string;
   statusType: string;
+  /**
+   * Set when the listing returned this card without a readable `status`/`statusType`.
+   *
+   * The card is still *real* — its id, project, assignee and timestamps came back — so it must keep its place in
+   * the queue and in `lastSeenStatus`; but nothing may act on it until the status is readable again. Throwing on
+   * the null (the previous behaviour) turned one unreadable node into a dead tick: measured 2026-12-21, seven
+   * consecutive `POLL_ERROR issues[37].status must be a non-empty string` with zero dispatches, on every restart.
+   */
+  statusUnknown?: true;
   projectId: string;
   project: string;
   /**
