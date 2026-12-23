@@ -267,7 +267,7 @@ export async function poll(options: Options): Promise<PollResult> {
     // jobs are still open (NIN-844).
     const comments = await getComments(projectDir, issue.identifier);
     const comment = comments.at(-1);
-    const event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier]);
+    const event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier], runtime.dispatcherAuthors);
     if (!event) return false;
     if (!await runCard(issue, event, comment, comments)) return false;
     if (comment && comment.author.id !== viewer.id) state.processedComments[issue.identifier] = comment.id;
@@ -293,7 +293,7 @@ export async function poll(options: Options): Promise<PollResult> {
       // not delivered a second time as FEEDBACK on the next tick.
       if (comment && comment.author.id !== viewer.id) state.processedComments[issue.identifier] = comment.id;
     } else {
-      event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier]);
+      event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier], runtime.dispatcherAuthors);
     }
     if (!event) continue;
     if (await runCard(issue, event, comment, comments)) {

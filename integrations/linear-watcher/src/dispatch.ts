@@ -98,8 +98,15 @@ export function feedbackRoleAllows(role: 'assignee' | 'creator' | undefined, sid
   return true;
 }
 
-export function commentDispatch(issueId: string, viewerId: string, comment: LinearComment | undefined, processedId: string | undefined): Dispatch | undefined {
+export function commentDispatch(issueId: string, viewerId: string, comment: LinearComment | undefined, processedId: string | undefined, dispatchers?: readonly string[]): Dispatch | undefined {
   if (!comment || comment.author.id === viewerId || comment.id === processedId) return undefined;
+  // A comment nobody owns is not an instruction. A comment written through the API can come back with no
+  // author, and dispatching on those made the agent answer itself.
+  if (comment.author.id === '') return undefined;
+  // The worker posts as its own Linear user, so on a card that accepts feedback every worker reply used to look
+  // like a fresh instruction and wake another worker — a ping-pong that only stops at the rate limit. When the
+  // workspace names its dispatchers, only those users can start work.
+  if (dispatchers !== undefined && dispatchers.length > 0 && !dispatchers.includes(comment.author.id)) return undefined;
   const body = comment.body.trim();
   const command = body === '[CHECK-PROGRESS]' ? 'CHECK-PROGRESS' : body === '[CHECK-AGENTS]' ? 'AGENT-LIST' : 'FEEDBACK';
   return { issueId, projectId: '', message: `${command} ${issueId}`, kind: 'control' };

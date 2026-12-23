@@ -101,15 +101,23 @@ export function parseComments(value: unknown): LinearComment[] {
   const root = record(value, 'comment response');
   return array(root['comments'] ?? root['data'], 'comments').map((entry, index) => {
     const item = record(entry, `comments[${index}]`);
-    let authorId: string;
+    // A comment written through the API can come back with no author at all (`author: null`). Treating that as a
+    // parse error killed the whole tick, and treating it as "somebody" made our own writes look like an outside
+    // instruction. So an unattributable comment parses to the empty id: it is listed in the thread and quoted in
+    // the brief, but it can never dispatch (see `commentDispatch`).
+    const rawAuthor = item['author'];
+    let authorId = '';
     let authorName: string | undefined;
-    if (typeof item['author'] === 'string') {
-      authorName = item['author'];
-      authorId = text(item['authorId'] ?? item['author'], `comments[${index}].authorId`);
-    } else {
-      const author = record(item['author'], `comments[${index}].author`);
-      authorId = text(author['id'], `comments[${index}].author.id`);
+    if (typeof rawAuthor === 'string') {
+      authorName = rawAuthor;
+      const rawId = item['authorId'];
+      authorId = typeof rawId === 'string' ? rawId : '';
+    } else if (rawAuthor !== null && typeof rawAuthor === 'object' && !Array.isArray(rawAuthor)) {
+      const author = record(rawAuthor, `comments[${index}].author`);
+      authorId = optionalText(author['id'], `comments[${index}].author.id`) ?? '';
       authorName = optionalText(author['name'], `comments[${index}].author.name`);
+    } else if (rawAuthor !== null && rawAuthor !== undefined) {
+      throw new Error(`comments[${index}].author is invalid`);
     }
     const parentId = optionalText(item['parentId'], `comments[${index}].parentId`);
     return {

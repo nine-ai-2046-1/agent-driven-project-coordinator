@@ -114,3 +114,26 @@ test('several timeout labels resolve to the largest budget, and a broken one no 
   assert.equal(resolved.source, 'label');
   assert.match(resolved.ignored ?? '', /conflicting/);
 });
+
+test('the runtime file names the dispatchers, and one bad key does not hide the other', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'adpc-runtime-'));
+  try {
+    await mkdir(join(dir, '.project-coordinator'), { recursive: true });
+    const file = join(dir, '.project-coordinator', 'watcher-runtime.json');
+    await writeFile(file, JSON.stringify({ dispatcherAuthors: ['human-1', ' human-2 '] }), 'utf8');
+    assert.deepEqual((await readRuntimeConfig(dir)).dispatcherAuthors, ['human-1', 'human-2']);
+    // The two keys are independent: a good dispatcher list must survive a broken timeout and vice versa.
+    await writeFile(file, JSON.stringify({ dispatcherAuthors: ['human-1'], dispatchTimeoutMs: 'banana' }), 'utf8');
+    const mixed = await readRuntimeConfig(dir);
+    assert.deepEqual(mixed.dispatcherAuthors, ['human-1']);
+    assert.equal(mixed.dispatchTimeoutMs, undefined);
+    assert.match(mixed.problem ?? '', /dispatchTimeoutMs/);
+    await writeFile(file, JSON.stringify({ dispatcherAuthors: 'human-1', dispatchTimeoutMs: '90m' }), 'utf8');
+    const bad = await readRuntimeConfig(dir);
+    assert.equal(bad.dispatcherAuthors, undefined);
+    assert.equal(bad.dispatchTimeoutMs, 90 * 60_000);
+    assert.match(bad.problem ?? '', /dispatcherAuthors/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
