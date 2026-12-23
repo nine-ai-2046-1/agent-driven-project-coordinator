@@ -153,11 +153,22 @@ export async function getIssuesCreatedByViewer(cwd: string, projectId?: string):
   return await listPages(cwd, projectId === undefined ? args : [...args, '--project', projectId], parseIssues);
 }
 
-export async function getLatestComment(cwd: string, issueId: string): Promise<LinearComment | undefined> {
+/**
+ * Every comment on one card, oldest first.
+ *
+ * The dispatch decision only ever needed the newest one, but the *brief* needs the whole thread: a job that
+ * was posted in a burst behind another one never produced its own event (the engine reads `comments.at(-1)`),
+ * so the worker has to be told what is still outstanding rather than being trusted to go and look.
+ */
+export async function getComments(cwd: string, issueId: string): Promise<LinearComment[]> {
   const raw = await runLinear(cwd, ['comment', 'list', '--issue', issueId, '--limit', '250', '--sort', 'created', '--json'], 'linear comment list');
   const comments = parseComments(parseJson(raw, `comments for ${issueId}`));
   comments.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  return comments.at(-1);
+  return comments;
+}
+
+export async function getLatestComment(cwd: string, issueId: string): Promise<LinearComment | undefined> {
+  return (await getComments(cwd, issueId)).at(-1);
 }
 
 /**

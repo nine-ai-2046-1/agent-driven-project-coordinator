@@ -27,6 +27,8 @@ export interface CardContext {
   dispatch: Dispatch;
   issue?: LinearIssue;
   comment?: LinearComment;
+  /** The whole thread, so the brief can name every job still open (NIN-844). */
+  comments?: LinearComment[];
   cardStatus?: string;
   registry: Registry;
   nowMs: number;
@@ -153,7 +155,8 @@ export const doubaoDispatcher: Dispatcher = {
     const message = buildBrief({
       dispatch: context.dispatch,
       ...(context.issue === undefined ? {} : { issue: context.issue }),
-      ...(context.comment === undefined ? {} : { comment: context.comment })
+      ...(context.comment === undefined ? {} : { comment: context.comment }),
+      ...(context.comments === undefined ? {} : { comments: context.comments })
     });
     const outcome = await runDoubaoCard({
       workspaceDir: context.workspaceDir,

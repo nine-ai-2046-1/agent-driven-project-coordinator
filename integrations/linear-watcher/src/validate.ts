@@ -111,10 +111,12 @@ export function parseComments(value: unknown): LinearComment[] {
       authorId = text(author['id'], `comments[${index}].author.id`);
       authorName = optionalText(author['name'], `comments[${index}].author.name`);
     }
+    const parentId = optionalText(item['parentId'], `comments[${index}].parentId`);
     return {
       id: text(item['id'], `comments[${index}].id`),
       body: text(item['body'] ?? '', `comments[${index}].body`),
       createdAt: timestamp(item['createdAt'], `comments[${index}].createdAt`),
+      ...(parentId === undefined ? {} : { parentId }),
       author: { id: authorId, ...(authorName === undefined ? {} : { name: authorName }) }
     };
   });
