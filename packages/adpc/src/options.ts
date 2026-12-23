@@ -66,7 +66,10 @@ export function parseArgs(args: string[]): CliOptions {
     else if (item === '--payload') { const value = args[++index]; if (!value) throw new Error('--payload requires a directory'); result.payload = value; }
     else if (item === '--source') { const value = args[++index]; if (value !== 'release' && value !== 'source') throw new Error('--source must be release or source'); result.sourceType = value; }
     else if (item === '--every') { const value = args[++index]; if (!value) throw new Error('--every requires an interval'); result.interval = value; }
-    else if (item === '--project-id') { const value = args[++index]; if (!value || !/^P-[A-Z]+-\d+$/.test(value)) throw new Error('--project-id must be canonical'); result.projectId = value; }
+    // A project scope is either Linear's canonical project id (`P-<TEAM>-<n>`) or the project's own UUID:
+    // Linear exposes a canonical id only for some projects, and the watcher passes the value straight to
+    // `linear issue list --project`, which accepts either form.
+    else if (item === '--project-id') { const value = args[++index]; if (!value || !/^(?:P-[A-Z]+-\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(value)) throw new Error('--project-id must be canonical or a project UUID'); result.projectId = value; }
     else if (item === '--all-projects') result.allProjects = true;
     else if (item === '--grace') { const value = Number(args[++index]); if (!Number.isSafeInteger(value) || value < 0 || value > 60_000) throw new Error('--grace must be 0-60000ms'); result.graceMs = value; }
     else if (item === '--timezone') { const value = args[++index]; if (value !== 'UTC' && value !== 'UTC+8') throw new Error('--timezone must be UTC or UTC+8'); result.timezone = value; }
