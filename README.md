@@ -112,6 +112,7 @@ The full protocol is [COORDINATOR.md](./COORDINATOR.md).
 | `docs/SETUP.md` | complete installation, operation, and troubleshooting |
 | `docs/STATUS-CONTRACT.md` | what each of the 15 Linear statuses means to the watcher, and the three ways a handoff goes silent |
 | `docs/SECURITY.md` | consolidated threat model, findings, and acceptance evidence |
+| `docs/COMMENT-JOB-PROTOCOL.zh.md` | 用 comment 做派工隊列：`[JOB]` / `[DELIVERY]` / `[ACCEPTED]` 協議、紀律、起隊列步驟、排查（中文） |
 
 Checkout-local `integrations/setup.sh` remains a compatibility/development path; `adpc setup` is the supported global entrypoint.
 
