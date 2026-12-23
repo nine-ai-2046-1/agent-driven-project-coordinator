@@ -98,3 +98,21 @@ test('the all-projects dispatch rotates instead of starving the projects after a
   assert.equal(third, undefined, 'a busy project must not be skipped for a card we already dispatched: nothing is left');
   assert.equal(state.observedBusyCounts['P-ENG-2'], 1);
 });
+
+test('a worker reply on a feedback card cannot start another worker (NIN-847 guard)', () => {
+  const comment = (id: string, author: string) => ({ id, body: 'reply', createdAt: '2026-01-01T00:00:00Z', author: { id: author } });
+  const dispatchers = ['human-1'];
+  // The named dispatcher still starts work…
+  assert.equal(commentDispatch('NIN-8', 'me', comment('1', 'human-1'), undefined, dispatchers)?.message, 'FEEDBACK NIN-8');
+  // …and the worker's own identity, plus anyone else who is not a dispatcher, does not.
+  assert.equal(commentDispatch('NIN-8', 'me', comment('2', 'worker-9'), undefined, dispatchers), undefined);
+  // No list at all keeps the old behaviour, so an install without worker identities is unaffected.
+  assert.equal(commentDispatch('NIN-8', 'me', comment('3', 'worker-9'), undefined)?.message, 'FEEDBACK NIN-8');
+  assert.equal(commentDispatch('NIN-8', 'me', comment('4', 'worker-9'), undefined, [])?.message, 'FEEDBACK NIN-8');
+});
+
+test('a comment with no author never dispatches', () => {
+  const orphan = { id: '1', body: 'written through the api', createdAt: '2026-01-01T00:00:00Z', author: { id: '' } };
+  assert.equal(commentDispatch('NIN-8', 'me', orphan, undefined), undefined);
+  assert.equal(commentDispatch('NIN-8', 'me', orphan, undefined, ['human-1']), undefined);
+});

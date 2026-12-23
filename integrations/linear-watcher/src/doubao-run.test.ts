@@ -557,6 +557,55 @@ test('a pending whose startedAt is in the future is not treated as "just started
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+// NIN-846 (2026-12-23): a spawn that died before writing its pid left a record with no `lastRun`, and the
+// defect gate refused the card forever — no evidence can supply a field only a finished run writes.
+test('a spawn intent that never reached a process does not brick the card forever', async () => {
+  const dir = await workspace();
+  try {
+    const first = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Backlog', run: async () => ok('38459709161696514') }));
+    assert.equal(first.outcome, 'dispatched');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.ok(read.ok);
+    const record = read.registry.agents[0]!;
+    const stale = new Date(Date.now() - 10 * 60_000).toISOString();
+    await writeRegistry(join(dir, 'agent-registry.json'), {
+      ...read.registry,
+      agents: [{
+        ...record,
+        sessionId: null, lastRun: null, recentRuns: [],
+        pending: { phase: 'intent', kind: 'spawn', dispatchId: 'd-dead', attempt: 1, briefHash: 'sha256:' + 'a'.repeat(64), startedAt: stale, host, pid: null, sessionId: null }
+      }]
+    });
+    // The gate no longer refuses: the tick gets as far as launching a child. There is no `doubao` binary in the
+    // test sandbox, so reaching a spawn attempt IS the proof the card is released again.
+    let released = false;
+    try {
+      const retry = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Backlog', run: async () => ok('38459709161696514') }));
+      released = !(retry.outcome === 'refused' && /RECORD_DEFECTIVE/.test(retry.reason));
+    } catch (error) {
+      released = /ENOENT/.test(String(error));
+    }
+    assert.ok(released, 'a dead spawn intent must not be reported as RECORD_DEFECTIVE');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a conversation that cannot prove its last run is still refused (the guard is not weakened)', async () => {
+  const dir = await workspace();
+  try {
+    const first = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Backlog', run: async () => ok('38459709161696514') }));
+    assert.equal(first.outcome, 'dispatched');
+    const read = await readRegistry(join(dir, 'agent-registry.json'));
+    assert.ok(read.ok);
+    await writeRegistry(join(dir, 'agent-registry.json'), {
+      ...read.registry,
+      agents: [{ ...read.registry.agents[0]!, lastRun: null, recentRuns: [], pending: null }]
+    });
+    const retry = await runDoubaoCard(request({ workspaceDir: dir, cardStatus: 'Backlog', run: async () => ok('38459709161696514') }));
+    assert.equal(retry.outcome, 'refused');
+    assert.match(retry.outcome === 'refused' ? retry.reason : '', /RECORD_DEFECTIVE/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('clear-duplicate --hash matches the whole hash, never a prefix or a bare scheme (Muse round 2)', async () => {
   const dir = await workspace();
   try {

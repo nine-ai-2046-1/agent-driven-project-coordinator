@@ -2,7 +2,9 @@ import type { LinearComment, LinearIssue, LinearViewer, Options, Registry, Regis
 import { DEFAULT_STATUS_POLICY } from './types.js';
 import { readRegularFile } from './process.js';
 
-const projectIdPattern = /^P-[A-Z]+-\d+$/;
+// A project scope may also be spelled as the Linear project's own UUID: not every project has a canonical
+// P-<TEAM>-<n> id, and the value is handed straight to `linear issue list --project`, which takes either.
+const projectScopePattern = /^(?:P-[A-Z]+-\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 // The user names a project canonically (`--project-id P-NIN-22`), but Linear's CLI reports a card's project
 // as its provider UUID (`linear issue get NIN-549 --json` → `"projectId": "60acdb6f-…"`, and `project get`
 // carries no `identifier` at all). Queue buckets are keyed by whatever the CLI said, so state written on the
@@ -101,20 +103,30 @@ export function parseComments(value: unknown): LinearComment[] {
   const root = record(value, 'comment response');
   return array(root['comments'] ?? root['data'], 'comments').map((entry, index) => {
     const item = record(entry, `comments[${index}]`);
-    let authorId: string;
+    // A comment written through the API can come back with no author at all (`author: null`). Treating that as a
+    // parse error killed the whole tick, and treating it as "somebody" made our own writes look like an outside
+    // instruction. So an unattributable comment parses to the empty id: it is listed in the thread and quoted in
+    // the brief, but it can never dispatch (see `commentDispatch`).
+    const rawAuthor = item['author'];
+    let authorId = '';
     let authorName: string | undefined;
-    if (typeof item['author'] === 'string') {
-      authorName = item['author'];
-      authorId = text(item['authorId'] ?? item['author'], `comments[${index}].authorId`);
-    } else {
-      const author = record(item['author'], `comments[${index}].author`);
-      authorId = text(author['id'], `comments[${index}].author.id`);
+    if (typeof rawAuthor === 'string') {
+      authorName = rawAuthor;
+      const rawId = item['authorId'];
+      authorId = typeof rawId === 'string' ? rawId : '';
+    } else if (rawAuthor !== null && typeof rawAuthor === 'object' && !Array.isArray(rawAuthor)) {
+      const author = record(rawAuthor, `comments[${index}].author`);
+      authorId = optionalText(author['id'], `comments[${index}].author.id`) ?? '';
       authorName = optionalText(author['name'], `comments[${index}].author.name`);
+    } else if (rawAuthor !== null && rawAuthor !== undefined) {
+      throw new Error(`comments[${index}].author is invalid`);
     }
+    const parentId = optionalText(item['parentId'], `comments[${index}].parentId`);
     return {
       id: text(item['id'], `comments[${index}].id`),
       body: text(item['body'] ?? '', `comments[${index}].body`),
       createdAt: timestamp(item['createdAt'], `comments[${index}].createdAt`),
+      ...(parentId === undefined ? {} : { parentId }),
       author: { id: authorId, ...(authorName === undefined ? {} : { name: authorName }) }
     };
   });
@@ -347,7 +359,7 @@ export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'd
       options.monitorConfigPath = value;
     } else if (arg === '--project-id') {
       const value = argv[++i];
-      if (!value || !projectIdPattern.test(value)) throw new Error('--project-id must be canonical like P-NIN-22');
+      if (!value || !projectScopePattern.test(value)) throw new Error('--project-id must be canonical like P-NIN-22 or a project UUID');
       options.projectId = value;
     } else if (arg === '--all-projects') {
       options.allProjects = true;
@@ -356,8 +368,8 @@ export function parseArgs(argv: string[], defaults: Omit<Options, 'everyMs' | 'd
       // as separate argv pairs is how `--all-projects` and `--project-id` end up both set.
       const value = argv[++i];
       if (value === 'all') options.allProjects = true;
-      else if (value !== undefined && projectIdPattern.test(value)) options.projectId = value;
-      else throw new Error('--scope must be all or canonical like P-NIN-22');
+      else if (value !== undefined && projectScopePattern.test(value)) options.projectId = value;
+      else throw new Error('--scope must be all, canonical like P-NIN-22, or a project UUID');
     } else if (arg === '--harness') {
       const value = argv[++i];
       if (value !== 'opencode' && value !== 'doubao') throw new Error('--harness must be opencode or doubao');

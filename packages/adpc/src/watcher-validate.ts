@@ -53,8 +53,9 @@ export function parseManifest(value: unknown): WatcherManifest {
   if (sweep) manifest.lastSweep = sweep;
   // 3.3/4.8 audit fields: lenient, so a record written before the field existed still reads.
   if (item.projectId === null) manifest.projectId = null;
-  else if (typeof item.projectId === 'string' && /^P-[A-Z]+-\d+$/.test(item.projectId)) manifest.projectId = item.projectId;
-  else if (item.projectId !== undefined) throw new Error('projectId must be canonical or null');
+  // Same two shapes as `--project-id`: canonical `P-<TEAM>-<n>` or the Linear project UUID.
+  else if (typeof item.projectId === 'string' && /^(?:P-[A-Z]+-\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(item.projectId)) manifest.projectId = item.projectId;
+  else if (item.projectId !== undefined) throw new Error('projectId must be canonical, a project UUID, or null');
   if (item.scope === 'all' || item.scope === 'project') manifest.scope = item.scope;
   else if (item.scope !== undefined) throw new Error('invalid scope');
   if (item.harness === 'opencode' || item.harness === 'doubao') manifest.harness = item.harness;

@@ -312,8 +312,15 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
       if (!isClosedStatus(request.cardStatus)) record = reopenRecord(record, now());
     }
 
-    if (record?.defects?.length) {
-      return { outcome: 'refused', reason: `RECORD_DEFECTIVE: ${request.identifier} is missing ${record.defects.join(', ')}; it is unverified, not a hit` };
+    // A record that never reached a run has no conversation to be unverified about: `lastRun` is missing because
+    // nothing has run yet, not because the record is damaged. Refusing on it deadlocked the card forever — no
+    // amount of evidence can supply a field that only a finished run writes, so the first failed spawn bricked
+    // the issue (NIN-846, 2026-12-23). Every other defect still refuses.
+    const blockingDefects = (record?.defects ?? []).filter((defect) => !(
+      defect === 'lastRun' && record?.lastRun === null && record?.sessionId === null && record?.pending?.pid == null
+    ));
+    if (blockingDefects.length > 0) {
+      return { outcome: 'refused', reason: `RECORD_DEFECTIVE: ${request.identifier} is missing ${blockingDefects.join(', ')}; it is unverified, not a hit` };
     }
 
     // A `pending` this fresh is still settling: the child may be inside its first `--list`, and resolving it
@@ -330,8 +337,24 @@ export async function runDoubaoCard(request: DoubaoRunRequest): Promise<DoubaoRu
 
     // A pending past the timeout with no id is the crash window (§2.3.1): retrying would start a second
     // conversation for a card that may already be running.
+    //
+    // ...unless the intent never reached a process at all. A spawn writes its pid as soon as the child exists, so
+    // `pid: null` on an overdue intent is a spawn that failed before a conversation was opened — there is no
+    // second writer to fear, and refusing kept the card out of service until a human edited the registry by hand.
+    // Clear the dead intent and let the evidence read below decide, which is exactly its job for an unverified card.
     if (record !== null && pendingOverdue(record, now(), timeoutMs) && record.pending?.sessionId == null) {
-      return { outcome: 'refused', reason: `PENDING_OVERDUE: attempt ${String(record.pending?.attempt)} started ${String(record.pending?.startedAt)} and never reported a session; not retrying blindly` };
+      const deadIntent = record.pending;
+      // Only a *known* age can prove a spawn died; a future `startedAt` is clock skew, and guessing that it is
+      // old is exactly the blind retry the overdue refusal exists to stop.
+      const intentAgeMs = deadIntent === null ? 0 : pendingAgeMs(deadIntent, now());
+      if (deadIntent !== null && deadIntent.pid == null && Number.isFinite(intentAgeMs) && intentAgeMs > timeoutMs) {
+        const cleared: RegistryRecordV2 = { ...record, pending: null, status: 'idle' };
+        record = cleared;
+        await assertAllHeld(locks);
+        await writeRegistry(registryPath, { ...registry, workspace: request.workspaceDir, agents: upsert(registry.agents, cleared) });
+      } else {
+        return { outcome: 'refused', reason: `PENDING_OVERDUE: attempt ${String(record.pending?.attempt)} started ${String(record.pending?.startedAt)} and never reported a session; not retrying blindly` };
+      }
     }
 
     // The gate runs before the evidence read: once a card has lost the same conversation twice, no amount of

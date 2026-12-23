@@ -49,6 +49,12 @@ export interface LinearComment {
   body: string;
   createdAt: string;
   author: { id: string; name?: string };
+  /**
+   * Root of the reply thread: a comment id, or `null` on a top-level comment. Optional because the field is
+   * only carried when the CLI reports it — a listing that omits `parentId` must still parse, and every reader
+   * that needs threads treats "absent" and `null` the same way.
+   */
+  parentId?: string | null;
 }
 
 export interface WatcherState {

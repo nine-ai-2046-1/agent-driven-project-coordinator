@@ -30,6 +30,16 @@ test('watcher scope flags belong to the watcher commands that use them', () => {
   assert.throws(() => parseArgs(['watcher', 'stop', '--project-dir']), /--project-dir requires a directory/);
 });
 
+test('--project-id accepts a project UUID as well as the canonical P-<TEAM>-<n> id', () => {
+  const uuid = 'eb134fa9-5b0f-4772-9df7-35fca1eef39c';
+  assert.equal(parseArgs(['watcher', 'start', '--project-id', uuid]).projectId, uuid);
+  assert.equal(parseArgs(['watcher', 'start', '--project-id', uuid.toUpperCase()]).projectId, uuid.toUpperCase());
+  assert.equal(parseArgs(['watcher', 'start', '--project-id', 'P-NIN-22']).projectId, 'P-NIN-22');
+  // Anything else is still refused, so a typo cannot silently widen the scope.
+  assert.throws(() => parseArgs(['watcher', 'start', '--project-id', 'not-an-id']), /must be canonical or a project UUID/);
+  assert.throws(() => parseArgs(['watcher', 'start', '--project-id', 'eb134fa9']), /must be canonical or a project UUID/);
+});
+
 test('--dry-run is only honoured where it is implemented', () => {
   // The bug being fixed: a flag that is accepted and then ignored. Anything not rehearsable must say so.
   for (const argv of [['watcher', 'stop'], ['uninstall'], ['pc-start-coordinator', 'doubao'], ['setup']]) {

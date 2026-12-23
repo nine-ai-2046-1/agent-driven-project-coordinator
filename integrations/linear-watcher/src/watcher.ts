@@ -2,7 +2,7 @@ import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DEFAULT_BUSY_TTL_MS, DEFAULT_DISPATCH_TIMEOUT_MS, commentDispatch, feedbackRoleAllows, nextNewIssueDispatch, nextScopedDispatch, queueNewIssues, queueScopedIssues, revisionDispatch, staleActiveAgents, type CardSides, type Dispatch } from './dispatch.js';
 import { dispatcherFor, type CardContext, type Harness } from './dispatcher.js';
-import { getIssuesCreatedByViewer, getLatestComment, getScopedIssues, validateProjectAuth } from './linear.js';
+import { getComments, getIssuesCreatedByViewer, getLatestComment, getScopedIssues, validateProjectAuth } from './linear.js';
 import { acquireLock, atomicWriteJson, readJsonFile, withDeadline } from './process.js';
 import { DEFAULT_STATUS_POLICY, type Options, type Registry, type WatcherState } from './types.js';
 import { loadValidatedState, parseRegistry } from './validate.js';
@@ -159,7 +159,7 @@ export async function poll(options: Options): Promise<PollResult> {
     return { dispatches: 0, queued: queuedCount(state), deferred: true, ...(version.version === null ? {} : { version: version.version }) };
   }
 
-  const runCard = async (issue: typeof visible[number], event: Dispatch, comment?: Awaited<ReturnType<typeof getLatestComment>>): Promise<boolean> => {
+  const runCard = async (issue: typeof visible[number], event: Dispatch, comment?: Awaited<ReturnType<typeof getLatestComment>>, comments?: Awaited<ReturnType<typeof getComments>>): Promise<boolean> => {
     // Per card, because the card that needs three hours is the one that says so (label `timeout:3h`), and the
     // cards behind it should not inherit that budget.
     const timeout = resolveDispatchTimeoutMs({
@@ -192,6 +192,7 @@ export async function poll(options: Options): Promise<PollResult> {
       dispatch: event,
       issue,
       ...(comment === undefined ? {} : { comment }),
+      ...(comments === undefined ? {} : { comments }),
       cardStatus: issue.status,
       registry,
       nowMs,
@@ -262,10 +263,13 @@ export async function poll(options: Options): Promise<PollResult> {
 
   /** The comment half of the loop, shared by "assigned to me" and "filed by me" cards. */
   const runFeedback = async (issue: typeof visible[number]): Promise<boolean> => {
-    const comment = await getLatestComment(projectDir, issue.identifier);
-    const event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier]);
+    // One read, two uses: the newest comment decides the dispatch, the whole thread tells the brief which
+    // jobs are still open (NIN-844).
+    const comments = await getComments(projectDir, issue.identifier);
+    const comment = comments.at(-1);
+    const event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier], runtime.dispatcherAuthors);
     if (!event) return false;
-    if (!await runCard(issue, event, comment)) return false;
+    if (!await runCard(issue, event, comment, comments)) return false;
     if (comment && comment.author.id !== viewer.id) state.processedComments[issue.identifier] = comment.id;
     dispatches++;
     await persist();
@@ -281,17 +285,18 @@ export async function poll(options: Options): Promise<PollResult> {
     // The hand-off statuses are two-way conversations, so the status alone does not say whether this viewer
     // owes an answer — who wrote the card does (`feedbackRoles`). Ungated statuses keep the old behaviour.
     if (!revision && !feedbackRoleAllows(policy.feedbackRoles?.[issue.status], sidesOf(issue))) continue;
-    const comment = await getLatestComment(projectDir, issue.identifier);
+    const comments = await getComments(projectDir, issue.identifier);
+    const comment = comments.at(-1);
     let event = revision;
     if (event) {
       // The rejection usually carries the "why" as a comment. Consume it now so the same instruction is
       // not delivered a second time as FEEDBACK on the next tick.
       if (comment && comment.author.id !== viewer.id) state.processedComments[issue.identifier] = comment.id;
     } else {
-      event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier]);
+      event = commentDispatch(issue.identifier, viewer.id, comment, state.processedComments[issue.identifier], runtime.dispatcherAuthors);
     }
     if (!event) continue;
-    if (await runCard(issue, event, comment)) {
+    if (await runCard(issue, event, comment, comments)) {
       if (comment && comment.author.id !== viewer.id) state.processedComments[issue.identifier] = comment.id;
       // Record the observed status together with the dispatch it caused: a throw later in the tick must not
       // leave the transition unrecorded, or the same REVISION is delivered twice.
@@ -328,8 +333,9 @@ export async function poll(options: Options): Promise<PollResult> {
     : nextScopedDispatch(registry, state, Object.keys(state.pendingNewIssues), nowMs, busyTtlMs);
   if (event?.issueId) {
     const issue = visible.find((candidate) => candidate.identifier === event.issueId) ?? { identifier: event.issueId, projectId: event.projectId } as typeof visible[number];
-    const comment = harness === 'doubao' ? await getLatestComment(projectDir, event.issueId) : undefined;
-    if (await runCard(issue, event, comment)) {
+    const comments = harness === 'doubao' ? await getComments(projectDir, event.issueId) : undefined;
+    const comment = comments?.at(-1);
+    if (await runCard(issue, event, comment, comments)) {
       removeDispatched(state, event.projectId, event.issueId);
       dispatches++;
       await persist();

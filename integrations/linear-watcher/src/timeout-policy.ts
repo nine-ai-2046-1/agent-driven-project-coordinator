@@ -80,6 +80,15 @@ export const RUNTIME_FILE = 'watcher-runtime.json';
  */
 export interface RuntimeConfig {
   dispatchTimeoutMs?: number;
+  /**
+   * Linear user ids allowed to *start work* with a comment. Absent or empty means the old behaviour — any
+   * non-viewer comment is an instruction — which is what every project without a worker identity needs.
+   *
+   * The reason it belongs in this file: the worker posts as its own Linear user, so without a list a worker
+   * reply on a `feedback` card reads as a new instruction and wakes another worker. It lives here rather than
+   * in argv so the list can be corrected while the watcher runs, exactly like the timeout.
+   */
+  dispatcherAuthors?: string[];
   problem?: string;
 }
 
@@ -93,25 +102,40 @@ export async function readRuntimeConfig(workspaceDir: string): Promise<RuntimeCo
     return { problem: `runtime file unreadable: ${(error as Error).message}` };
   }
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { problem: `runtime file is not a JSON object (${path})` };
-  const value = (raw as Record<string, unknown>)['dispatchTimeoutMs'];
-  if (value === undefined) return {};
-  // Accept the number of milliseconds, or the same duration strings the flags take (`90m`), so an operator
-  // can write the file the same way they would write argv.
-  if (typeof value === 'number') {
-    const bounded = clamp(value, 'runtime dispatchTimeoutMs');
-    if ('ignored' in bounded) return { problem: bounded.ignored };
-    return { dispatchTimeoutMs: bounded.ms };
-  }
-  if (typeof value === 'string') {
-    try {
-      const bounded = clamp(parseDuration(value), `runtime dispatchTimeoutMs "${value}"`);
-      if ('ignored' in bounded) return { problem: bounded.ignored };
-      return { dispatchTimeoutMs: bounded.ms };
-    } catch (error) {
-      return { problem: `runtime dispatchTimeoutMs "${value}" — ${(error as Error).message}` };
+  const record = raw as Record<string, unknown>;
+  // Both keys are read in one pass: returning early on a missing `dispatchTimeoutMs` used to hide every other
+  // key in the file, which is how a working `dispatcherAuthors` would have been silently ignored.
+  const config: RuntimeConfig = {};
+  const problems: string[] = [];
+  const dispatchers = record['dispatcherAuthors'];
+  if (dispatchers !== undefined) {
+    if (Array.isArray(dispatchers) && dispatchers.every((entry) => typeof entry === 'string' && entry.trim().length > 0)) {
+      config.dispatcherAuthors = dispatchers.map((entry) => (entry as string).trim());
+    } else {
+      problems.push('runtime dispatcherAuthors must be an array of Linear user ids');
     }
   }
-  return { problem: 'runtime dispatchTimeoutMs must be a number of ms or a duration string' };
+  const value = record['dispatchTimeoutMs'];
+  if (value !== undefined) {
+    // Accept the number of milliseconds, or the same duration strings the flags take (`90m`), so an operator
+    // can write the file the same way they would write argv.
+    if (typeof value === 'number') {
+      const bounded = clamp(value, 'runtime dispatchTimeoutMs');
+      if ('ignored' in bounded) problems.push(bounded.ignored);
+      else config.dispatchTimeoutMs = bounded.ms;
+    } else if (typeof value === 'string') {
+      try {
+        const bounded = clamp(parseDuration(value), `runtime dispatchTimeoutMs "${value}"`);
+        if ('ignored' in bounded) problems.push(bounded.ignored);
+        else config.dispatchTimeoutMs = bounded.ms;
+      } catch (error) {
+        problems.push(`runtime dispatchTimeoutMs "${value}" — ${(error as Error).message}`);
+      }
+    } else {
+      problems.push('runtime dispatchTimeoutMs must be a number of ms or a duration string');
+    }
+  }
+  return problems.length > 0 ? { ...config, problem: problems.join('; ') } : config;
 }
 
 export interface TimeoutInputs {
