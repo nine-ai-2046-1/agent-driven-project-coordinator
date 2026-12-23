@@ -76,6 +76,10 @@ function compareByCreatedAt(a: LinearComment, b: LinearComment): number {
  *
  * A job is open when nothing under it says `[DELIVERY <id>]` or `[FAILED <id>]` **for the same note-id** — a
  * reply that closes a different job (a typo, a copy-paste) must not close this one.
+ *
+ * One note-id is one job. A dispatcher who reposts the same note-id (a resend after a lost reply) must not be
+ * offered the same work twice, so the newest comment for that id wins: its comment id is the thread a worker
+ * should answer under, and its position in the queue is its own.
  */
 export function pendingJobs(comments: LinearComment[], limit: number = PENDING_JOB_LIMIT): PendingJobReport {
   const closed = new Set<string>();
@@ -85,14 +89,16 @@ export function pendingJobs(comments: LinearComment[], limit: number = PENDING_J
     if (match?.[1] !== undefined) closed.add(match[1]);
   }
 
-  const open: PendingJob[] = [];
+  const open = new Map<string, PendingJob>();
   for (const comment of [...comments].sort(compareByCreatedAt)) {
     if (!isTopLevel(comment)) continue;
     const match = JOB_LINE.exec(firstLine(comment.body));
     const noteId = match?.[1];
     if (noteId === undefined || closed.has(noteId)) continue;
-    open.push({ noteId, commentId: comment.id, createdAt: comment.createdAt, summary: summaryOf(comment.body) });
+    open.set(noteId, { noteId, commentId: comment.id, createdAt: comment.createdAt, summary: summaryOf(comment.body) });
   }
 
-  return { jobs: open.slice(0, Math.max(0, limit)), hidden: Math.max(0, open.length - Math.max(0, limit)) };
+  const ordered = [...open.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const capped = Math.max(0, limit);
+  return { jobs: ordered.slice(0, capped), hidden: Math.max(0, ordered.length - capped) };
 }

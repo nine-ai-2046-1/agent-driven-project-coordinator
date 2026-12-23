@@ -74,3 +74,13 @@ test('a marker that is not alone on the first line is not a job', () => {
   ]);
   assert.deepEqual(report.jobs, []);
 });
+
+test('a resend of the same note-id is one job, and the newest comment is the thread to answer under', () => {
+  const report = pendingJobs([
+    comment('c1', '[JOB fb-0005]\n要做乜：原本', '2026-12-23T02:00:00Z'),
+    comment('c2', '[JOB fb-0005]\n要做乜：重貼', '2026-12-23T02:40:00Z')
+  ]);
+  assert.equal(report.jobs.length, 1);
+  assert.equal(report.jobs[0]?.commentId, 'c2');
+  assert.equal(report.jobs[0]?.summary, '要做乜：重貼');
+});
