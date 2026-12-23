@@ -88,7 +88,12 @@ test('the scope is either one project or all of them, and never both (3.1/3.2)',
   assert.equal(parseArgs(['--scope', 'all'], bare).allProjects, true);
   assert.equal(parseArgs(['--scope', 'P-ENG-2'], bare).projectId, 'P-ENG-2');
   assert.throws(() => parseArgs(['--all-projects', '--project-id', 'P-ENG-2'], bare), /SCOPE_CONFLICT/);
-  assert.throws(() => parseArgs(['--scope', 'nope'], bare), /--scope must be all or canonical/);
+  assert.throws(() => parseArgs(['--scope', 'nope'], bare), /--scope must be all, canonical/);
+  // A project's own UUID is a legal scope: not every Linear project has a canonical P-<TEAM>-<n> id.
+  const uuid = 'eb134fa9-5b0f-4772-9df7-35fca1eef39c';
+  assert.equal(parseArgs(['--scope', uuid], bare).projectId, uuid);
+  assert.equal(parseArgs(['--project-id', uuid], bare).projectId, uuid);
+  assert.throws(() => parseArgs(['--project-id', 'eb134fa9'], bare), /--project-id must be canonical like P-NIN-22 or a project UUID/);
 });
 
 test('scope bookkeeping survives a restart without rewriting old state (3.2/3.7)', () => {
